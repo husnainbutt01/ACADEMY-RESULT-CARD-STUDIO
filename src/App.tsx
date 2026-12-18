@@ -1376,7 +1376,9 @@ export default function App() {
         ) : activeTab === 'admin-hidden' ? (
           <HiddenAdminPanel
             currentUser={staffUser}
+            schoolConfig={schoolConfig}
             classes={classes}
+            studentsByClass={studentsByClass}
             onClose={() => {
               const h = window.location.hash.toLowerCase();
               const p = window.location.pathname.toLowerCase();

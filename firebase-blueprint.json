@@ -102,6 +102,11 @@
           "type": "string",
           "maxLength": 80
         },
+        "academyName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Registered school or academy name associated with this user account."
+        },
         "role": {
           "type": "string",
           "enum": ["principal", "teacher", "pending"]

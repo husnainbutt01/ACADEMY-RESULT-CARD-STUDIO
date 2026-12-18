@@ -1,20 +1,23 @@
 import {
   ArrowLeft,
+  Building2,
   CalendarClock,
   Check,
   Copy,
   Eye,
   EyeOff,
+  FileDown,
   KeyRound,
   Lock,
   Power,
   RefreshCw,
+  Search,
   ShieldCheck,
   Trash2,
   Unlock,
   UserPlus,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { BOOTSTRAPPED_PRINCIPAL_EMAIL } from '../firebase';
 import {
   computeExpiresAtFromDays,
@@ -29,16 +32,26 @@ import {
   timestampToMillis,
   updateStaffAccountAccess,
 } from '../services/schoolService';
-import type { AdminLockDoc, SchoolClass, StaffUser, UserRole } from '../types/school';
+import type {
+  AdminLockDoc,
+  SchoolClass,
+  SchoolConfig,
+  StaffUser,
+  StudentRecord,
+  UserRole,
+} from '../types/school';
 import {
   generateStrongPassword,
   hashAdminPassword,
   verifyAdminPassword,
 } from '../utils/adminCrypto';
+import { AcademyBackupModal } from './AcademyBackupModal';
 
 interface HiddenAdminPanelProps {
   currentUser: StaffUser;
+  schoolConfig: SchoolConfig;
   classes: SchoolClass[];
+  studentsByClass: Record<string, StudentRecord[]>;
   onClose: () => void;
   onUsersUpdated: (users: StaffUser[]) => void;
 }
@@ -54,7 +67,9 @@ const PRESET_DAYS = [
 
 export function HiddenAdminPanel({
   currentUser,
+  schoolConfig,
   classes,
+  studentsByClass,
   onClose,
   onUsersUpdated,
 }: HiddenAdminPanelProps) {
@@ -72,11 +87,14 @@ export function HiddenAdminPanel({
   // Users list state
   const [users, setUsers] = useState<StaffUser[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
+  const [userSearch, setUserSearch] = useState('');
+  const [selectedAcademyUser, setSelectedAcademyUser] = useState<StaffUser | null>(null);
   const [panelMsg, setPanelMsg] = useState<string | null>(null);
   const [panelError, setPanelError] = useState<string | null>(null);
 
   // Create account form
   const [newName, setNewName] = useState('');
+  const [newAcademyName, setNewAcademyName] = useState(() => schoolConfig.schoolName);
   const [newEmail, setNewEmail] = useState('');
   const [newPassword, setNewPassword] = useState(() => generateStrongPassword(10));
   const [newRole, setNewRole] = useState<Extract<UserRole, 'teacher' | 'principal'>>('teacher');
@@ -95,6 +113,31 @@ export function HiddenAdminPanel({
   const [nextAdminPw, setNextAdminPw] = useState('');
   const [nextAdminPwConfirm, setNextAdminPwConfirm] = useState('');
   const [savingAdminPw, setSavingAdminPw] = useState(false);
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    if (!q) return users;
+    return users.filter((u) => {
+      const academy = (u.academyName || schoolConfig.schoolName).toLowerCase();
+      return (
+        academy.includes(q) ||
+        u.displayName.toLowerCase().includes(q) ||
+        u.email.toLowerCase().includes(q)
+      );
+    });
+  }, [schoolConfig.schoolName, userSearch, users]);
+
+  const getUserCounts = (u: StaffUser) => {
+    const clsList =
+      u.role === 'principal'
+        ? classes
+        : classes.filter((c) => (u.assignedClassIds || []).includes(c.id));
+    const stuCount = clsList.reduce(
+      (sum, c) => sum + (studentsByClass[c.id]?.length || 0),
+      0
+    );
+    return { classCount: clsList.length, studentCount: stuCount };
+  };
 
   const isPrincipal = currentUser.role === 'principal';
 
@@ -215,6 +258,7 @@ export function HiddenAdminPanel({
         email: newEmail.trim(),
         password: newPassword,
         displayName: newName.trim() || newEmail.split('@')[0],
+        academyName: newAcademyName.trim() || schoolConfig.schoolName,
         role: newRole,
         assignedClassIds: newRole === 'principal' ? [] : selectedClassIds,
         validityDays: newDays,
@@ -223,7 +267,7 @@ export function HiddenAdminPanel({
       setUsers(updated);
       onUsersUpdated(updated);
       flashMsg(
-        `${created.email} (${newDays === 0 ? 'Unlimited' : `${newDays} days`}) account ban gaya! Email & Password teacher ko send karein.`
+        `${created.academyName || created.email} (${newDays === 0 ? 'Unlimited' : `${newDays} days`}) account ban gaya! Email & Password send karein.`
       );
       setNewName('');
       setNewEmail('');
@@ -293,10 +337,25 @@ export function HiddenAdminPanel({
     try {
       await deleteStaffUserRecord(uid);
       setConfirmDeleteUid(null);
+      if (selectedAcademyUser?.uid === uid) setSelectedAcademyUser(null);
       await loadUsers();
       flashMsg(`${email} ka database record hata diya gaya.`);
     } catch (err) {
       setPanelError(err instanceof Error ? err.message : 'Delete failed.');
+    }
+  };
+
+  const handleSaveAcademyName = async (uid: string, academyName: string) => {
+    setPanelError(null);
+    try {
+      await updateStaffAccountAccess(uid, { academyName });
+      const updated = users.map((u) => (u.uid === uid ? { ...u, academyName } : u));
+      setUsers(updated);
+      onUsersUpdated(updated);
+      setSelectedAcademyUser((prev) => (prev && prev.uid === uid ? { ...prev, academyName } : prev));
+      flashMsg(`Academy name "${academyName}" save ho gaya.`);
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Academy name update failed.');
     }
   };
 
@@ -580,7 +639,21 @@ export function HiddenAdminPanel({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">
+              Academy / School Name *
+            </label>
+            <input
+              type="text"
+              required
+              maxLength={120}
+              value={newAcademyName}
+              onChange={(e) => setNewAcademyName(e.target.value)}
+              placeholder="e.g. Al-Noor Science Academy"
+              className="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900"
+            />
+          </div>
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">Full Name *</label>
             <input
@@ -750,41 +823,54 @@ export function HiddenAdminPanel({
         </button>
       </form>
 
-      {/* Accounts & Expiry Management Table */}
+      {/* Registered Academies & Users Management Table */}
       <div className="bg-white border border-slate-200 rounded-3xl overflow-hidden shadow-sm">
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-extrabold text-slate-900">
-              All Staff Accounts ({users.length})
+              Registered Academies &amp; Users ({filteredUsers.length})
             </h2>
             <p className="text-xs text-slate-500">
-              Days barhayein, deactivate karein, ya expired accounts check karein.
+              Kisi bhi academy ke naam par click karein — tamam records &amp; results dekh kar PDF backup download karein.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={loadUsers}
-            disabled={loadingUsers}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingUsers ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="Search academy or email..."
+                className="pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900 w-52"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={loadUsers}
+              disabled={loadingUsers}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingUsers ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
-                <th className="py-3 px-4">User &amp; Email</th>
-                <th className="py-3 px-3">Role</th>
+                <th className="py-3 px-4">Registered Academy (Click for Records)</th>
+                <th className="py-3 px-3">User &amp; Email</th>
+                <th className="py-3 px-3">Records</th>
                 <th className="py-3 px-3">Status</th>
                 <th className="py-3 px-3">Days Left / Expiry</th>
                 <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {users.map((u) => {
+              {filteredUsers.map((u) => {
                 const isRoot =
                   u.email.toLowerCase() === BOOTSTRAPPED_PRINCIPAL_EMAIL.toLowerCase();
                 const isSelf = u.uid === currentUser.uid;
@@ -792,16 +878,45 @@ export function HiddenAdminPanel({
                 const deactivated = isStaffAccountDeactivated(u);
                 const remaining = getRemainingDays(u.expiresAt);
                 const expMs = timestampToMillis(u.expiresAt);
+                const academyTitle = (u.academyName || '').trim() || schoolConfig.schoolName;
+                const { classCount, studentCount } = getUserCounts(u);
 
                 return (
                   <tr key={u.uid} className="hover:bg-slate-50/70">
                     <td className="py-3 px-4">
-                      <p className="font-bold text-slate-900">{u.displayName}</p>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedAcademyUser(u)}
+                        className="group text-left flex items-center gap-2.5"
+                      >
+                        <div className="w-8 h-8 rounded-xl bg-indigo-50 text-[#3d5af1] group-hover:bg-[#3d5af1] group-hover:text-white flex items-center justify-center shrink-0 transition-colors">
+                          <Building2 className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <p className="font-extrabold text-slate-900 group-hover:text-[#3d5af1] underline decoration-slate-300 group-hover:decoration-[#3d5af1] underline-offset-2">
+                            {academyTitle}
+                          </p>
+                          <p className="text-[10px] font-semibold text-slate-500 flex items-center gap-1">
+                            <FileDown className="w-3 h-3" />
+                            View Results &amp; PDF Backup
+                          </p>
+                        </div>
+                      </button>
+                    </td>
+                    <td className="py-3 px-3">
+                      <p className="font-bold text-slate-900">
+                        {u.displayName}{' '}
+                        <span className="text-[10px] font-semibold text-slate-500 capitalize">
+                          ({u.role}{isRoot ? ' · Owner' : ''})
+                        </span>
+                      </p>
                       <p className="text-[11px] font-mono-num text-slate-500">{u.email}</p>
                     </td>
-                    <td className="py-3 px-3 font-semibold text-slate-700 capitalize">
-                      {u.role}
-                      {isRoot ? ' (Owner)' : ''}
+                    <td className="py-3 px-3 font-mono-num text-slate-700">
+                      <div className="font-bold text-slate-900">{studentCount} students</div>
+                      <div className="text-[10px] text-slate-500">
+                        {classCount} class{classCount === 1 ? '' : 'es'}
+                      </div>
                     </td>
                     <td className="py-3 px-3 font-bold">
                       {deactivated ? (
@@ -911,6 +1026,18 @@ export function HiddenAdminPanel({
           • <strong>Hidden Admin Lock:</strong> Admin Panel ka password salted PBKDF2-SHA256 hash ki shakal mein encrypted store hota hai aur sirf Principal ko access hai.
         </p>
       </div>
+
+      {/* Academy Records, Results & PDF Backup Modal */}
+      {selectedAcademyUser && (
+        <AcademyBackupModal
+          user={selectedAcademyUser}
+          schoolConfig={schoolConfig}
+          classes={classes}
+          studentsByClass={studentsByClass}
+          onClose={() => setSelectedAcademyUser(null)}
+          onSaveAcademyName={handleSaveAcademyName}
+        />
+      )}
     </div>
   );
 }

@@ -126,13 +126,14 @@ service cloud.firestore {
           'uid', 'email', 'displayName', 'role', 'assignedClassIds', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'uid', 'email', 'displayName', 'role', 'inviteId', 'assignedClassIds',
+          'uid', 'email', 'displayName', 'academyName', 'role', 'inviteId', 'assignedClassIds',
           'accountActive', 'validityDays', 'expiresAt', 'createdAt', 'updatedAt'
         ]) &&
         data.uid == userId &&
         isValidId(data.uid) &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
         data.displayName is string && data.displayName.size() <= 80 &&
+        (!('academyName' in data) || (data.academyName is string && data.academyName.size() <= 120)) &&
         data.role in ['principal', 'teacher', 'pending'] &&
         (!('inviteId' in data) || (data.inviteId is string && data.inviteId.size() <= 128)) &&
         data.assignedClassIds is list && data.assignedClassIds.size() <= 20 &&

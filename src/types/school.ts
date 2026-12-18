@@ -21,6 +21,7 @@ export interface StaffUser {
   uid: string;
   email: string;
   displayName: string;
+  academyName?: string;
   role: UserRole;
   inviteId?: string;
   assignedClassIds: string[];

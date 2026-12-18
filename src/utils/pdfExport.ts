@@ -503,3 +503,277 @@ export async function downloadSummaryPdf(
   const safeClass = schoolClass.name.replace(/[^a-zA-Z0-9_-]/g, '_');
   doc.save(`Class_${safeClass}_${reportHeading.replace(/\s+/g, '_')}.pdf`);
 }
+
+export interface AcademyBackupClassSection {
+  schoolClass: SchoolClass;
+  results: ComputedStudentResult[];
+}
+
+export async function downloadAcademyBackupPdf(params: {
+  academyName: string;
+  schoolConfig: SchoolConfig;
+  ownerName: string;
+  ownerEmail: string;
+  roleLabel: string;
+  statusLabel: string;
+  expiryLabel: string;
+  sections: AcademyBackupClassSection[];
+}): Promise<void> {
+  const {
+    academyName,
+    schoolConfig,
+    ownerName,
+    ownerEmail,
+    roleLabel,
+    statusLabel,
+    expiryLabel,
+    sections,
+  } = params;
+
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const logo = await loadLogoAsJpeg(schoolConfig.logoDataUrl || DEFAULT_CREST_PATH);
+  const pageW = 210;
+  const margin = 12;
+  const contentW = pageW - margin * 2;
+
+  const totalStudents = sections.reduce((sum, s) => sum + s.results.length, 0);
+  const totalPassed = sections.reduce(
+    (sum, s) => sum + s.results.filter((r) => r.statusLabel === 'PASS').length,
+    0
+  );
+  const totalFailed = sections.reduce(
+    (sum, s) => sum + s.results.filter((r) => r.statusLabel === 'FAIL').length,
+    0
+  );
+  const totalAbsent = sections.reduce(
+    (sum, s) => sum + s.results.filter((r) => r.statusLabel === 'ABSENT').length,
+    0
+  );
+
+  // Header Banner
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.5);
+  doc.rect(margin, margin, contentW, 28);
+
+  if (logo) {
+    doc.addImage(logo, 'JPEG', margin + 4, margin + 4, 20, 20);
+  }
+
+  const centerX = pageW / 2 + (logo ? 8 : 0);
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.text((academyName || schoolConfig.schoolName).toUpperCase(), centerX, margin + 9, {
+    align: 'center',
+  });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text('ADMIN BACKUP REPORT — REGISTERED ACADEMY RECORDS & RESULTS', centerX, margin + 15, {
+    align: 'center',
+  });
+  doc.setFontSize(7.5);
+  doc.text(
+    `Generated: ${new Date().toLocaleString()}   |   Session: ${schoolConfig.examSession || '—'}`,
+    centerX,
+    margin + 21,
+    { align: 'center' }
+  );
+
+  let y = margin + 33;
+
+  // Account Details Box
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.25);
+  doc.rect(margin, y, contentW, 18, 'FD');
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFontSize(8);
+  doc.setFont('helvetica', 'bold');
+  doc.text('Account Holder:', margin + 4, y + 6);
+  doc.setFont('helvetica', 'normal');
+  doc.text(`${ownerName} (${ownerEmail})`.slice(0, 62), margin + 30, y + 6);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Role:', margin + 132, y + 6);
+  doc.setFont('helvetica', 'normal');
+  doc.text(roleLabel, margin + 143, y + 6);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Status:', margin + 4, y + 13);
+  doc.setFont('helvetica', 'normal');
+  doc.text(statusLabel, margin + 18, y + 13);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Validity / Expiry:', margin + 62, y + 13);
+  doc.setFont('helvetica', 'normal');
+  doc.text(expiryLabel, margin + 90, y + 13);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Classes:', margin + 132, y + 13);
+  doc.setFont('helvetica', 'normal');
+  doc.text(String(sections.length), margin + 148, y + 13);
+
+  y += 22;
+
+  // Summary KPI Strip
+  const kpiW = (contentW - 9) / 4;
+  const kpis = [
+    { label: 'Total Students', value: String(totalStudents) },
+    { label: 'Passed', value: String(totalPassed) },
+    { label: 'Failed', value: String(totalFailed) },
+    { label: 'Absent', value: String(totalAbsent) },
+  ];
+  kpis.forEach((item, idx) => {
+    const bx = margin + idx * (kpiW + 3);
+    doc.setDrawColor(203, 213, 225);
+    doc.rect(bx, y, kpiW, 12);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(100, 116, 139);
+    doc.text(item.label, bx + kpiW / 2, y + 4.2, { align: 'center' });
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    doc.text(item.value, bx + kpiW / 2, y + 9.6, { align: 'center' });
+  });
+
+  y += 18;
+
+  if (sections.length === 0) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(10);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Is account ke liye abhi koi classes ya results mojood nahi hain.', margin, y + 6);
+  }
+
+  const colW = [14, 44, 34, 22, 14, 14, 16, contentW - 158];
+  const headers = ['Roll', 'Student Name', 'Father Name', 'Marks', '%', 'Grd', 'Status', 'Remarks / Fail'];
+
+  const drawTableHeader = (currY: number) => {
+    doc.setFillColor(241, 245, 249);
+    doc.setDrawColor(148, 163, 184);
+    doc.rect(margin, currY, contentW, 7, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7);
+    doc.setTextColor(15, 23, 42);
+    let cx = margin;
+    headers.forEach((h, i) => {
+      const center = i === 3 || i === 4 || i === 5 || i === 6;
+      doc.text(h, center ? cx + colW[i] / 2 : cx + 1.5, currY + 4.8, {
+        align: center ? 'center' : 'left',
+      });
+      cx += colW[i];
+    });
+    return currY + 7;
+  };
+
+  for (const section of sections) {
+    if (y > 245) {
+      doc.addPage('a4', 'portrait');
+      y = margin + 4;
+    }
+
+    const cls = section.schoolClass;
+    doc.setFillColor(15, 23, 42);
+    doc.rect(margin, y, contentW, 7.5, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(255, 255, 255);
+    const clsTitle = `Class ${cls.name}${cls.section ? ` (${cls.section})` : ''}  ·  ${cls.examTitle}`;
+    doc.text(clsTitle.slice(0, 80), margin + 3, y + 5.1);
+    doc.setFontSize(7.5);
+    doc.text(`${section.results.length} students`, margin + contentW - 3, y + 5.1, {
+      align: 'right',
+    });
+    y += 7.5;
+
+    if (section.results.length === 0) {
+      doc.setDrawColor(226, 232, 240);
+      doc.rect(margin, y, contentW, 8);
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(7.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text('Is class mein abhi koi student result saved nahi hai.', margin + 3, y + 5.2);
+      y += 12;
+      continue;
+    }
+
+    y = drawTableHeader(y);
+
+    for (const r of section.results) {
+      if (y > 278) {
+        doc.addPage('a4', 'portrait');
+        y = margin + 4;
+        y = drawTableHeader(y);
+      }
+
+      doc.setDrawColor(226, 232, 240);
+      doc.rect(margin, y, contentW, 6.4);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.8);
+      doc.setTextColor(15, 23, 42);
+
+      const noteText =
+        r.statusLabel === 'PASS'
+          ? r.student.remarks || r.positionLabel
+          : r.statusLabel === 'ABSENT'
+            ? 'Absent'
+            : r.failedSubjects.join(', ') || r.student.remarks || 'Failed';
+
+      const vals = [
+        r.student.rollNo.slice(0, 8),
+        r.student.name.slice(0, 26),
+        (r.student.fatherName || '—').slice(0, 20),
+        r.statusLabel === 'ABSENT' ? 'ABS' : `${r.totalObtained}/${r.totalMax}`,
+        `${r.percentage}%`,
+        r.grade,
+        r.statusLabel,
+        noteText.slice(0, 20),
+      ];
+
+      let rx = margin;
+      vals.forEach((v, i) => {
+        const center = i === 3 || i === 4 || i === 5 || i === 6;
+        if (i === 6) {
+          doc.setFont('helvetica', 'bold');
+          if (r.statusLabel === 'PASS') doc.setTextColor(22, 163, 74);
+          else if (r.statusLabel === 'ABSENT') doc.setTextColor(180, 83, 9);
+          else doc.setTextColor(185, 28, 28);
+        } else {
+          doc.setFont('helvetica', i === 1 ? 'bold' : 'normal');
+          doc.setTextColor(15, 23, 42);
+        }
+        doc.text(v, center ? rx + colW[i] / 2 : rx + 1.5, y + 4.4, {
+          align: center ? 'center' : 'left',
+        });
+        rx += colW[i];
+      });
+      y += 6.4;
+    }
+
+    y += 6;
+  }
+
+  const pageCount = doc.getNumberOfPages();
+  for (let p = 1; p <= pageCount; p += 1) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(148, 163, 184);
+    doc.text(
+      `${academyName || schoolConfig.schoolName} — Backup PDF  ·  Page ${p} of ${pageCount}`,
+      pageW / 2,
+      291,
+      { align: 'center' }
+    );
+  }
+
+  const safeAcademy = (academyName || schoolConfig.schoolName)
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 40);
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  doc.save(`Backup_${safeAcademy}_${dateStamp}.pdf`);
+}

@@ -655,12 +655,14 @@ export async function provisionStaffAccountWithExpiry(params: {
   email: string;
   password: string;
   displayName: string;
+  academyName?: string;
   role: Extract<UserRole, 'teacher' | 'principal'>;
   assignedClassIds: string[];
   validityDays: number;
 }): Promise<StaffUser> {
   const cleanEmail = params.email.toLowerCase().trim().slice(0, 120);
   const cleanName = params.displayName.trim().slice(0, 80) || cleanEmail.split('@')[0];
+  const cleanAcademy = (params.academyName || '').trim().slice(0, 120);
   const validityDays = Math.min(3650, Math.max(0, Math.floor(params.validityDays || 0)));
   const expiresAt = computeExpiresAtFromDays(validityDays);
 
@@ -695,6 +697,9 @@ export async function provisionStaffAccountWithExpiry(params: {
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+  if (cleanAcademy) {
+    payload.academyName = cleanAcademy;
+  }
 
   try {
     await setDoc(userRef, payload);
@@ -708,6 +713,7 @@ export async function provisionStaffAccountWithExpiry(params: {
 export async function updateStaffAccountAccess(
   uid: string,
   updates: {
+    academyName?: string;
     role?: UserRole;
     assignedClassIds?: string[];
     accountActive?: boolean;
@@ -716,11 +722,15 @@ export async function updateStaffAccountAccess(
   }
 ): Promise<void> {
   const ref = doc(db, 'users', uid);
+  const sanitized: Record<string, unknown> = {
+    ...updates,
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof updates.academyName === 'string') {
+    sanitized.academyName = updates.academyName.trim().slice(0, 120);
+  }
   try {
-    await updateDoc(ref, {
-      ...updates,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(ref, sanitized);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
   }
