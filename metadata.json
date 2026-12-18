@@ -1,0 +1,6 @@
+{
+  "name": "Academic Result Card Studio",
+  "description": "School result card maker, class marksheet editor, topper & fail analytics, and A4 PDF/print studio with Principal & Class Teacher access control.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

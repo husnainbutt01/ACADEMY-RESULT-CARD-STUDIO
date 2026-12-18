@@ -1,0 +1,143 @@
+import type { Timestamp } from 'firebase/firestore';
+
+export type UserRole = 'principal' | 'teacher' | 'pending';
+
+export interface SchoolConfig {
+  schoolName: string;
+  subtitle: string;
+  address: string;
+  contact?: string;
+  reportTitle: string;
+  examSession: string;
+  logoDataUrl: string;
+  passingPercentage: number;
+  globalResultsLocked: boolean;
+  principalSignatureLabel: string;
+  teacherSignatureLabel: string;
+  updatedAt?: Timestamp;
+}
+
+export interface StaffUser {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  inviteId?: string;
+  assignedClassIds: string[];
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface TeacherInvite {
+  id: string;
+  email: string;
+  teacherName: string;
+  assignedClassIds: string[];
+  active: boolean;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface SubjectConfig {
+  id: string;
+  name: string;
+  maxMarks: number;
+  passMarks: number;
+}
+
+export interface RoundConfig {
+  id: string;
+  label: string;
+  month: string;
+  subjectMaxMarks?: Record<string, number>;
+}
+
+export interface StudentRoundData {
+  marks: Record<string, number>;
+  absentSubjects: string[];
+  isOverallAbsent: boolean;
+  totalDays: number;
+  presentDays: number;
+  lateDays: number;
+  remarks: string;
+}
+
+export interface SchoolClass {
+  id: string;
+  classKey: string;
+  name: string;
+  section: string;
+  examTitle: string;
+  passingPercentage: number;
+  resultsLocked: boolean;
+  subjects: SubjectConfig[];
+  rounds?: RoundConfig[];
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface StudentRecord {
+  id: string;
+  classId: string;
+  rollNo: string;
+  name: string;
+  fatherName: string;
+  totalDays: number;
+  presentDays: number;
+  lateDays: number;
+  remarks: string;
+  marks: Record<string, number>;
+  roundData?: Record<string, StudentRoundData>;
+  absentSubjects: string[];
+  isOverallAbsent: boolean;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface SubjectResultDetail {
+  subjectId: string;
+  subjectName: string;
+  maxMarks: number;
+  passMarks: number;
+  obtainedMarks: number;
+  isAbsent: boolean;
+  percentage: number;
+  grade: string;
+  passed: boolean;
+}
+
+export interface ComputedRoundResult {
+  round: RoundConfig;
+  subjectDetails: SubjectResultDetail[];
+  totalMax: number;
+  totalObtained: number;
+  percentage: number;
+  grade: string;
+  passed: boolean;
+  statusLabel: 'PASS' | 'FAIL' | 'ABSENT';
+  totalDays: number;
+  presentDays: number;
+  lateDays: number;
+  remarks: string;
+  isOverallAbsent: boolean;
+}
+
+export interface ComputedStudentResult {
+  student: StudentRecord;
+  subjectDetails: SubjectResultDetail[];
+  roundResults: ComputedRoundResult[];
+  totalMax: number;
+  totalObtained: number;
+  percentage: number;
+  grade: string;
+  passed: boolean;
+  statusLabel: 'PASS' | 'FAIL' | 'ABSENT';
+  position: number | null;
+  positionLabel: string;
+  failedSubjects: string[];
+  absentSubjectsList: string[];
+  attendancePercentage: number;
+  combinedTotalDays: number;
+  combinedPresentDays: number;
+  combinedLateDays: number;
+}

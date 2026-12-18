@@ -1,0 +1,1612 @@
+import {
+  AlertCircle,
+  CalendarDays,
+  Check,
+  FileSpreadsheet,
+  FileText,
+  Layers,
+  Lock,
+  Plus,
+  Printer,
+  Save,
+  Search,
+  Trash2,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  ComputedStudentResult,
+  RoundConfig,
+  SchoolClass,
+  StudentRecord,
+  StudentRoundData,
+  SubjectConfig,
+} from '../types/school';
+import {
+  MONTH_OPTIONS,
+  computeClassResults,
+  getClassRounds,
+  getStudentRoundEntry,
+} from '../utils/calculations';
+
+interface ClassMarksheetProps {
+  schoolClass: SchoolClass;
+  students: StudentRecord[];
+  passingPercentage: number;
+  isLocked: boolean;
+  isPrincipal: boolean;
+  onAddStudent: (
+    student: Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'>
+  ) => Promise<void>;
+  onSaveStudents: (students: StudentRecord[]) => Promise<void>;
+  onDeleteStudent: (studentId: string) => Promise<void>;
+  onUpdateSubjects: (subjects: SubjectConfig[]) => Promise<void>;
+  onUpdateRounds: (rounds: RoundConfig[]) => Promise<void>;
+  onOpenStudentCard: (studentId: string) => void;
+  onInstantPrintStudent: (studentId: string) => void;
+  onInstantPrintAll: () => void;
+}
+
+const REMARK_PRESETS = [
+  'Excellent performance, keep it up!',
+  'Very good effort and neat work.',
+  'Good progress, maintain consistency.',
+  'Satisfactory, needs more hard work.',
+  'Needs improvement in weak subjects.',
+  'Irregular attendance, parents requested to meet.',
+];
+
+export function ClassMarksheet({
+  schoolClass,
+  students,
+  passingPercentage,
+  isLocked,
+  isPrincipal,
+  onAddStudent,
+  onSaveStudents,
+  onDeleteStudent,
+  onUpdateSubjects,
+  onUpdateRounds,
+  onOpenStudentCard,
+  onInstantPrintStudent,
+  onInstantPrintAll,
+}: ClassMarksheetProps) {
+  const [draftStudents, setDraftStudents] = useState<StudentRecord[]>(students);
+  const [draftSubjects, setDraftSubjects] = useState<SubjectConfig[]>(schoolClass.subjects);
+  const [draftRounds, setDraftRounds] = useState<RoundConfig[]>(() => getClassRounds(schoolClass));
+  const [activeRoundId, setActiveRoundId] = useState<string>(
+    () => getClassRounds(schoolClass)[0].id
+  );
+  const [sheetView, setSheetView] = useState<'entry' | 'summary'>('entry');
+
+  const [dirtyIds, setDirtyIds] = useState<Set<string>>(new Set());
+  const [subjectsDirty, setSubjectsDirty] = useState(false);
+  const [roundsDirty, setRoundsDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Inline forms
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [showAddSubjectForm, setShowAddSubjectForm] = useState(false);
+  const [showAddRoundForm, setShowAddRoundForm] = useState(false);
+
+  // Add Subject state
+  const [newSubName, setNewSubName] = useState('');
+  const [newSubMax, setNewSubMax] = useState(50);
+  const [newSubPass, setNewSubPass] = useState(17);
+  const [addingSub, setAddingSub] = useState(false);
+
+  // Add Round state
+  const [newRoundLabel, setNewRoundLabel] = useState('');
+  const [newRoundMonth, setNewRoundMonth] = useState('August');
+  const [addingRound, setAddingRound] = useState(false);
+
+  const [bulkTotalDays, setBulkTotalDays] = useState(26);
+
+  // Add Student form state
+  const [newRollNo, setNewRollNo] = useState('');
+  const [newName, setNewName] = useState('');
+  const [newFatherName, setNewFatherName] = useState('');
+  const [newTotalDays, setNewTotalDays] = useState(26);
+  const [newPresentDays, setNewPresentDays] = useState(26);
+  const [newLateDays, setNewLateDays] = useState(0);
+  const [adding, setAdding] = useState(false);
+
+  const debounceTimerRef = useRef<number | null>(null);
+  const draftStorageKey = `rc_draft_${schoolClass.id}`;
+
+  useEffect(() => {
+    setDraftSubjects(schoolClass.subjects);
+    const nextRounds = getClassRounds(schoolClass);
+    setDraftRounds(nextRounds);
+    setActiveRoundId((prev) =>
+      nextRounds.some((r) => r.id === prev) ? prev : nextRounds[0].id
+    );
+    setSubjectsDirty(false);
+    setRoundsDirty(false);
+  }, [schoolClass.id, schoolClass.subjects, schoolClass.rounds]);
+
+  // Sync incoming Firestore students + restore any unsaved local draft
+  useEffect(() => {
+    try {
+      const savedRaw = localStorage.getItem(draftStorageKey);
+      if (savedRaw) {
+        const parsed = JSON.parse(savedRaw) as Record<string, StudentRecord>;
+        const merged = students.map((s) => (parsed[s.id] ? { ...s, ...parsed[s.id] } : s));
+        const restoredIds = new Set(
+          Object.keys(parsed).filter((id) => students.some((s) => s.id === id))
+        );
+        setDraftStudents(merged);
+        setDirtyIds(restoredIds);
+        return;
+      }
+    } catch {
+      // Ignore malformed localStorage draft
+    }
+    setDraftStudents(students);
+    setDirtyIds(new Set());
+  }, [students, draftStorageKey]);
+
+  const effectiveClass: SchoolClass = useMemo(
+    () => ({ ...schoolClass, subjects: draftSubjects, rounds: draftRounds }),
+    [schoolClass, draftSubjects, draftRounds]
+  );
+
+  const activeRound = useMemo(
+    () => draftRounds.find((r) => r.id === activeRoundId) || draftRounds[0],
+    [draftRounds, activeRoundId]
+  );
+  const firstRoundId = draftRounds[0].id;
+
+  // Results for active round only (used in Entry view)
+  const activeRoundResults: ComputedStudentResult[] = useMemo(
+    () =>
+      computeClassResults(effectiveClass, draftStudents, passingPercentage, activeRound.id),
+    [effectiveClass, draftStudents, passingPercentage, activeRound.id]
+  );
+
+  // Combined results across all rounds (used in Summary view & CSV)
+  const combinedResults: ComputedStudentResult[] = useMemo(
+    () => computeClassResults(effectiveClass, draftStudents, passingPercentage),
+    [effectiveClass, draftStudents, passingPercentage]
+  );
+
+  const activeResultsList = sheetView === 'entry' ? activeRoundResults : combinedResults;
+
+  const filteredResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return activeResultsList;
+    return activeResultsList.filter(
+      (r) =>
+        r.student.name.toLowerCase().includes(q) ||
+        r.student.rollNo.toLowerCase().includes(q) ||
+        r.student.fatherName.toLowerCase().includes(q)
+    );
+  }, [activeResultsList, searchQuery]);
+
+  const subjectAverages = useMemo(() => {
+    return draftSubjects.map((sub) => {
+      if (activeRoundResults.length === 0) return { avg: 0, highest: 0 };
+      let sum = 0;
+      let highest = 0;
+      activeRoundResults.forEach((r) => {
+        const d = r.subjectDetails.find((item) => item.subjectId === sub.id);
+        const val = d ? d.obtainedMarks : 0;
+        sum += val;
+        if (val > highest) highest = val;
+      });
+      return {
+        avg: Number((sum / activeRoundResults.length).toFixed(1)),
+        highest,
+      };
+    });
+  }, [draftSubjects, activeRoundResults]);
+
+  const getRoundSubjectMax = (sub: SubjectConfig): number => {
+    const override = activeRound.subjectMaxMarks?.[sub.id];
+    return override !== undefined ? override : sub.maxMarks;
+  };
+
+  const persistLocalDraft = (updatedList: StudentRecord[], nextDirty: Set<string>) => {
+    try {
+      if (nextDirty.size === 0) {
+        localStorage.removeItem(draftStorageKey);
+        return;
+      }
+      const map: Record<string, StudentRecord> = {};
+      updatedList.forEach((s) => {
+        if (nextDirty.has(s.id)) map[s.id] = s;
+      });
+      localStorage.setItem(draftStorageKey, JSON.stringify(map));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const commitDirtyChanges = async (
+    targetList: StudentRecord[] = draftStudents,
+    targetDirty: Set<string> = dirtyIds,
+    targetSubjects: SubjectConfig[] = draftSubjects,
+    isSubsDirty: boolean = subjectsDirty,
+    targetRounds: RoundConfig[] = draftRounds,
+    isRoundsDirty: boolean = roundsDirty
+  ) => {
+    if (isLocked || (targetDirty.size === 0 && !isSubsDirty && !isRoundsDirty)) return;
+    setSaving(true);
+    try {
+      if (isSubsDirty) {
+        await onUpdateSubjects(targetSubjects);
+        setSubjectsDirty(false);
+      }
+      if (isRoundsDirty) {
+        await onUpdateRounds(targetRounds);
+        setRoundsDirty(false);
+      }
+      const toSave = targetList.filter((s) => targetDirty.has(s.id));
+      if (toSave.length > 0) {
+        await onSaveStudents(toSave);
+        setDirtyIds(new Set());
+        localStorage.removeItem(draftStorageKey);
+      }
+      setSaveMessage('All changes saved');
+      setTimeout(() => setSaveMessage(null), 2500);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const scheduleAutoSave = (
+    updatedList: StudentRecord[],
+    nextDirty: Set<string>,
+    nextSubjects: SubjectConfig[] = draftSubjects,
+    nextSubsDirty: boolean = subjectsDirty,
+    nextRounds: RoundConfig[] = draftRounds,
+    nextRoundsDirty: boolean = roundsDirty
+  ) => {
+    if (debounceTimerRef.current) {
+      window.clearTimeout(debounceTimerRef.current);
+    }
+    debounceTimerRef.current = window.setTimeout(() => {
+      commitDirtyChanges(
+        updatedList,
+        nextDirty,
+        nextSubjects,
+        nextSubsDirty,
+        nextRounds,
+        nextRoundsDirty
+      );
+    }, 2200);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current) window.clearTimeout(debounceTimerRef.current);
+    };
+  }, []);
+
+  const handleSubjectMaxMarksChange = (subjectId: string, rawVal: string) => {
+    if (isLocked) return;
+    const maxMarks = Math.min(500, Math.max(1, Number(rawVal) || 1));
+    const pct = schoolClass.passingPercentage || passingPercentage || 33;
+    const nextPass = Math.ceil((maxMarks * pct) / 100);
+
+    // Update round-specific override AND if Round 1 also update base subject maxMarks
+    const nextRounds = draftRounds.map((r) => {
+      if (r.id !== activeRound.id) return r;
+      return {
+        ...r,
+        subjectMaxMarks: {
+          ...(r.subjectMaxMarks || {}),
+          [subjectId]: maxMarks,
+        },
+      };
+    });
+    setDraftRounds(nextRounds);
+    setRoundsDirty(true);
+
+    let nextSubjects = draftSubjects;
+    let nextSubsDirty = subjectsDirty;
+    if (activeRound.id === firstRoundId) {
+      nextSubjects = draftSubjects.map((sub) =>
+        sub.id === subjectId ? { ...sub, maxMarks, passMarks: nextPass } : sub
+      );
+      setDraftSubjects(nextSubjects);
+      setSubjectsDirty(true);
+      nextSubsDirty = true;
+    }
+
+    scheduleAutoSave(draftStudents, dirtyIds, nextSubjects, nextSubsDirty, nextRounds, true);
+  };
+
+  const handleAddRoundSubmit = async () => {
+    if (isLocked || draftRounds.length >= 12) return;
+    setAddingRound(true);
+    try {
+      const roundNum = draftRounds.length + 1;
+      const newRound: RoundConfig = {
+        id: `round_${Date.now().toString(36)}`,
+        label: newRoundLabel.trim() || `Round ${roundNum}`,
+        month: newRoundMonth.trim() || 'August',
+      };
+      const nextRounds = [...draftRounds, newRound];
+      setDraftRounds(nextRounds);
+      await onUpdateRounds(nextRounds);
+      setRoundsDirty(false);
+      setActiveRoundId(newRound.id);
+      setNewRoundLabel('');
+      setShowAddRoundForm(false);
+      setSheetView('entry');
+    } finally {
+      setAddingRound(false);
+    }
+  };
+
+  const handleChangeActiveRoundMonth = async (month: string) => {
+    if (isLocked) return;
+    const nextRounds = draftRounds.map((r) =>
+      r.id === activeRound.id ? { ...r, month } : r
+    );
+    setDraftRounds(nextRounds);
+    setRoundsDirty(true);
+    scheduleAutoSave(draftStudents, dirtyIds, draftSubjects, subjectsDirty, nextRounds, true);
+  };
+
+  const handleRemoveRound = async (roundId: string) => {
+    if (isLocked || draftRounds.length <= 1) return;
+    const nextRounds = draftRounds.filter((r) => r.id !== roundId);
+    setDraftRounds(nextRounds);
+    await onUpdateRounds(nextRounds);
+    setRoundsDirty(false);
+    if (activeRoundId === roundId) {
+      setActiveRoundId(nextRounds[0].id);
+    }
+  };
+
+  const handleAddSubjectSubmit = async () => {
+    if (isLocked || !newSubName.trim() || draftSubjects.length >= 15) return;
+    setAddingSub(true);
+    try {
+      const nextSub: SubjectConfig = {
+        id: `sub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+        name: newSubName.trim().slice(0, 40),
+        maxMarks: Math.min(500, Math.max(1, Number(newSubMax) || 50)),
+        passMarks: Math.min(500, Math.max(0, Number(newSubPass) || 0)),
+      };
+      const nextSubjects = [...draftSubjects, nextSub];
+      setDraftSubjects(nextSubjects);
+      await onUpdateSubjects(nextSubjects);
+      setSubjectsDirty(false);
+      setNewSubName('');
+      setShowAddSubjectForm(false);
+    } finally {
+      setAddingSub(false);
+    }
+  };
+
+  const handleRemoveSubject = async (subjectId: string) => {
+    if (isLocked || draftSubjects.length <= 1) return;
+    const nextSubjects = draftSubjects.filter((s) => s.id !== subjectId);
+    setDraftSubjects(nextSubjects);
+    await onUpdateSubjects(nextSubjects);
+    setSubjectsDirty(false);
+  };
+
+  const updateStudentBioField = (
+    studentId: string,
+    updater: (prev: StudentRecord) => StudentRecord
+  ) => {
+    if (isLocked) return;
+    setDraftStudents((prev) => {
+      const next = prev.map((s) => (s.id === studentId ? updater(s) : s));
+      const nextDirty = new Set(dirtyIds);
+      nextDirty.add(studentId);
+      setDirtyIds(nextDirty);
+      persistLocalDraft(next, nextDirty);
+      scheduleAutoSave(next, nextDirty);
+      return next;
+    });
+  };
+
+  const updateStudentRoundData = (
+    studentId: string,
+    updater: (prevEntry: StudentRoundData) => StudentRoundData
+  ) => {
+    if (isLocked) return;
+    setDraftStudents((prev) => {
+      const next = prev.map((s) => {
+        if (s.id !== studentId) return s;
+        const currentEntry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
+        const updatedEntry = updater(currentEntry);
+        const nextRoundData: Record<string, StudentRoundData> = {
+          ...(s.roundData || {}),
+          [activeRound.id]: updatedEntry,
+        };
+        // Ensure first round stays synced with top-level fields for backward compatibility
+        if (activeRound.id === firstRoundId) {
+          return {
+            ...s,
+            marks: updatedEntry.marks,
+            absentSubjects: updatedEntry.absentSubjects,
+            isOverallAbsent: updatedEntry.isOverallAbsent,
+            totalDays: updatedEntry.totalDays,
+            presentDays: updatedEntry.presentDays,
+            lateDays: updatedEntry.lateDays,
+            remarks: updatedEntry.remarks,
+            roundData: nextRoundData,
+          };
+        }
+        return {
+          ...s,
+          roundData: nextRoundData,
+        };
+      });
+      const nextDirty = new Set(dirtyIds);
+      nextDirty.add(studentId);
+      setDirtyIds(nextDirty);
+      persistLocalDraft(next, nextDirty);
+      scheduleAutoSave(next, nextDirty);
+      return next;
+    });
+  };
+
+  const handleMarkChange = (
+    studentId: string,
+    subjectId: string,
+    maxMarks: number,
+    raw: string
+  ) => {
+    if (raw.trim().toUpperCase() === 'A') {
+      updateStudentRoundData(studentId, (entry) => ({
+        ...entry,
+        absentSubjects: entry.absentSubjects.includes(subjectId)
+          ? entry.absentSubjects
+          : [...entry.absentSubjects, subjectId],
+        marks: { ...entry.marks, [subjectId]: 0 },
+      }));
+      return;
+    }
+    const parsed = raw === '' ? 0 : Math.min(maxMarks, Math.max(0, Number(raw) || 0));
+    updateStudentRoundData(studentId, (entry) => ({
+      ...entry,
+      absentSubjects: entry.absentSubjects.filter((id) => id !== subjectId),
+      marks: { ...entry.marks, [subjectId]: parsed },
+    }));
+  };
+
+  const toggleSubjectAbsent = (studentId: string, subjectId: string) => {
+    updateStudentRoundData(studentId, (entry) => {
+      const currentlyAbsent = entry.absentSubjects.includes(subjectId);
+      return {
+        ...entry,
+        absentSubjects: currentlyAbsent
+          ? entry.absentSubjects.filter((id) => id !== subjectId)
+          : [...entry.absentSubjects, subjectId],
+        marks: currentlyAbsent ? entry.marks : { ...entry.marks, [subjectId]: 0 },
+      };
+    });
+  };
+
+  const handleApplyBulkDays = () => {
+    if (isLocked || draftStudents.length === 0) return;
+    const days = Math.min(366, Math.max(0, Number(bulkTotalDays) || 0));
+    setDraftStudents((prev) => {
+      const next = prev.map((s) => {
+        const entry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
+        const updated = { ...entry, totalDays: days };
+        const nextRoundData = { ...(s.roundData || {}), [activeRound.id]: updated };
+        if (activeRound.id === firstRoundId) {
+          return { ...s, totalDays: days, roundData: nextRoundData };
+        }
+        return { ...s, roundData: nextRoundData };
+      });
+      const nextDirty = new Set(dirtyIds);
+      next.forEach((s) => nextDirty.add(s.id));
+      setDirtyIds(nextDirty);
+      persistLocalDraft(next, nextDirty);
+      scheduleAutoSave(next, nextDirty);
+      return next;
+    });
+  };
+
+  const handleExportCsv = () => {
+    const headers = [
+      'Roll No',
+      'Student Name',
+      'Father Name',
+      ...draftRounds.map((r) => `${r.label} (${r.month})`),
+      'Grand Obtained',
+      'Grand Max',
+      'Percentage',
+      'Grade',
+      'Position',
+      'Result',
+    ];
+    const rows = combinedResults.map((r) => [
+      r.student.rollNo,
+      r.student.name,
+      r.student.fatherName,
+      ...r.roundResults.map((rr) => `${rr.totalObtained}/${rr.totalMax}`),
+      String(r.totalObtained),
+      String(r.totalMax),
+      `${r.percentage}%`,
+      r.grade,
+      r.positionLabel,
+      r.statusLabel,
+    ]);
+    const csv = [headers, ...rows]
+      .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Class_${schoolClass.name}_All_Rounds_Marksheet.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleAddStudentSubmit = async () => {
+    if (!newRollNo.trim() || !newName.trim() || isLocked) return;
+    setAdding(true);
+    try {
+      const initialMarks: Record<string, number> = {};
+      draftSubjects.forEach((sub) => {
+        initialMarks[sub.id] = 0;
+      });
+      const initialRoundData: Record<string, StudentRoundData> = {};
+      draftRounds.forEach((r) => {
+        initialRoundData[r.id] = {
+          marks: { ...initialMarks },
+          absentSubjects: [],
+          isOverallAbsent: false,
+          totalDays: r.id === activeRound.id ? newTotalDays : 0,
+          presentDays: r.id === activeRound.id ? newPresentDays : 0,
+          lateDays: r.id === activeRound.id ? newLateDays : 0,
+          remarks: '',
+        };
+      });
+
+      await onAddStudent({
+        rollNo: newRollNo.trim(),
+        name: newName.trim(),
+        fatherName: newFatherName.trim(),
+        totalDays: newTotalDays,
+        presentDays: newPresentDays,
+        lateDays: newLateDays,
+        remarks: '',
+        marks: initialMarks,
+        roundData: initialRoundData,
+        absentSubjects: [],
+        isOverallAbsent: false,
+      });
+      setNewRollNo('');
+      setNewName('');
+      setNewFatherName('');
+      setShowAddForm(false);
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const handleEnterMoveDown = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    rowIndex: number,
+    subIndex: number
+  ) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const nextEl = document.querySelector<HTMLInputElement>(
+      `input[data-cell="${rowIndex + 1}-${subIndex}"]`
+    );
+    if (nextEl) {
+      nextEl.focus();
+      nextEl.select();
+    }
+  };
+
+  const passCount = activeResultsList.filter((r) => r.passed).length;
+  const failCount = activeResultsList.filter((r) => !r.passed).length;
+  const totalRoundMax = draftSubjects.reduce((acc, s) => acc + getRoundSubjectMax(s), 0);
+  const hasUnsaved = dirtyIds.size > 0 || subjectsDirty || roundsDirty;
+
+  return (
+    <div className="space-y-4">
+      {/* Lock Warning Banner */}
+      {isLocked && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <Lock className="w-5 h-5 text-amber-700 shrink-0" />
+            <div>
+              <p className="text-sm font-semibold text-amber-950">
+                Result Band Hai (Marks Entry Locked)
+              </p>
+              <p className="text-xs text-amber-800">
+                Principal has closed editing for this class. You can view results, topper lists, and print or download A4 PDF cards.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Rounds & Month Selector Bar */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold text-slate-600 mr-1">Assessment Rounds:</span>
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            {draftRounds.map((r) => (
+              <div key={r.id} className="inline-flex items-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveRoundId(r.id);
+                    setSheetView('entry');
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    sheetView === 'entry' && activeRound.id === r.id
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <span>{r.label}</span>
+                  <span className="text-[11px] font-normal text-slate-500">({r.month})</span>
+                </button>
+                {!isLocked && draftRounds.length > 1 && activeRound.id === r.id && (
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveRound(r.id)}
+                    title={`Remove ${r.label}`}
+                    className="ml-0.5 p-1 text-slate-400 hover:text-red-700"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            ))}
+            {draftRounds.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setSheetView('summary')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  sheetView === 'summary'
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                All Rounds Total
+              </button>
+            )}
+          </div>
+
+          {!isLocked && draftRounds.length < 12 && (
+            <button
+              type="button"
+              onClick={() => {
+                setNewRoundLabel(`Round ${draftRounds.length + 1}`);
+                setShowAddRoundForm((v) => !v);
+                setShowAddSubjectForm(false);
+                setShowAddForm(false);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Round
+            </button>
+          )}
+        </div>
+
+        {sheetView === 'entry' && (
+          <div className="flex items-center gap-2 text-xs">
+            <label htmlFor="round-month" className="font-medium text-slate-600">
+              {activeRound.label} Month:
+            </label>
+            <select
+              id="round-month"
+              disabled={isLocked}
+              value={activeRound.month}
+              onChange={(e) => handleChangeActiveRoundMonth(e.target.value)}
+              className="px-2.5 py-1.5 text-xs font-semibold text-slate-900 bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:border-slate-900 disabled:bg-slate-100"
+            >
+              {MONTH_OPTIONS.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+              {!MONTH_OPTIONS.includes(activeRound.month) && (
+                <option value={activeRound.month}>{activeRound.month}</option>
+              )}
+            </select>
+          </div>
+        )}
+      </div>
+
+      {/* Add Round Inline Form */}
+      {showAddRoundForm && !isLocked && (
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-sm font-bold text-slate-900">
+              Add New Assessment Round (Round {draftRounds.length + 1})
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowAddRoundForm(false)}
+              className="text-xs text-slate-500 hover:text-slate-900"
+            >
+              Close
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Round Name *
+              </label>
+              <input
+                type="text"
+                placeholder={`Round ${draftRounds.length + 1}`}
+                value={newRoundLabel}
+                onChange={(e) => setNewRoundLabel(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Month *
+              </label>
+              <select
+                value={newRoundMonth}
+                onChange={(e) => setNewRoundMonth(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-slate-900"
+              >
+                {MONTH_OPTIONS.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="button"
+              onClick={handleAddRoundSubmit}
+              disabled={addingRound}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50"
+            >
+              <Plus className="w-4 h-4" />
+              {addingRound ? 'Creating...' : 'Create Round'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Class Summary & Action Toolbar */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
+        <div>
+          <h2 className="text-lg font-bold text-slate-900">
+            Class {schoolClass.name} {schoolClass.section ? `· ${schoolClass.section}` : ''}{' '}
+            <span className="text-sm font-medium text-slate-500">
+              — {sheetView === 'entry' ? `${activeRound.label} (${activeRound.month})` : 'All Rounds Combined'}
+            </span>
+          </h2>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <span>{schoolClass.examTitle}</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono-num">{activeResultsList.length} Students</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono-num">
+              {sheetView === 'entry' ? `${activeRound.label} Max: ${totalRoundMax}` : `${draftRounds.length} Rounds`}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="text-emerald-700 font-semibold font-mono-num">{passCount} Pass</span>
+            <span aria-hidden="true">·</span>
+            <span className="text-red-700 font-semibold font-mono-num">{failCount} Fail</span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder="Search name or roll..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="pl-9 pr-3 py-2 text-xs border border-slate-200 rounded-lg w-44 focus:outline-none focus:border-slate-900"
+            />
+          </div>
+
+          {!isLocked && sheetView === 'entry' && draftStudents.length > 0 && (
+            <div className="flex items-center gap-1 border border-slate-200 rounded-lg px-2 py-1 bg-slate-50">
+              <CalendarDays className="w-3.5 h-3.5 text-slate-500" />
+              <input
+                type="number"
+                min={0}
+                max={366}
+                value={bulkTotalDays}
+                onChange={(e) => setBulkTotalDays(Number(e.target.value) || 0)}
+                className="w-11 px-1 py-0.5 text-xs font-mono-num border border-slate-200 rounded bg-white text-center"
+                title="Working days for entire class in this round"
+              />
+              <button
+                type="button"
+                onClick={handleApplyBulkDays}
+                className="text-[11px] font-semibold text-slate-800 hover:underline px-1 whitespace-nowrap"
+              >
+                Set Days All
+              </button>
+            </div>
+          )}
+
+          {activeResultsList.length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                title="Download Excel / CSV sheet"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                Excel CSV
+              </button>
+              <button
+                type="button"
+                onClick={onInstantPrintAll}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Printer className="w-4 h-4" />
+                Print Class (A4)
+              </button>
+            </>
+          )}
+
+          {!isLocked && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddSubjectForm((v) => !v);
+                  setShowAddForm(false);
+                  setShowAddRoundForm(false);
+                }}
+                disabled={draftSubjects.length >= 15}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+              >
+                <Plus className="w-4 h-4" />
+                Add Subject
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddForm((v) => !v);
+                  setShowAddSubjectForm(false);
+                  setShowAddRoundForm(false);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <UserPlus className="w-4 h-4" />
+                Add Student
+              </button>
+            </>
+          )}
+
+          {!isLocked && (
+            <button
+              type="button"
+              onClick={() => commitDirtyChanges()}
+              disabled={saving || !hasUnsaved}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                hasUnsaved
+                  ? 'bg-slate-900 text-white hover:bg-slate-800'
+                  : 'bg-slate-100 text-slate-500'
+              }`}
+            >
+              {saveMessage ? <Check className="w-4 h-4" /> : <Save className="w-4 h-4" />}
+              {saving
+                ? 'Saving...'
+                : saveMessage
+                  ? saveMessage
+                  : hasUnsaved
+                    ? `Save Changes (${dirtyIds.size + (subjectsDirty ? 1 : 0) + (roundsDirty ? 1 : 0)})`
+                    : 'All Saved'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Quick Add Subject Form */}
+      {showAddSubjectForm && !isLocked && (
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-sm font-bold text-slate-900">
+              Add Subject to Class {schoolClass.name} ({draftSubjects.length}/15 subjects)
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowAddSubjectForm(false)}
+              className="text-xs text-slate-500 hover:text-slate-900"
+            >
+              Close
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Subject Name *
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. Computer Science"
+                value={newSubName}
+                onChange={(e) => setNewSubName(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Total Marks *
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={500}
+                value={newSubMax}
+                onChange={(e) => {
+                  const val = Math.min(500, Math.max(1, Number(e.target.value) || 1));
+                  setNewSubMax(val);
+                  const pct = schoolClass.passingPercentage || passingPercentage || 33;
+                  setNewSubPass(Math.ceil((val * pct) / 100));
+                }}
+                className="w-full px-3 py-2 text-sm font-mono-num border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+              />
+            </div>
+            <div className="flex gap-2">
+              <div className="flex-1">
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Pass Marks
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={500}
+                  value={newSubPass}
+                  onChange={(e) => setNewSubPass(Number(e.target.value) || 0)}
+                  className="w-full px-3 py-2 text-sm font-mono-num border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleAddSubjectSubmit}
+                disabled={addingSub || !newSubName.trim() || draftSubjects.length >= 15}
+                className="self-end inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" />
+                {addingSub ? 'Adding...' : 'Add'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Add Student Form */}
+      {showAddForm && !isLocked && (
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-sm font-bold text-slate-900">
+              Add New Student to Class {schoolClass.name}
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowAddForm(false)}
+              className="text-xs text-slate-500 hover:text-slate-900"
+            >
+              Close
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-6 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Roll No *</label>
+              <input
+                type="text"
+                placeholder="e.g. 102"
+                value={newRollNo}
+                onChange={(e) => setNewRollNo(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono-num border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Student Name *
+              </label>
+              <input
+                type="text"
+                placeholder="Full Name"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <label className="block text-xs font-medium text-slate-700 mb-1">Father Name</label>
+              <input
+                type="text"
+                placeholder="Father Name"
+                value={newFatherName}
+                onChange={(e) => setNewFatherName(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+              />
+            </div>
+            <div className="flex items-end">
+              <button
+                type="button"
+                onClick={handleAddStudentSubmit}
+                disabled={adding || !newRollNo.trim() || !newName.trim()}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50"
+              >
+                <Plus className="w-4 h-4" />
+                {adding ? 'Adding...' : 'Add'}
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Total Days ({activeRound.month})
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={366}
+                value={newTotalDays}
+                onChange={(e) => setNewTotalDays(Number(e.target.value) || 0)}
+                className="w-full px-3 py-1.5 text-sm font-mono-num border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Present Days</label>
+              <input
+                type="number"
+                min={0}
+                max={366}
+                value={newPresentDays}
+                onChange={(e) => setNewPresentDays(Number(e.target.value) || 0)}
+                className="w-full px-3 py-1.5 text-sm font-mono-num border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Late Coming</label>
+              <input
+                type="number"
+                min={0}
+                max={366}
+                value={newLateDays}
+                onChange={(e) => setNewLateDays(Number(e.target.value) || 0)}
+                className="w-full px-3 py-1.5 text-sm font-mono-num border border-slate-200 rounded-lg"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* VIEW 1: ALL ROUNDS SUMMARY TABLE */}
+      {sheetView === 'summary' ? (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-700 font-semibold">
+                  <th className="py-3 px-3">Roll #</th>
+                  <th className="py-3 px-3">Student Name</th>
+                  {draftRounds.map((r) => (
+                    <th key={r.id} className="py-3 px-3 text-center">
+                      <div>{r.label}</div>
+                      <div className="text-[11px] font-normal text-slate-500">{r.month}</div>
+                    </th>
+                  ))}
+                  <th className="py-3 px-3 text-right">Grand Total</th>
+                  <th className="py-3 px-3 text-right">%</th>
+                  <th className="py-3 px-3 text-center">Grade</th>
+                  <th className="py-3 px-3 text-center">Pos</th>
+                  <th className="py-3 px-3 text-center">Result</th>
+                  <th className="py-3 px-3 text-center">Print / Card</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {filteredResults.map((res) => (
+                  <tr key={res.student.id} className="hover:bg-slate-50">
+                    <td className="py-2.5 px-3 font-mono-num font-semibold text-slate-900">
+                      {res.student.rollNo}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <div className="font-semibold text-slate-900">{res.student.name}</div>
+                      {res.student.fatherName && (
+                        <div className="text-[11px] text-slate-500">{res.student.fatherName}</div>
+                      )}
+                    </td>
+                    {res.roundResults.map((rr) => (
+                      <td key={rr.round.id} className="py-2.5 px-3 text-center font-mono-num">
+                        <div className="font-semibold text-slate-900">
+                          {rr.isOverallAbsent ? 'ABS' : `${rr.totalObtained}/${rr.totalMax}`}
+                        </div>
+                        <div className="text-[11px] text-slate-500">{rr.percentage}%</div>
+                      </td>
+                    ))}
+                    <td className="py-2.5 px-3 text-right font-mono-num font-bold text-slate-900">
+                      {res.totalObtained}/{res.totalMax}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono-num">{res.percentage}%</td>
+                    <td className="py-2.5 px-3 text-center font-mono-num font-bold">{res.grade}</td>
+                    <td className="py-2.5 px-3 text-center font-mono-num font-bold">
+                      {res.positionLabel}
+                    </td>
+                    <td className="py-2.5 px-3 text-center font-bold">
+                      <span
+                        className={
+                          res.statusLabel === 'PASS'
+                            ? 'text-emerald-700'
+                            : res.statusLabel === 'ABSENT'
+                              ? 'text-amber-700'
+                              : 'text-red-700'
+                        }
+                      >
+                        {res.statusLabel}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 text-center">
+                      <div className="flex items-center justify-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onInstantPrintStudent(res.student.id)}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-white bg-slate-900 rounded"
+                        >
+                          <Printer className="w-3 h-3" />
+                          Print
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenStudentCard(res.student.id)}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-slate-800 bg-slate-100 rounded"
+                        >
+                          <FileText className="w-3 h-3" />
+                          Card
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        /* VIEW 2: ACTIVE ROUND SPREADSHEET MARKS ENTRY */
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          {filteredResults.length === 0 ? (
+            <div className="p-12 text-center">
+              <AlertCircle className="w-8 h-8 text-slate-300 mx-auto mb-3" />
+              <h3 className="text-base font-semibold text-slate-900 mb-1">No Students Yet</h3>
+              <p className="text-sm text-slate-500 mb-4">
+                {searchQuery
+                  ? 'No student matches your search filter.'
+                  : 'Add your first student to begin entering marks, attendance, and remarks on one sheet.'}
+              </p>
+              {!isLocked && !searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setShowAddForm(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  Add First Student
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-700 font-semibold">
+                    <th className="py-2.5 px-2.5 sticky left-0 bg-slate-50 z-10 border-r border-slate-200 min-w-[72px]">
+                      Roll #
+                    </th>
+                    <th className="py-2.5 px-2.5 sticky left-[72px] bg-slate-50 z-10 border-r border-slate-200 min-w-[165px]">
+                      Student & Father Name
+                    </th>
+                    <th className="py-2.5 px-2 text-center border-r border-slate-200 min-w-[70px]">
+                      Absent All
+                    </th>
+                    {draftSubjects.map((sub) => {
+                      const subMax = getRoundSubjectMax(sub);
+                      return (
+                        <th
+                          key={sub.id}
+                          className="py-2 px-2 text-center border-r border-slate-200 min-w-[116px] group"
+                        >
+                          <div className="flex items-center justify-center gap-1">
+                            <span
+                              className="truncate max-w-[92px] font-bold text-slate-900"
+                              title={sub.name}
+                            >
+                              {sub.name}
+                            </span>
+                            {!isLocked && draftSubjects.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveSubject(sub.id)}
+                                title={`Remove ${sub.name}`}
+                                className="opacity-40 group-hover:opacity-100 text-slate-400 hover:text-red-700 transition-opacity"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                          <div className="mt-1.5 flex items-center justify-center gap-1 text-[11px] font-normal text-slate-600">
+                            <span>Total:</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={500}
+                              disabled={isLocked}
+                              value={subMax}
+                              onChange={(e) => handleSubjectMaxMarksChange(sub.id, e.target.value)}
+                              title={`Edit Total Marks for ${sub.name} in ${activeRound.label}`}
+                              className="w-12 px-1 py-0.5 text-center font-mono-num font-semibold text-slate-900 bg-white border border-slate-300 rounded focus:outline-none focus:border-slate-900 disabled:bg-slate-100"
+                            />
+                          </div>
+                        </th>
+                      );
+                    })}
+                    <th className="py-2.5 px-2 text-center border-r border-slate-200 min-w-[120px]">
+                      Attendance (D/P/L)
+                    </th>
+                    <th className="py-2.5 px-2.5 text-right border-r border-slate-200 min-w-[84px]">
+                      {activeRound.label} Total
+                    </th>
+                    <th className="py-2.5 px-2.5 text-right border-r border-slate-200 min-w-[64px]">
+                      %
+                    </th>
+                    <th className="py-2.5 px-2 text-center border-r border-slate-200 min-w-[54px]">
+                      Grade
+                    </th>
+                    <th className="py-2.5 px-2 text-center border-r border-slate-200 min-w-[54px]">
+                      Pos
+                    </th>
+                    <th className="py-2.5 px-2 text-center border-r border-slate-200 min-w-[74px]">
+                      Result
+                    </th>
+                    <th className="py-2.5 px-2.5 border-r border-slate-200 min-w-[210px]">
+                      Remarks ({activeRound.month})
+                    </th>
+                    <th className="py-2.5 px-2.5 text-center min-w-[150px]">Print / Card</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {filteredResults.map((res, rowIndex) => {
+                    const s = res.student;
+                    const entry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
+                    const isDirty = dirtyIds.has(s.id);
+                    return (
+                      <tr
+                        key={s.id}
+                        className={`hover:bg-slate-50/70 transition-colors ${
+                          isDirty ? 'bg-amber-50/30' : ''
+                        }`}
+                      >
+                        {/* Roll No */}
+                        <td className="p-1.5 sticky left-0 bg-white z-10 border-r border-slate-200 align-top">
+                          <input
+                            type="text"
+                            disabled={isLocked}
+                            value={s.rollNo}
+                            onChange={(e) =>
+                              updateStudentBioField(s.id, (prev) => ({
+                                ...prev,
+                                rollNo: e.target.value,
+                              }))
+                            }
+                            className="w-16 px-2 py-1.5 font-mono-num font-semibold text-slate-900 border border-slate-200 rounded focus:outline-none focus:border-slate-900 disabled:bg-slate-50"
+                          />
+                        </td>
+
+                        {/* Name & Father Name */}
+                        <td className="p-1.5 sticky left-[72px] bg-white z-10 border-r border-slate-200 space-y-1 align-top">
+                          <input
+                            type="text"
+                            disabled={isLocked}
+                            value={s.name}
+                            placeholder="Student Name"
+                            onChange={(e) =>
+                              updateStudentBioField(s.id, (prev) => ({
+                                ...prev,
+                                name: e.target.value,
+                              }))
+                            }
+                            className="w-full px-2 py-1 font-semibold text-slate-900 border border-slate-200 rounded focus:outline-none focus:border-slate-900 disabled:bg-slate-50"
+                          />
+                          <input
+                            type="text"
+                            disabled={isLocked}
+                            value={s.fatherName}
+                            placeholder="Father Name"
+                            onChange={(e) =>
+                              updateStudentBioField(s.id, (prev) => ({
+                                ...prev,
+                                fatherName: e.target.value,
+                              }))
+                            }
+                            className="w-full px-2 py-1 text-[11px] text-slate-600 border border-slate-200 rounded focus:outline-none focus:border-slate-900 disabled:bg-slate-50"
+                          />
+                        </td>
+
+                        {/* Overall Absent Toggle */}
+                        <td className="p-1.5 text-center border-r border-slate-200 align-middle">
+                          <button
+                            type="button"
+                            disabled={isLocked}
+                            onClick={() =>
+                              updateStudentRoundData(s.id, (prevEntry) => ({
+                                ...prevEntry,
+                                isOverallAbsent: !prevEntry.isOverallAbsent,
+                              }))
+                            }
+                            className={`px-2 py-1 text-[11px] font-semibold rounded border transition-colors ${
+                              entry.isOverallAbsent
+                                ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            {entry.isOverallAbsent ? 'ABSENT' : 'Present'}
+                          </button>
+                        </td>
+
+                        {/* Subject Marks + Per-Subject Absent button */}
+                        {draftSubjects.map((sub, subIndex) => {
+                          const subMax = getRoundSubjectMax(sub);
+                          const isSubAbsent =
+                            entry.isOverallAbsent || entry.absentSubjects.includes(sub.id);
+                          const detail = res.subjectDetails.find((d) => d.subjectId === sub.id);
+                          const markVal = entry.marks[sub.id] ?? 0;
+                          return (
+                            <td
+                              key={sub.id}
+                              className="p-1.5 border-r border-slate-200 align-middle"
+                            >
+                              <div className="flex items-center gap-1 justify-center">
+                                <input
+                                  type="number"
+                                  data-cell={`${rowIndex}-${subIndex}`}
+                                  min={0}
+                                  max={subMax}
+                                  disabled={isLocked || entry.isOverallAbsent}
+                                  value={isSubAbsent ? '' : markVal}
+                                  placeholder={isSubAbsent ? 'ABS' : '0'}
+                                  onKeyDown={(e) => handleEnterMoveDown(e, rowIndex, subIndex)}
+                                  onChange={(e) =>
+                                    handleMarkChange(s.id, sub.id, subMax, e.target.value)
+                                  }
+                                  className={`w-14 px-1.5 py-1.5 text-right font-mono-num rounded border focus:outline-none focus:border-slate-900 disabled:bg-slate-50 ${
+                                    isSubAbsent
+                                      ? 'bg-amber-50 border-amber-300 text-amber-800 placeholder:text-amber-700'
+                                      : detail && !detail.passed
+                                        ? 'border-red-300 text-red-700 bg-red-50/40'
+                                        : 'border-slate-200 text-slate-900'
+                                  }`}
+                                />
+                                <button
+                                  type="button"
+                                  disabled={isLocked || entry.isOverallAbsent}
+                                  title="Mark Absent in this subject"
+                                  onClick={() => toggleSubjectAbsent(s.id, sub.id)}
+                                  className={`w-6 h-7 text-[10px] font-bold rounded border transition-colors shrink-0 ${
+                                    isSubAbsent
+                                      ? 'bg-amber-600 text-white border-amber-600'
+                                      : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-200'
+                                  }`}
+                                >
+                                  A
+                                </button>
+                              </div>
+                            </td>
+                          );
+                        })}
+
+                        {/* Attendance (Total / Present / Late) */}
+                        <td className="p-1.5 border-r border-slate-200 align-middle">
+                          <div className="flex items-center gap-1 justify-center">
+                            <input
+                              type="number"
+                              min={0}
+                              max={366}
+                              disabled={isLocked}
+                              title="Total Days"
+                              value={entry.totalDays}
+                              onChange={(e) =>
+                                updateStudentRoundData(s.id, (prevEntry) => ({
+                                  ...prevEntry,
+                                  totalDays: Number(e.target.value) || 0,
+                                }))
+                              }
+                              className="w-10 px-1 py-1 text-center font-mono-num border border-slate-200 rounded disabled:bg-slate-50"
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              max={366}
+                              disabled={isLocked}
+                              title="Present Days"
+                              value={entry.presentDays}
+                              onChange={(e) =>
+                                updateStudentRoundData(s.id, (prevEntry) => ({
+                                  ...prevEntry,
+                                  presentDays: Number(e.target.value) || 0,
+                                }))
+                              }
+                              className="w-10 px-1 py-1 text-center font-mono-num border border-slate-200 rounded disabled:bg-slate-50"
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              max={366}
+                              disabled={isLocked}
+                              title="Late Coming"
+                              value={entry.lateDays}
+                              onChange={(e) =>
+                                updateStudentRoundData(s.id, (prevEntry) => ({
+                                  ...prevEntry,
+                                  lateDays: Number(e.target.value) || 0,
+                                }))
+                              }
+                              className="w-9 px-1 py-1 text-center font-mono-num border border-slate-200 rounded disabled:bg-slate-50"
+                            />
+                          </div>
+                        </td>
+
+                        {/* Total */}
+                        <td className="p-2 text-right font-mono-num font-semibold text-slate-900 border-r border-slate-200 align-middle">
+                          {res.totalObtained}/{res.totalMax}
+                        </td>
+
+                        {/* Percentage */}
+                        <td className="p-2 text-right font-mono-num text-slate-800 border-r border-slate-200 align-middle">
+                          {res.percentage}%
+                        </td>
+
+                        {/* Grade */}
+                        <td className="p-2 text-center font-mono-num font-bold text-slate-900 border-r border-slate-200 align-middle">
+                          {res.grade}
+                        </td>
+
+                        {/* Position */}
+                        <td className="p-2 text-center font-mono-num font-bold text-slate-900 border-r border-slate-200 align-middle">
+                          {res.positionLabel}
+                        </td>
+
+                        {/* PASS / FAIL */}
+                        <td className="p-2 text-center border-r border-slate-200 align-middle">
+                          <span
+                            className={`font-bold ${
+                              res.statusLabel === 'PASS'
+                                ? 'text-emerald-700'
+                                : res.statusLabel === 'ABSENT'
+                                  ? 'text-amber-700'
+                                  : 'text-red-700'
+                            }`}
+                          >
+                            {res.statusLabel}
+                          </span>
+                        </td>
+
+                        {/* Teacher Remarks + Quick Preset Picker */}
+                        <td className="p-1.5 border-r border-slate-200 align-middle space-y-1">
+                          <input
+                            type="text"
+                            disabled={isLocked}
+                            placeholder={`Remarks for ${activeRound.month}...`}
+                            value={entry.remarks}
+                            onChange={(e) =>
+                              updateStudentRoundData(s.id, (prevEntry) => ({
+                                ...prevEntry,
+                                remarks: e.target.value,
+                              }))
+                            }
+                            className="w-full px-2 py-1 text-xs border border-slate-200 rounded focus:outline-none focus:border-slate-900 disabled:bg-slate-50"
+                          />
+                          {!isLocked && (
+                            <select
+                              value=""
+                              onChange={(e) => {
+                                if (!e.target.value) return;
+                                updateStudentRoundData(s.id, (prevEntry) => ({
+                                  ...prevEntry,
+                                  remarks: e.target.value,
+                                }));
+                              }}
+                              className="w-full px-1.5 py-0.5 text-[10px] text-slate-500 bg-slate-50 border border-slate-200 rounded"
+                            >
+                              <option value="">Quick remark preset...</option>
+                              {REMARK_PRESETS.map((preset) => (
+                                <option key={preset} value={preset}>
+                                  {preset}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </td>
+
+                        {/* Row Actions: Instant Print + View Card + Delete */}
+                        <td className="p-1.5 text-center align-middle">
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => onInstantPrintStudent(s.id)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded transition-colors"
+                              title="Print Result Card Immediately"
+                            >
+                              <Printer className="w-3 h-3" />
+                              Print
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onOpenStudentCard(s.id)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded transition-colors"
+                              title="Preview / Download PDF"
+                            >
+                              <FileText className="w-3 h-3" />
+                              Card
+                            </button>
+                            {(!isLocked || isPrincipal) && (
+                              <button
+                                type="button"
+                                onClick={() => onDeleteStudent(s.id)}
+                                className="p-1 text-slate-400 hover:text-red-700 rounded transition-colors"
+                                title="Delete Student"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                {/* Bottom Totals & Class Average Row */}
+                <tfoot>
+                  <tr className="bg-slate-50 border-t-2 border-slate-300 text-[11px] font-semibold text-slate-700">
+                    <td className="py-2.5 px-2.5 sticky left-0 bg-slate-50 z-10 border-r border-slate-200">
+                      Totals
+                    </td>
+                    <td
+                      className="py-2.5 px-2.5 sticky left-[72px] bg-slate-50 z-10 border-r border-slate-200"
+                      colSpan={2}
+                    >
+                      {activeRound.label} ({activeRound.month}) Avg
+                    </td>
+                    {draftSubjects.map((sub, idx) => (
+                      <td
+                        key={sub.id}
+                        className="py-2 px-2 text-center border-r border-slate-200 font-mono-num"
+                      >
+                        <div className="text-slate-900">Total: {getRoundSubjectMax(sub)}</div>
+                        <div className="text-[10px] font-normal text-slate-500">
+                          Avg: {subjectAverages[idx]?.avg ?? 0} · Top:{' '}
+                          {subjectAverages[idx]?.highest ?? 0}
+                        </div>
+                      </td>
+                    ))}
+                    <td className="py-2 px-2 text-center border-r border-slate-200 text-slate-500">
+                      —
+                    </td>
+                    <td className="py-2 px-2.5 text-right border-r border-slate-200 font-mono-num text-slate-900">
+                      Max {totalRoundMax}
+                    </td>
+                    <td colSpan={6} className="py-2 px-3 text-slate-500 font-normal">
+                      Switch rounds above or click &ldquo;Add Round&rdquo; to enter another month&apos;s marks.
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

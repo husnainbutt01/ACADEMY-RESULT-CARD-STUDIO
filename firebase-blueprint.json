@@ -1,0 +1,322 @@
+{
+  "entities": {
+    "SchoolConfig": {
+      "title": "SchoolConfig",
+      "description": "Global school settings, branding, passing criteria, and master result lock control managed by the Principal.",
+      "type": "object",
+      "properties": {
+        "schoolName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Official school name displayed on result cards."
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "School project or branch subtitle."
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Campus address."
+        },
+        "contact": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Academy contact phone numbers."
+        },
+        "reportTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Title printed on the result card header."
+        },
+        "examSession": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Academic year or term label."
+        },
+        "logoDataUrl": {
+          "type": "string",
+          "maxLength": 80000,
+          "description": "Optional compressed custom school logo data URL or path."
+        },
+        "passingPercentage": {
+          "type": "number",
+          "description": "Default minimum percentage required to pass."
+        },
+        "globalResultsLocked": {
+          "type": "boolean",
+          "description": "Master lock toggle to freeze result editing for all teachers."
+        },
+        "principalSignatureLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Label under the Principal signature line."
+        },
+        "teacherSignatureLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Label under the Class Teacher signature line."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "schoolName",
+        "subtitle",
+        "address",
+        "reportTitle",
+        "examSession",
+        "logoDataUrl",
+        "passingPercentage",
+        "globalResultsLocked",
+        "principalSignatureLabel",
+        "teacherSignatureLabel",
+        "updatedAt"
+      ]
+    },
+    "StaffUser": {
+      "title": "StaffUser",
+      "description": "Authenticated Principal or Teacher profile with role and assigned class IDs.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["principal", "teacher", "pending"]
+        },
+        "inviteId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "assignedClassIds": {
+          "type": "array",
+          "description": "List of class IDs the teacher is authorized to view and edit."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "assignedClassIds", "createdAt", "updatedAt"]
+    },
+    "TeacherInvite": {
+      "title": "TeacherInvite",
+      "description": "Principal-managed teacher email assignment mapping to specific classes.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "teacherName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "assignedClassIds": {
+          "type": "array",
+          "description": "Class IDs assigned to this teacher."
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "teacherName", "assignedClassIds", "active", "createdAt", "updatedAt"]
+    },
+    "SchoolClass": {
+      "title": "SchoolClass",
+      "description": "A school class with its subject schema, exam title, and lock state.",
+      "type": "object",
+      "properties": {
+        "classKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "section": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "examTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "passingPercentage": {
+          "type": "number"
+        },
+        "resultsLocked": {
+          "type": "boolean"
+        },
+        "subjects": {
+          "type": "array",
+          "description": "Up to 15 configured subjects with id, name, maxMarks, and passMarks."
+        },
+        "rounds": {
+          "type": "array",
+          "description": "Up to 12 assessment rounds with id, label, month, and optional subjectMaxMarks."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "classKey",
+        "name",
+        "section",
+        "examTitle",
+        "passingPercentage",
+        "resultsLocked",
+        "subjects",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentRecord": {
+      "title": "StudentRecord",
+      "description": "Individual student academic marks, attendance, absent flags, and teacher remarks within a class.",
+      "type": "object",
+      "properties": {
+        "classId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "rollNo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "fatherName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "totalDays": {
+          "type": "number"
+        },
+        "presentDays": {
+          "type": "number"
+        },
+        "lateDays": {
+          "type": "number"
+        },
+        "remarks": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "marks": {
+          "type": "object",
+          "description": "Map of subjectId to obtained numeric marks."
+        },
+        "roundData": {
+          "type": "object",
+          "description": "Map of roundId to round-specific marks, absent flags, attendance, and remarks."
+        },
+        "absentSubjects": {
+          "type": "array",
+          "description": "Subject IDs where the student was marked absent."
+        },
+        "isOverallAbsent": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "classId",
+        "rollNo",
+        "name",
+        "fatherName",
+        "totalDays",
+        "presentDays",
+        "lateDays",
+        "remarks",
+        "marks",
+        "absentSubjects",
+        "isOverallAbsent",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/schoolConfig/{configId}": {
+      "schema": { "$ref": "#/entities/SchoolConfig" },
+      "description": "Stores school header details, logo, passing percentage, and global result lock status."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/StaffUser" },
+      "description": "Authenticated Principal and Teacher accounts and their assigned classes."
+    },
+    "/teacherInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/TeacherInvite" },
+      "description": "Principal-created email-to-class assignments for Teachers."
+    },
+    "/classes/{classId}": {
+      "schema": { "$ref": "#/entities/SchoolClass" },
+      "description": "Class metadata, subjects configuration, and per-class result lock toggle."
+    },
+    "/classes/{classId}/students/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentRecord" },
+      "description": "Student marks, attendance, absent flags, and teacher remarks inside each class."
+    }
+  }
+}
