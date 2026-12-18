@@ -35,6 +35,7 @@ interface AccountSettingsPanelProps {
   onSaveSchoolConfig: (cfg: Omit<SchoolConfig, 'updatedAt'>) => Promise<void>;
   onBackToDashboard?: () => void;
   onBackupRestored?: () => void;
+  onOpenAdminPanel?: () => void;
 }
 
 export function AccountSettingsPanel({
@@ -46,6 +47,7 @@ export function AccountSettingsPanel({
   onSaveSchoolConfig,
   onBackToDashboard,
   onBackupRestored,
+  onOpenAdminPanel,
 }: AccountSettingsPanelProps) {
   const isOnline = useOnlineStatus();
   const [offlineMsg, setOfflineMsg] = useState('');
@@ -556,6 +558,33 @@ export function AccountSettingsPanel({
           </div>
         </div>
       </div>
+
+      {/* Discreet Principal-only Admin Access Console Trigger (Password-Protected) */}
+      {isPrincipal && onOpenAdminPanel && (
+        <div className="bg-slate-50 border border-slate-200/80 rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
+              <Lock className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-xs font-bold text-slate-900">
+                Admin Access &amp; Expiry Console
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Password-protected console — accounts aur days limit manage karein (Shortcut: Ctrl + Shift + A).
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenAdminPanel}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            Open Console
+          </button>
+        </div>
+      )}
     </div>
   );
 }

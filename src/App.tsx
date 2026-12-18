@@ -173,17 +173,36 @@ export default function App() {
   const logoTapRef = useRef(0);
   const logoTapTimerRef = useRef<number | null>(null);
 
-  // Secret URL hash trigger for Hidden Admin Panel: #admin-panel
+  // Secret triggers for Hidden Admin Panel: #admin, #admin-panel, or /admin
   useEffect(() => {
-    const checkHash = () => {
-      if (window.location.hash === '#admin-panel') {
+    const checkRoute = () => {
+      const h = window.location.hash.toLowerCase();
+      const p = window.location.pathname.toLowerCase();
+      if (h === '#admin-panel' || h === '#admin' || p === '/admin') {
         setActiveTab('admin-hidden');
       }
     };
-    checkHash();
-    window.addEventListener('hashchange', checkHash);
-    return () => window.removeEventListener('hashchange', checkHash);
+    checkRoute();
+    window.addEventListener('hashchange', checkRoute);
+    return () => window.removeEventListener('hashchange', checkRoute);
   }, []);
+
+  // Keyboard shortcut (Ctrl + Shift + A / Cmd + Shift + A) for Principals
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || e.key.toLowerCase() !== 'a') return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+      if (staffUser?.role !== 'principal') return;
+      e.preventDefault();
+      setActiveTab('admin-hidden');
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [staffUser?.role]);
 
   const handleHeaderBrandTap = () => {
     logoTapRef.current += 1;
@@ -860,8 +879,10 @@ export default function App() {
 
   const handleSignOutOrExit = async () => {
     clearOfflineCache();
-    if (window.location.hash === '#admin-panel') {
-      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    const h = window.location.hash.toLowerCase();
+    const p = window.location.pathname.toLowerCase();
+    if (h === '#admin-panel' || h === '#admin' || p === '/admin') {
+      window.history.replaceState(null, '', (p === '/admin' ? '/' : window.location.pathname) + window.location.search);
     }
     if (offlineModeActive) {
       setOfflineModeActive(false);
@@ -1350,14 +1371,21 @@ export default function App() {
             onSaveSchoolConfig={handleSaveSchoolConfig}
             onBackToDashboard={() => setActiveTab('dashboard')}
             onBackupRestored={() => hydrateFromCache()}
+            onOpenAdminPanel={() => setActiveTab('admin-hidden')}
           />
         ) : activeTab === 'admin-hidden' ? (
           <HiddenAdminPanel
             currentUser={staffUser}
             classes={classes}
             onClose={() => {
-              if (window.location.hash === '#admin-panel') {
-                window.history.replaceState(null, '', window.location.pathname + window.location.search);
+              const h = window.location.hash.toLowerCase();
+              const p = window.location.pathname.toLowerCase();
+              if (h === '#admin-panel' || h === '#admin' || p === '/admin') {
+                window.history.replaceState(
+                  null,
+                  '',
+                  (p === '/admin' ? '/' : window.location.pathname) + window.location.search
+                );
               }
               setActiveTab('dashboard');
             }}
