@@ -24,30 +24,30 @@ export function AnalyticsLists({
   return (
     <div className="space-y-6">
       {/* Header Bar */}
-      <div className="no-print bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit">
+      <div className="no-print bg-white border border-slate-200/80 rounded-2xl p-4 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl w-fit">
           <button
             type="button"
             onClick={() => setActiveList('toppers')}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 ${
               activeList === 'toppers'
-                ? 'bg-white text-slate-900 shadow-sm'
+                ? 'grad-saved text-white shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <Award className="w-4 h-4 text-amber-600" />
+            <Award className="w-4 h-4" />
             Top 3 Toppers ({toppers.length})
           </button>
           <button
             type="button"
             onClick={() => setActiveList('failed')}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 ${
               activeList === 'failed'
-                ? 'bg-white text-slate-900 shadow-sm'
+                ? 'grad-settings text-white shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <AlertOctagon className="w-4 h-4 text-red-600" />
+            <AlertOctagon className="w-4 h-4" />
             Fail / Absent List ({failedStudents.length})
           </button>
         </div>
@@ -72,7 +72,7 @@ export function AnalyticsLists({
                 );
               }
             }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-800 bg-slate-100 rounded-xl hover:bg-slate-200 transition-colors"
           >
             <Printer className="w-4 h-4" />
             Print List
@@ -87,7 +87,7 @@ export function AnalyticsLists({
                 activeList === 'toppers' ? 'Top 3 Position Holders' : 'Failed & Absent Students List'
               )
             }
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors"
+            className="grad-method1 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white rounded-xl shadow-sm hover:opacity-95 transition-opacity"
           >
             <Download className="w-4 h-4" />
             Download PDF
@@ -97,13 +97,13 @@ export function AnalyticsLists({
 
       {/* Top 3 Toppers View */}
       {activeList === 'toppers' && (
-        <div className="bg-white border border-slate-200 rounded-xl p-6 a4-card-sheet">
-          <div className="border-b border-slate-200 pb-4 mb-5">
-            <p className="text-xs text-slate-500">
+        <div className="bg-white border border-slate-200/80 rounded-2xl p-6 shadow-sm a4-card-sheet">
+          <div className="border-b border-slate-100 pb-4 mb-5">
+            <p className="text-xs font-medium text-slate-500">
               {schoolConfig.schoolName} · Class {schoolClass.name}{' '}
               {schoolClass.section ? `(${schoolClass.section})` : ''} · {schoolClass.examTitle}
             </p>
-            <h2 className="text-xl font-bold text-slate-900 mt-1">Top 3 Position Holders</h2>
+            <h2 className="text-xl font-extrabold text-slate-900 mt-1">Top 3 Position Holders</h2>
           </div>
 
           {toppers.length === 0 ? (
@@ -111,57 +111,62 @@ export function AnalyticsLists({
               No passing students qualify for the Top 3 positions yet.
             </p>
           ) : (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {toppers.map((r) => (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+              {toppers.map((r, idx) => {
+                const gradClass =
+                  idx === 0 ? 'grad-saved' : idx === 1 ? 'grad-method1' : 'grad-activities';
+                return (
                   <div
                     key={r.student.id}
-                    className="border border-slate-200 rounded-xl p-5 flex flex-col justify-between bg-slate-50/50"
+                    className={`${gradClass} relative overflow-hidden rounded-2xl p-6 text-white shadow-md flex flex-col justify-between hover:-translate-y-0.5 transition-transform`}
                   >
-                    <div>
-                      <div className="flex items-center justify-between mb-3">
-                        <span className="text-lg font-bold font-mono-num text-slate-900">
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -right-10 -top-10 w-36 h-36 rounded-full bg-white/15"
+                    />
+                    <div className="relative z-10">
+                      <div className="flex items-center justify-between mb-4">
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-white/25 text-xs font-extrabold">
+                          <Award className="w-3.5 h-3.5" />
                           {r.positionLabel} Position
                         </span>
-                        <span className="text-xs font-mono-num text-slate-500">
+                        <span className="text-xs font-mono-num font-bold text-white/90">
                           Roll #{r.student.rollNo}
                         </span>
                       </div>
-                      <h3 className="text-base font-bold text-slate-900">{r.student.name}</h3>
+                      <h3 className="text-xl font-extrabold tracking-tight">{r.student.name}</h3>
                       {r.student.fatherName && (
-                        <p className="text-xs text-slate-500 mb-3">S/O {r.student.fatherName}</p>
+                        <p className="text-xs text-white/85 mb-4">S/O {r.student.fatherName}</p>
                       )}
-                      <div className="grid grid-cols-3 gap-2 pt-3 border-t border-slate-200 text-xs">
+                      <div className="grid grid-cols-3 gap-2 pt-3 border-t border-white/25 text-xs">
                         <div>
-                          <span className="text-slate-500 block">Marks</span>
-                          <span className="font-mono-num font-bold text-slate-900">
+                          <span className="text-white/80 block">Marks</span>
+                          <span className="font-mono-num font-extrabold text-sm">
                             {r.totalObtained}/{r.totalMax}
                           </span>
                         </div>
                         <div>
-                          <span className="text-slate-500 block">Percent</span>
-                          <span className="font-mono-num font-bold text-slate-900">
+                          <span className="text-white/80 block">Percent</span>
+                          <span className="font-mono-num font-extrabold text-sm">
                             {r.percentage}%
                           </span>
                         </div>
                         <div>
-                          <span className="text-slate-500 block">Grade</span>
-                          <span className="font-mono-num font-bold text-emerald-700">
-                            {r.grade}
-                          </span>
+                          <span className="text-white/80 block">Grade</span>
+                          <span className="font-mono-num font-extrabold text-sm">{r.grade}</span>
                         </div>
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => onOpenStudentCard(r.student.id)}
-                      className="no-print mt-4 w-full py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-100"
+                      className="no-print relative z-10 mt-5 w-full py-2.5 text-xs font-bold text-slate-900 bg-white rounded-xl hover:bg-slate-50 shadow-sm transition-colors"
                     >
                       Open Result Card
                     </button>
                   </div>
-                ))}
-              </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -169,16 +174,17 @@ export function AnalyticsLists({
 
       {/* Fail Students View */}
       {activeList === 'failed' && (
-        <div className="bg-white border border-slate-200 rounded-xl p-6 a4-card-sheet">
-          <div className="border-b border-slate-200 pb-4 mb-5">
-            <p className="text-xs text-slate-500">
+        <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden shadow-sm a4-card-sheet">
+          <div className="grad-settings p-5 text-white">
+            <p className="text-xs text-white/85 font-medium">
               {schoolConfig.schoolName} · Class {schoolClass.name}{' '}
               {schoolClass.section ? `(${schoolClass.section})` : ''} · {schoolClass.examTitle}
             </p>
-            <h2 className="text-xl font-bold text-slate-900 mt-1">
-              Fail & Absent Students List ({failedStudents.length})
+            <h2 className="text-xl font-extrabold mt-0.5">
+              Fail &amp; Absent Students List ({failedStudents.length})
             </h2>
           </div>
+          <div className="p-6">
 
           {failedStudents.length === 0 ? (
             <p className="text-sm text-emerald-700 font-medium py-6">
@@ -232,6 +238,7 @@ export function AnalyticsLists({
               </table>
             </div>
           )}
+          </div>
         </div>
       )}
     </div>

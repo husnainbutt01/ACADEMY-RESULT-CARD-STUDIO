@@ -141,3 +141,22 @@ export interface ComputedStudentResult {
   combinedPresentDays: number;
   combinedLateDays: number;
 }
+
+export type ActivityCategory =
+  | 'marks'
+  | 'result'
+  | 'class'
+  | 'user'
+  | 'settings'
+  | 'offline';
+
+export interface ActivityItem {
+  id: string;
+  category: ActivityCategory;
+  title: string;
+  detail: string;
+  actor: string;
+  timestamp: string;
+  offline?: boolean;
+}
+

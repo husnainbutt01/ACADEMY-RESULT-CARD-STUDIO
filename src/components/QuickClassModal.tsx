@@ -116,23 +116,25 @@ export function QuickClassModal({
   ).length;
 
   return (
-    <div className="no-print fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-      <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full p-6 space-y-5 shadow-xl">
-        <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+    <div className="no-print fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+      <div className="animate-view-in bg-white border border-slate-200 rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl">
+        <div className="grad-method1 px-6 py-5 text-white flex items-center justify-between">
           <div>
-            <h2 className="text-lg font-bold text-slate-900">Create New Class</h2>
-            <p className="text-xs text-slate-500">
+            <h2 className="text-lg font-extrabold tracking-tight">Create New Class</h2>
+            <p className="text-xs text-white/85">
               Har class (Nursery se 10th/12th tak) ka alag marksheet aur result card banayein.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-900 rounded-lg"
+            className="p-1.5 text-white/80 hover:text-white bg-white/15 hover:bg-white/25 rounded-xl transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        <div className="p-6 space-y-5">
 
         <div className="grid grid-cols-2 gap-3">
           <div>
@@ -205,7 +207,7 @@ export function QuickClassModal({
           type="button"
           onClick={handleCreateSingle}
           disabled={creating || !name.trim()}
-          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors disabled:opacity-50"
+          className="grad-method1 w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-white rounded-xl shadow-sm hover:opacity-95 transition-opacity disabled:opacity-50"
         >
           <Plus className="w-4 h-4" />
           {creating && !bulkProgress ? 'Creating Class...' : 'Create This Class'}
@@ -220,13 +222,14 @@ export function QuickClassModal({
               type="button"
               onClick={handleCreateAllMissing}
               disabled={creating}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-slate-900 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 transition-colors disabled:opacity-50"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-slate-900 bg-slate-100 border border-slate-200 rounded-xl hover:bg-slate-200 transition-colors disabled:opacity-50"
             >
               <Layers className="w-4 h-4" />
               {bulkProgress || `Create All ${missingCount} School Classes (Nursery – 10th)`}
             </button>
           </div>
         )}
+        </div>
       </div>
     </div>
   );

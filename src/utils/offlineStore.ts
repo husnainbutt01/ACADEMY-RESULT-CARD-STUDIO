@@ -1,0 +1,271 @@
+import type {
+  ActivityCategory,
+  ActivityItem,
+  SchoolClass,
+  SchoolConfig,
+  StaffUser,
+  StudentRecord,
+  TeacherInvite,
+} from '../types/school';
+
+const STORAGE_KEYS = {
+  config: 'ar_offline_school_config_v1',
+  classes: 'ar_offline_classes_v1',
+  studentsByClass: 'ar_offline_students_by_class_v1',
+  invites: 'ar_offline_teacher_invites_v1',
+  staffUsers: 'ar_offline_staff_users_v1',
+  lastUser: 'ar_offline_last_user_v1',
+  activities: 'ar_offline_activities_v1',
+  pendingOps: 'ar_offline_pending_ops_v1',
+  lastSyncedAt: 'ar_offline_last_synced_v1',
+};
+
+export interface OfflineBackupPayload {
+  version: 1;
+  exportedAt: string;
+  schoolConfig: SchoolConfig;
+  classes: SchoolClass[];
+  studentsByClass: Record<string, StudentRecord[]>;
+  activities: ActivityItem[];
+}
+
+export interface PendingOfflineOp {
+  id: string;
+  type:
+    | 'saveConfig'
+    | 'createClass'
+    | 'updateClass'
+    | 'deleteClass'
+    | 'addStudent'
+    | 'saveStudents'
+    | 'deleteStudent';
+  payload: unknown;
+  createdAt: string;
+}
+
+function readJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson<T>(key: string, value: T): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore quota errors gracefully
+  }
+}
+
+// Strip Firestore Timestamp instances so JSON serialization is clean
+function stripTimestamps<T>(val: T): T {
+  return JSON.parse(JSON.stringify(val));
+}
+
+export function cacheSchoolConfig(cfg: SchoolConfig): void {
+  writeJson(STORAGE_KEYS.config, stripTimestamps(cfg));
+}
+
+export function loadCachedSchoolConfig(): SchoolConfig | null {
+  return readJson<SchoolConfig | null>(STORAGE_KEYS.config, null);
+}
+
+export function cacheClasses(classes: SchoolClass[]): void {
+  writeJson(STORAGE_KEYS.classes, stripTimestamps(classes));
+}
+
+export function loadCachedClasses(): SchoolClass[] {
+  return readJson<SchoolClass[]>(STORAGE_KEYS.classes, []);
+}
+
+export function cacheStudentsForClass(classId: string, students: StudentRecord[]): void {
+  const map = readJson<Record<string, StudentRecord[]>>(STORAGE_KEYS.studentsByClass, {});
+  map[classId] = stripTimestamps(students);
+  writeJson(STORAGE_KEYS.studentsByClass, map);
+}
+
+export function cacheAllStudentsMap(map: Record<string, StudentRecord[]>): void {
+  writeJson(STORAGE_KEYS.studentsByClass, stripTimestamps(map));
+}
+
+export function loadCachedStudentsForClass(classId: string): StudentRecord[] {
+  const map = readJson<Record<string, StudentRecord[]>>(STORAGE_KEYS.studentsByClass, {});
+  return map[classId] || [];
+}
+
+export function loadAllCachedStudentsMap(): Record<string, StudentRecord[]> {
+  return readJson<Record<string, StudentRecord[]>>(STORAGE_KEYS.studentsByClass, {});
+}
+
+export function deleteCachedClass(classId: string): void {
+  const classes = loadCachedClasses().filter((c) => c.id !== classId);
+  cacheClasses(classes);
+  const map = loadAllCachedStudentsMap();
+  delete map[classId];
+  cacheAllStudentsMap(map);
+}
+
+export function cacheTeacherInvites(invites: TeacherInvite[]): void {
+  writeJson(STORAGE_KEYS.invites, stripTimestamps(invites));
+}
+
+export function loadCachedTeacherInvites(): TeacherInvite[] {
+  return readJson<TeacherInvite[]>(STORAGE_KEYS.invites, []);
+}
+
+export function cacheStaffUsers(users: StaffUser[]): void {
+  writeJson(STORAGE_KEYS.staffUsers, stripTimestamps(users));
+}
+
+export function loadCachedStaffUsers(): StaffUser[] {
+  return readJson<StaffUser[]>(STORAGE_KEYS.staffUsers, []);
+}
+
+export function cacheLastSignedInUser(user: StaffUser): void {
+  writeJson(STORAGE_KEYS.lastUser, stripTimestamps(user));
+}
+
+export function loadLastSignedInUser(): StaffUser | null {
+  return readJson<StaffUser | null>(STORAGE_KEYS.lastUser, null);
+}
+
+export function markLastSyncedNow(): string {
+  const iso = new Date().toISOString();
+  try {
+    localStorage.setItem(STORAGE_KEYS.lastSyncedAt, iso);
+  } catch {
+    // ignore
+  }
+  return iso;
+}
+
+export function loadLastSyncedAt(): string | null {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.lastSyncedAt);
+  } catch {
+    return null;
+  }
+}
+
+export function loadActivities(): ActivityItem[] {
+  return readJson<ActivityItem[]>(STORAGE_KEYS.activities, []);
+}
+
+export function appendActivity(
+  category: ActivityCategory,
+  title: string,
+  detail: string,
+  actor: string,
+  offline = false
+): ActivityItem[] {
+  const current = loadActivities();
+  const item: ActivityItem = {
+    id: `act_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    category,
+    title,
+    detail,
+    actor,
+    timestamp: new Date().toISOString(),
+    offline,
+  };
+  const next = [item, ...current].slice(0, 150);
+  writeJson(STORAGE_KEYS.activities, next);
+  return next;
+}
+
+export function clearActivities(): void {
+  writeJson(STORAGE_KEYS.activities, []);
+}
+
+export function loadPendingOps(): PendingOfflineOp[] {
+  return readJson<PendingOfflineOp[]>(STORAGE_KEYS.pendingOps, []);
+}
+
+export function enqueuePendingOp(
+  type: PendingOfflineOp['type'],
+  payload: unknown
+): PendingOfflineOp[] {
+  const current = loadPendingOps();
+  const next: PendingOfflineOp[] = [
+    ...current,
+    {
+      id: `op_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      type,
+      payload: stripTimestamps(payload),
+      createdAt: new Date().toISOString(),
+    },
+  ];
+  writeJson(STORAGE_KEYS.pendingOps, next);
+  return next;
+}
+
+export function savePendingOps(ops: PendingOfflineOp[]): void {
+  writeJson(STORAGE_KEYS.pendingOps, ops);
+}
+
+export function buildOfflineBackup(
+  schoolConfig: SchoolConfig,
+  classes: SchoolClass[],
+  studentsByClass: Record<string, StudentRecord[]>
+): OfflineBackupPayload {
+  return {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    schoolConfig: stripTimestamps(schoolConfig),
+    classes: stripTimestamps(classes),
+    studentsByClass: stripTimestamps(studentsByClass),
+    activities: loadActivities(),
+  };
+}
+
+export function downloadJsonBackup(backup: OfflineBackupPayload): void {
+  const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const dateTag = new Date().toISOString().slice(0, 10);
+  a.href = url;
+  a.download = `school_result_backup_${dateTag}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export function restoreBackupToLocalCache(backup: OfflineBackupPayload): void {
+  if (backup.schoolConfig) cacheSchoolConfig(backup.schoolConfig);
+  if (Array.isArray(backup.classes)) cacheClasses(backup.classes);
+  if (backup.studentsByClass && typeof backup.studentsByClass === 'object') {
+    cacheAllStudentsMap(backup.studentsByClass);
+  }
+  if (Array.isArray(backup.activities)) {
+    writeJson(STORAGE_KEYS.activities, backup.activities.slice(0, 150));
+  }
+}
+
+export function getOfflineStorageSummary() {
+  const classes = loadCachedClasses();
+  const studentsMap = loadAllCachedStudentsMap();
+  const totalStudents = Object.values(studentsMap).reduce((sum, list) => sum + list.length, 0);
+  const activities = loadActivities();
+  const pendingOps = loadPendingOps();
+  const lastSyncedAt = loadLastSyncedAt();
+  return {
+    classCount: classes.length,
+    studentCount: totalStudents,
+    activityCount: activities.length,
+    pendingCount: pendingOps.length,
+    lastSyncedAt,
+  };
+}
+
+export function clearOfflineCache(): void {
+  Object.values(STORAGE_KEYS).forEach((k) => {
+    try {
+      localStorage.removeItem(k);
+    } catch {
+      // ignore
+    }
+  });
+}

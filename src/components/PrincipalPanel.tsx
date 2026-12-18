@@ -1,4 +1,5 @@
 import {
+  ArrowLeft,
   BookOpen,
   Building2,
   Check,
@@ -26,6 +27,8 @@ interface PrincipalPanelProps {
   classes: SchoolClass[];
   teacherInvites: TeacherInvite[];
   staffUsers: StaffUser[];
+  initialSectionTab?: 'branding' | 'classes' | 'teachers';
+  onBackToDashboard?: () => void;
   onSaveSchoolConfig: (cfg: Omit<SchoolConfig, 'updatedAt'>) => Promise<void>;
   onCreateClass: (
     cls: Omit<SchoolClass, 'id' | 'classKey' | 'createdAt' | 'updatedAt'>
@@ -50,6 +53,8 @@ export function PrincipalPanel({
   classes,
   teacherInvites,
   staffUsers,
+  initialSectionTab = 'teachers',
+  onBackToDashboard,
   onSaveSchoolConfig,
   onCreateClass,
   onUpdateClass,
@@ -58,7 +63,11 @@ export function PrincipalPanel({
   onUpdateInvite,
   onDeleteInvite,
 }: PrincipalPanelProps) {
-  const [sectionTab, setSectionTab] = useState<'branding' | 'classes' | 'teachers'>('branding');
+  const [sectionTab, setSectionTab] = useState<'branding' | 'classes' | 'teachers'>(initialSectionTab);
+
+  useEffect(() => {
+    setSectionTab(initialSectionTab);
+  }, [initialSectionTab]);
 
   // School Config local form state
   const [cfgForm, setCfgForm] = useState<Omit<SchoolConfig, 'updatedAt'>>({
@@ -254,76 +263,94 @@ export function PrincipalPanel({
 
   return (
     <div className="space-y-6">
-      {/* Principal Sub-Navigation + Global Result Lock Strip */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit">
+      {/* Vibrant Purple-Violet Banner matching Dashboard Card 4 (Sub Users) */}
+      <div className="grad-subusers relative overflow-hidden rounded-2xl p-6 text-white shadow-[0_12px_30px_-12px_rgba(139,0,255,0.55)] space-y-4">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute right-0 top-0 bottom-0 w-1/2 bg-gradient-to-bl from-white/15 to-transparent"
+        />
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            {onBackToDashboard && (
+              <button
+                type="button"
+                onClick={onBackToDashboard}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-white/25 hover:bg-white/35 rounded-xl transition-colors"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                Dashboard
+              </button>
+            )}
+            <div>
+              <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight">
+                Sub Users &amp; Principal Control
+              </h2>
+              <p className="text-xs sm:text-sm text-white/90">
+                Teachers login accounts, classes &amp; subjects, aur master result lock manage karein.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-xs font-semibold text-white/90 bg-white/15 px-3 py-1.5 rounded-xl">
+              {cfgForm.globalResultsLocked ? 'All Results Locked' : 'Results Open'}
+            </span>
+            <button
+              type="button"
+              onClick={handleToggleGlobalLock}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-purple-900 bg-white hover:bg-purple-50 rounded-xl shadow-sm transition-colors whitespace-nowrap shrink-0"
+            >
+              {cfgForm.globalResultsLocked ? (
+                <>
+                  <Unlock className="w-4 h-4" />
+                  Unlock All
+                </>
+              ) : (
+                <>
+                  <Lock className="w-4 h-4" />
+                  Lock All Results
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        <div className="relative z-10 flex flex-wrap items-center gap-1.5 p-1 bg-white/15 backdrop-blur-sm rounded-xl w-fit">
           <button
             type="button"
-            onClick={() => setSectionTab('branding')}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              sectionTab === 'branding'
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
+            onClick={() => setSectionTab('teachers')}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 ${
+              sectionTab === 'teachers'
+                ? 'bg-white text-purple-800 shadow-sm'
+                : 'text-white/90 hover:text-white hover:bg-white/10'
             }`}
           >
-            <Building2 className="w-4 h-4" />
-            School & Result Lock
+            <Users className="w-4 h-4" />
+            Sub Users / Teachers ({teacherInvites.length})
           </button>
           <button
             type="button"
             onClick={() => setSectionTab('classes')}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 ${
               sectionTab === 'classes'
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'bg-white text-purple-800 shadow-sm'
+                : 'text-white/90 hover:text-white hover:bg-white/10'
             }`}
           >
             <BookOpen className="w-4 h-4" />
-            Classes & Subjects
+            Classes &amp; Subjects ({classes.length})
           </button>
           <button
             type="button"
-            onClick={() => setSectionTab('teachers')}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              sectionTab === 'teachers'
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
+            onClick={() => setSectionTab('branding')}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 ${
+              sectionTab === 'branding'
+                ? 'bg-white text-purple-800 shadow-sm'
+                : 'text-white/90 hover:text-white hover:bg-white/10'
             }`}
           >
-            <Users className="w-4 h-4" />
-            Teacher Logins & Access
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="text-xs text-slate-600">
-            Master Result Status:{' '}
-            <strong
-              className={cfgForm.globalResultsLocked ? 'text-red-700' : 'text-emerald-700'}
-            >
-              {cfgForm.globalResultsLocked ? 'BAND / LOCKED' : 'OPEN FOR TEACHERS'}
-            </strong>
-          </span>
-          <button
-            type="button"
-            onClick={handleToggleGlobalLock}
-            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-              cfgForm.globalResultsLocked
-                ? 'bg-emerald-700 text-white hover:bg-emerald-800'
-                : 'bg-red-700 text-white hover:bg-red-800'
-            }`}
-          >
-            {cfgForm.globalResultsLocked ? (
-              <>
-                <Unlock className="w-4 h-4" />
-                Result Kholna (Unlock All)
-              </>
-            ) : (
-              <>
-                <Lock className="w-4 h-4" />
-                Result Band Karna (Lock All)
-              </>
-            )}
+            <Building2 className="w-4 h-4" />
+            School &amp; Locks
           </button>
         </div>
       </div>

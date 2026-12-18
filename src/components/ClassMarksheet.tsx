@@ -1,7 +1,8 @@
 import {
   AlertCircle,
-  CalendarDays,
+  ArrowUpDown,
   Check,
+  Eye,
   FileSpreadsheet,
   FileText,
   Layers,
@@ -11,10 +12,12 @@ import {
   Save,
   Search,
   Trash2,
+  Undo2,
   UserPlus,
+  Wrench,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ComputedStudentResult,
   RoundConfig,
@@ -29,6 +32,12 @@ import {
   getClassRounds,
   getStudentRoundEntry,
 } from '../utils/calculations';
+import {
+  EditorToolsPanel,
+  type EditorToolTab,
+  type ParsedStudentImport,
+} from './EditorToolsPanel';
+import { QuickStudentDrawer } from './QuickStudentDrawer';
 
 interface ClassMarksheetProps {
   schoolClass: SchoolClass;
@@ -39,10 +48,18 @@ interface ClassMarksheetProps {
   onAddStudent: (
     student: Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'>
   ) => Promise<void>;
+  onAddStudentsBatch: (
+    studentsList: Array<Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'>>
+  ) => Promise<void>;
   onSaveStudents: (students: StudentRecord[]) => Promise<void>;
   onDeleteStudent: (studentId: string) => Promise<void>;
   onUpdateSubjects: (subjects: SubjectConfig[]) => Promise<void>;
   onUpdateRounds: (rounds: RoundConfig[]) => Promise<void>;
+  onUpdateClassMeta: (updates: {
+    examTitle: string;
+    passingPercentage: number;
+    section: string;
+  }) => Promise<void>;
   onOpenStudentCard: (studentId: string) => void;
   onInstantPrintStudent: (studentId: string) => void;
   onInstantPrintAll: () => void;
@@ -64,10 +81,12 @@ export function ClassMarksheet({
   isLocked,
   isPrincipal,
   onAddStudent,
+  onAddStudentsBatch,
   onSaveStudents,
   onDeleteStudent,
   onUpdateSubjects,
   onUpdateRounds,
+  onUpdateClassMeta,
   onOpenStudentCard,
   onInstantPrintStudent,
   onInstantPrintAll,
@@ -79,6 +98,15 @@ export function ClassMarksheet({
     () => getClassRounds(schoolClass)[0].id
   );
   const [sheetView, setSheetView] = useState<'entry' | 'summary'>('entry');
+
+  // Modern Editor UI Controls
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pass' | 'fail' | 'absent'>('all');
+  const [sortBy, setSortBy] = useState<'roll' | 'pct_desc' | 'pct_asc' | 'name' | 'pos'>('roll');
+  const [density, setDensity] = useState<'comfort' | 'compact'>('comfort');
+  const [showToolsPanel, setShowToolsPanel] = useState(false);
+  const [activeToolTab, setActiveToolTab] = useState<EditorToolTab>('import');
+  const [quickViewStudentId, setQuickViewStudentId] = useState<string | null>(null);
+  const [undoStack, setUndoStack] = useState<StudentRecord[][]>([]);
 
   const [dirtyIds, setDirtyIds] = useState<Set<string>>(new Set());
   const [subjectsDirty, setSubjectsDirty] = useState(false);
@@ -102,8 +130,6 @@ export function ClassMarksheet({
   const [newRoundLabel, setNewRoundLabel] = useState('');
   const [newRoundMonth, setNewRoundMonth] = useState('August');
   const [addingRound, setAddingRound] = useState(false);
-
-  const [bulkTotalDays, setBulkTotalDays] = useState(26);
 
   // Add Student form state
   const [newRollNo, setNewRollNo] = useState('');
@@ -177,14 +203,60 @@ export function ClassMarksheet({
 
   const filteredResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return activeResultsList;
-    return activeResultsList.filter(
-      (r) =>
-        r.student.name.toLowerCase().includes(q) ||
-        r.student.rollNo.toLowerCase().includes(q) ||
-        r.student.fatherName.toLowerCase().includes(q)
-    );
-  }, [activeResultsList, searchQuery]);
+    let list = activeResultsList;
+
+    if (statusFilter === 'pass') {
+      list = list.filter((r) => r.statusLabel === 'PASS');
+    } else if (statusFilter === 'fail') {
+      list = list.filter((r) => r.statusLabel === 'FAIL');
+    } else if (statusFilter === 'absent') {
+      list = list.filter((r) => r.statusLabel === 'ABSENT');
+    }
+
+    if (q) {
+      list = list.filter(
+        (r) =>
+          r.student.name.toLowerCase().includes(q) ||
+          r.student.rollNo.toLowerCase().includes(q) ||
+          r.student.fatherName.toLowerCase().includes(q)
+      );
+    }
+
+    const sorted = [...list];
+    if (sortBy === 'roll') {
+      sorted.sort((a, b) => a.student.rollNo.localeCompare(b.student.rollNo, undefined, { numeric: true }));
+    } else if (sortBy === 'pct_desc') {
+      sorted.sort((a, b) => b.percentage - a.percentage);
+    } else if (sortBy === 'pct_asc') {
+      sorted.sort((a, b) => a.percentage - b.percentage);
+    } else if (sortBy === 'name') {
+      sorted.sort((a, b) => a.student.name.localeCompare(b.student.name));
+    } else if (sortBy === 'pos') {
+      sorted.sort((a, b) => (a.position ?? 9999) - (b.position ?? 9999));
+    }
+    return sorted;
+  }, [activeResultsList, searchQuery, statusFilter, sortBy]);
+
+  const classStats = useMemo(() => {
+    const total = activeResultsList.length;
+    if (total === 0) {
+      return { total: 0, passCount: 0, failCount: 0, absentCount: 0, passRate: 0, avgPct: 0, highestPct: 0 };
+    }
+    const passCount = activeResultsList.filter((r) => r.statusLabel === 'PASS').length;
+    const failCount = activeResultsList.filter((r) => r.statusLabel === 'FAIL').length;
+    const absentCount = activeResultsList.filter((r) => r.statusLabel === 'ABSENT').length;
+    const pctSum = activeResultsList.reduce((acc, r) => acc + r.percentage, 0);
+    const highestPct = Math.max(...activeResultsList.map((r) => r.percentage));
+    return {
+      total,
+      passCount,
+      failCount,
+      absentCount,
+      passRate: Math.round((passCount / total) * 100),
+      avgPct: Number((pctSum / total).toFixed(1)),
+      highestPct,
+    };
+  }, [activeResultsList]);
 
   const subjectAverages = useMemo(() => {
     return draftSubjects.map((sub) => {
@@ -277,7 +349,7 @@ export function ClassMarksheet({
         nextRounds,
         nextRoundsDirty
       );
-    }, 2200);
+    }, 1200);
   };
 
   useEffect(() => {
@@ -488,28 +560,6 @@ export function ClassMarksheet({
     });
   };
 
-  const handleApplyBulkDays = () => {
-    if (isLocked || draftStudents.length === 0) return;
-    const days = Math.min(366, Math.max(0, Number(bulkTotalDays) || 0));
-    setDraftStudents((prev) => {
-      const next = prev.map((s) => {
-        const entry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
-        const updated = { ...entry, totalDays: days };
-        const nextRoundData = { ...(s.roundData || {}), [activeRound.id]: updated };
-        if (activeRound.id === firstRoundId) {
-          return { ...s, totalDays: days, roundData: nextRoundData };
-        }
-        return { ...s, roundData: nextRoundData };
-      });
-      const nextDirty = new Set(dirtyIds);
-      next.forEach((s) => nextDirty.add(s.id));
-      setDirtyIds(nextDirty);
-      persistLocalDraft(next, nextDirty);
-      scheduleAutoSave(next, nextDirty);
-      return next;
-    });
-  };
-
   const handleExportCsv = () => {
     const headers = [
       'Roll No',
@@ -590,24 +640,317 @@ export function ClassMarksheet({
     }
   };
 
+  const pushUndoSnapshot = useCallback((snapshot: StudentRecord[]) => {
+    setUndoStack((prev) => [...prev.slice(-19), snapshot.map((s) => JSON.parse(JSON.stringify(s)))]);
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    if (isLocked) return;
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      setDraftStudents(last);
+      const nextDirty = new Set(last.map((s) => s.id));
+      setDirtyIds(nextDirty);
+      persistLocalDraft(last, nextDirty);
+      scheduleAutoSave(last, nextDirty);
+      setSaveMessage('Last edit undone');
+      window.setTimeout(() => setSaveMessage(null), 1800);
+      return prev.slice(0, -1);
+    });
+  }, [isLocked]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        e.preventDefault();
+        handleUndo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo]);
+
+  const handleBulkImportStudents = async (rows: ParsedStudentImport[]) => {
+    if (isLocked || rows.length === 0) return;
+    const initialMarks: Record<string, number> = {};
+    draftSubjects.forEach((sub) => {
+      initialMarks[sub.id] = 0;
+    });
+    const payload = rows.map((row) => {
+      const initialRoundData: Record<string, StudentRoundData> = {};
+      draftRounds.forEach((r) => {
+        initialRoundData[r.id] = {
+          marks: { ...initialMarks },
+          absentSubjects: [],
+          isOverallAbsent: false,
+          totalDays: r.id === activeRound.id ? newTotalDays : 0,
+          presentDays: 0,
+          lateDays: 0,
+          remarks: '',
+        };
+      });
+      return {
+        rollNo: row.rollNo,
+        name: row.name,
+        fatherName: row.fatherName,
+        totalDays: newTotalDays,
+        presentDays: 0,
+        lateDays: 0,
+        remarks: '',
+        marks: { ...initialMarks },
+        roundData: initialRoundData,
+        absentSubjects: [],
+        isOverallAbsent: false,
+      };
+    });
+    await onAddStudentsBatch(payload);
+  };
+
+  const handleApplyGraceMarks = (targetSubjectId: string | 'all', delta: number) => {
+    if (isLocked || draftStudents.length === 0 || delta === 0) return;
+    pushUndoSnapshot(draftStudents);
+    const subjectIds =
+      targetSubjectId === 'all' ? draftSubjects.map((s) => s.id) : [targetSubjectId];
+
+    setDraftStudents((prev) => {
+      const next = prev.map((s) => {
+        const entry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
+        if (entry.isOverallAbsent) return s;
+        const nextMarks = { ...entry.marks };
+        subjectIds.forEach((sid) => {
+          if (entry.absentSubjects.includes(sid)) return;
+          const sub = draftSubjects.find((item) => item.id === sid);
+          if (!sub) return;
+          const max = getRoundSubjectMax(sub);
+          const cur = Number(nextMarks[sid]) || 0;
+          nextMarks[sid] = Math.min(max, Math.max(0, cur + delta));
+        });
+        const updated: StudentRoundData = { ...entry, marks: nextMarks };
+        const nextRoundData = { ...(s.roundData || {}), [activeRound.id]: updated };
+        return activeRound.id === firstRoundId
+          ? { ...s, marks: nextMarks, roundData: nextRoundData }
+          : { ...s, roundData: nextRoundData };
+      });
+      const nextDirty = new Set(next.map((s) => s.id));
+      setDirtyIds(nextDirty);
+      persistLocalDraft(next, nextDirty);
+      scheduleAutoSave(next, nextDirty);
+      return next;
+    });
+  };
+
+  const handleAutoFillRemarks = (style: 'english' | 'urdu') => {
+    if (isLocked || activeRoundResults.length === 0) return;
+    pushUndoSnapshot(draftStudents);
+    const resultMap = new Map(activeRoundResults.map((r) => [r.student.id, r]));
+
+    setDraftStudents((prev) => {
+      const next = prev.map((s) => {
+        const res = resultMap.get(s.id);
+        if (!res) return s;
+        let remark = '';
+        if (res.statusLabel === 'ABSENT') {
+          remark =
+            style === 'urdu'
+              ? 'Imtihan mein ghair hazir rahe. Walidain rabta karein.'
+              : 'Absent from exam. Parents are requested to contact school.';
+        } else if (res.percentage >= 85) {
+          remark =
+            style === 'urdu'
+              ? 'Behtareen karkardagi! Aise hi mehnat jari rakhein.'
+              : 'Outstanding performance! Keep up the excellent work.';
+        } else if (res.percentage >= 70) {
+          remark =
+            style === 'urdu'
+              ? 'Bohat achi koshish. Thori aur mehnat se top kar sakte hain.'
+              : 'Very good effort and consistent progress.';
+        } else if (res.percentage >= 50 && res.passed) {
+          remark =
+            style === 'urdu'
+              ? 'Acha nateeja, mazeed tawajjo se behtari aa sakti hai.'
+              : 'Good progress, can improve further with practice.';
+        } else if (res.passed) {
+          remark =
+            style === 'urdu'
+              ? 'Pass ho gaye, lekin mazeed mehnat ki zaroorat hai.'
+              : 'Satisfactory result; needs more hard work.';
+        } else {
+          remark =
+            style === 'urdu'
+              ? 'Kamzor mazameen par zyada mehnat aur tawajjo darkar hai.'
+              : 'Needs serious improvement in weak subjects.';
+        }
+        const entry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
+        const updated: StudentRoundData = { ...entry, remarks: remark };
+        const nextRoundData = { ...(s.roundData || {}), [activeRound.id]: updated };
+        return activeRound.id === firstRoundId
+          ? { ...s, remarks: remark, roundData: nextRoundData }
+          : { ...s, roundData: nextRoundData };
+      });
+      const nextDirty = new Set(next.map((s) => s.id));
+      setDirtyIds(nextDirty);
+      persistLocalDraft(next, nextDirty);
+      scheduleAutoSave(next, nextDirty);
+      return next;
+    });
+  };
+
+  const handleApplyBulkAttendance = (
+    totalDays: number,
+    presentDays?: number,
+    lateDays?: number
+  ) => {
+    if (isLocked || draftStudents.length === 0) return;
+    pushUndoSnapshot(draftStudents);
+    setDraftStudents((prev) => {
+      const next = prev.map((s) => {
+        const entry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
+        const updated: StudentRoundData = {
+          ...entry,
+          totalDays: Math.min(366, Math.max(0, totalDays)),
+          presentDays:
+            presentDays !== undefined
+              ? Math.min(366, Math.max(0, presentDays))
+              : entry.presentDays,
+          lateDays:
+            lateDays !== undefined ? Math.min(366, Math.max(0, lateDays)) : entry.lateDays,
+        };
+        const nextRoundData = { ...(s.roundData || {}), [activeRound.id]: updated };
+        return activeRound.id === firstRoundId
+          ? {
+              ...s,
+              totalDays: updated.totalDays,
+              presentDays: updated.presentDays,
+              lateDays: updated.lateDays,
+              roundData: nextRoundData,
+            }
+          : { ...s, roundData: nextRoundData };
+      });
+      const nextDirty = new Set(next.map((s) => s.id));
+      setDirtyIds(nextDirty);
+      persistLocalDraft(next, nextDirty);
+      scheduleAutoSave(next, nextDirty);
+      return next;
+    });
+  };
+
+  const handleCopyAttendanceFromRound = (sourceRoundId: string) => {
+    if (isLocked || draftStudents.length === 0 || !sourceRoundId) return;
+    pushUndoSnapshot(draftStudents);
+    setDraftStudents((prev) => {
+      const next = prev.map((s) => {
+        const src = getStudentRoundEntry(s, sourceRoundId, firstRoundId);
+        const entry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
+        const updated: StudentRoundData = {
+          ...entry,
+          totalDays: src.totalDays,
+          presentDays: src.presentDays,
+          lateDays: src.lateDays,
+        };
+        const nextRoundData = { ...(s.roundData || {}), [activeRound.id]: updated };
+        return activeRound.id === firstRoundId
+          ? {
+              ...s,
+              totalDays: updated.totalDays,
+              presentDays: updated.presentDays,
+              lateDays: updated.lateDays,
+              roundData: nextRoundData,
+            }
+          : { ...s, roundData: nextRoundData };
+      });
+      const nextDirty = new Set(next.map((s) => s.id));
+      setDirtyIds(nextDirty);
+      persistLocalDraft(next, nextDirty);
+      scheduleAutoSave(next, nextDirty);
+      return next;
+    });
+  };
+
+  const handleClearSubjectMarks = (subjectId: string) => {
+    if (isLocked || draftStudents.length === 0) return;
+    pushUndoSnapshot(draftStudents);
+    setDraftStudents((prev) => {
+      const next = prev.map((s) => {
+        const entry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
+        const nextMarks = { ...entry.marks, [subjectId]: 0 };
+        const nextAbs = entry.absentSubjects.filter((id) => id !== subjectId);
+        const updated: StudentRoundData = { ...entry, marks: nextMarks, absentSubjects: nextAbs };
+        const nextRoundData = { ...(s.roundData || {}), [activeRound.id]: updated };
+        return activeRound.id === firstRoundId
+          ? { ...s, marks: nextMarks, absentSubjects: nextAbs, roundData: nextRoundData }
+          : { ...s, roundData: nextRoundData };
+      });
+      const nextDirty = new Set(next.map((s) => s.id));
+      setDirtyIds(nextDirty);
+      persistLocalDraft(next, nextDirty);
+      scheduleAutoSave(next, nextDirty);
+      return next;
+    });
+  };
+
+  const handleRenameSubject = (subjectId: string, newName: string) => {
+    if (isLocked) return;
+    const nextSubjects = draftSubjects.map((sub) =>
+      sub.id === subjectId ? { ...sub, name: newName.slice(0, 40) } : sub
+    );
+    setDraftSubjects(nextSubjects);
+    setSubjectsDirty(true);
+    scheduleAutoSave(draftStudents, dirtyIds, nextSubjects, true, draftRounds, roundsDirty);
+  };
+
+  const handleUpdateSubjectPass = (subjectId: string, passMarks: number) => {
+    if (isLocked) return;
+    const nextSubjects = draftSubjects.map((sub) =>
+      sub.id === subjectId
+        ? { ...sub, passMarks: Math.min(sub.maxMarks, Math.max(0, passMarks)) }
+        : sub
+    );
+    setDraftSubjects(nextSubjects);
+    setSubjectsDirty(true);
+    scheduleAutoSave(draftStudents, dirtyIds, nextSubjects, true, draftRounds, roundsDirty);
+  };
+
   const handleEnterMoveDown = (
     e: React.KeyboardEvent<HTMLInputElement>,
     rowIndex: number,
     subIndex: number
   ) => {
-    if (e.key !== 'Enter') return;
-    e.preventDefault();
+    let targetRow = rowIndex;
+    let targetCol = subIndex;
+    if (e.key === 'Enter' || e.key === 'ArrowDown') {
+      targetRow = rowIndex + 1;
+    } else if (e.key === 'ArrowUp') {
+      targetRow = rowIndex - 1;
+    } else if (e.key === 'ArrowRight' && e.currentTarget.selectionEnd === e.currentTarget.value.length) {
+      targetCol = subIndex + 1;
+    } else if (e.key === 'ArrowLeft' && e.currentTarget.selectionStart === 0) {
+      targetCol = subIndex - 1;
+    } else {
+      return;
+    }
     const nextEl = document.querySelector<HTMLInputElement>(
-      `input[data-cell="${rowIndex + 1}-${subIndex}"]`
+      `input[data-cell="${targetRow}-${targetCol}"]`
     );
     if (nextEl) {
+      e.preventDefault();
       nextEl.focus();
       nextEl.select();
     }
   };
 
-  const passCount = activeResultsList.filter((r) => r.passed).length;
-  const failCount = activeResultsList.filter((r) => !r.passed).length;
+  const quickViewResult = useMemo(
+    () => (quickViewStudentId ? activeRoundResults.find((r) => r.student.id === quickViewStudentId) || null : null),
+    [quickViewStudentId, activeRoundResults]
+  );
+
+  const quickViewRemarks = useMemo(() => {
+    if (!quickViewResult) return '';
+    return getStudentRoundEntry(quickViewResult.student, activeRound.id, firstRoundId).remarks || '';
+  }, [quickViewResult, activeRound.id, firstRoundId]);
+
   const totalRoundMax = draftSubjects.reduce((acc, s) => acc + getRoundSubjectMax(s), 0);
   const hasUnsaved = dirtyIds.size > 0 || subjectsDirty || roundsDirty;
 
@@ -630,11 +973,41 @@ export function ClassMarksheet({
         </div>
       )}
 
+      {/* Live Class Stats Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        <div className="bg-white border border-slate-200/80 rounded-2xl px-4 py-3 shadow-sm">
+          <p className="text-[11px] font-semibold text-slate-500">Total Students</p>
+          <p className="text-xl font-extrabold font-mono-num text-slate-900 mt-0.5">{classStats.total}</p>
+        </div>
+        <div className="bg-white border border-slate-200/80 rounded-2xl px-4 py-3 shadow-sm">
+          <p className="text-[11px] font-semibold text-slate-500">Pass Percentage</p>
+          <p className="text-xl font-extrabold font-mono-num text-emerald-700 mt-0.5">{classStats.passRate}%</p>
+        </div>
+        <div className="bg-white border border-slate-200/80 rounded-2xl px-4 py-3 shadow-sm">
+          <p className="text-[11px] font-semibold text-slate-500">Class Average</p>
+          <p className="text-xl font-extrabold font-mono-num text-[#3d5af1] mt-0.5">{classStats.avgPct}%</p>
+        </div>
+        <div className="bg-white border border-slate-200/80 rounded-2xl px-4 py-3 shadow-sm">
+          <p className="text-[11px] font-semibold text-slate-500">Highest Score</p>
+          <p className="text-xl font-extrabold font-mono-num text-amber-600 mt-0.5">{classStats.highestPct}%</p>
+        </div>
+        <div className="bg-white border border-slate-200/80 rounded-2xl px-4 py-3 shadow-sm col-span-2 sm:col-span-1">
+          <p className="text-[11px] font-semibold text-slate-500">Pass / Fail / Absent</p>
+          <p className="text-sm font-extrabold font-mono-num mt-1.5 flex items-center gap-2">
+            <span className="text-emerald-700">{classStats.passCount}P</span>
+            <span className="text-slate-300">·</span>
+            <span className="text-red-700">{classStats.failCount}F</span>
+            <span className="text-slate-300">·</span>
+            <span className="text-amber-700">{classStats.absentCount}A</span>
+          </p>
+        </div>
+      </div>
+
       {/* Rounds & Month Selector Bar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+      <div className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-sm flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold text-slate-600 mr-1">Assessment Rounds:</span>
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+          <span className="text-xs font-bold text-slate-700 mr-1">Assessment Rounds:</span>
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl">
             {draftRounds.map((r) => (
               <div key={r.id} className="inline-flex items-center">
                 <button
@@ -643,14 +1016,22 @@ export function ClassMarksheet({
                     setActiveRoundId(r.id);
                     setSheetView('entry');
                   }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 ${
                     sheetView === 'entry' && activeRound.id === r.id
-                      ? 'bg-white text-slate-900 shadow-sm'
+                      ? 'grad-method1 text-white shadow-sm'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   <span>{r.label}</span>
-                  <span className="text-[11px] font-normal text-slate-500">({r.month})</span>
+                  <span
+                    className={`text-[11px] font-medium ${
+                      sheetView === 'entry' && activeRound.id === r.id
+                        ? 'text-white/85'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    ({r.month})
+                  </span>
                 </button>
                 {!isLocked && draftRounds.length > 1 && activeRound.id === r.id && (
                   <button
@@ -668,9 +1049,9 @@ export function ClassMarksheet({
               <button
                 type="button"
                 onClick={() => setSheetView('summary')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 ${
                   sheetView === 'summary'
-                    ? 'bg-slate-900 text-white shadow-sm'
+                    ? 'grad-subusers text-white shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -689,7 +1070,7 @@ export function ClassMarksheet({
                 setShowAddSubjectForm(false);
                 setShowAddForm(false);
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="grad-method2 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white rounded-xl shadow-sm hover:opacity-95 transition-opacity whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
               Add Round
@@ -779,139 +1160,230 @@ export function ClassMarksheet({
         </div>
       )}
 
-      {/* Class Summary & Action Toolbar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
-        <div>
-          <h2 className="text-lg font-bold text-slate-900">
-            Class {schoolClass.name} {schoolClass.section ? `· ${schoolClass.section}` : ''}{' '}
-            <span className="text-sm font-medium text-slate-500">
-              — {sheetView === 'entry' ? `${activeRound.label} (${activeRound.month})` : 'All Rounds Combined'}
-            </span>
-          </h2>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-            <span>{schoolClass.examTitle}</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono-num">{activeResultsList.length} Students</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono-num">
-              {sheetView === 'entry' ? `${activeRound.label} Max: ${totalRoundMax}` : `${draftRounds.length} Rounds`}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="text-emerald-700 font-semibold font-mono-num">{passCount} Pass</span>
-            <span aria-hidden="true">·</span>
-            <span className="text-red-700 font-semibold font-mono-num">{failCount} Fail</span>
+      {/* Class Summary & Modern Editor Toolbar */}
+      <div className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-sm space-y-3">
+        <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-extrabold text-slate-900">
+              Class {schoolClass.name} {schoolClass.section ? `· ${schoolClass.section}` : ''}{' '}
+              <span className="text-sm font-semibold text-[#3d5af1]">
+                — {sheetView === 'entry' ? `${activeRound.label} (${activeRound.month})` : 'All Rounds Combined'}
+              </span>
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+              {schoolClass.examTitle} · Max {sheetView === 'entry' ? totalRoundMax : `${draftRounds.length} Rounds`} · Showing {filteredResults.length} of {activeResultsList.length}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {!isLocked && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowToolsPanel((v) => !v);
+                    setShowAddSubjectForm(false);
+                    setShowAddForm(false);
+                    setShowAddRoundForm(false);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl transition-all whitespace-nowrap shrink-0 ${
+                    showToolsPanel
+                      ? 'bg-slate-900 text-white shadow-sm'
+                      : 'bg-indigo-50 text-[#3d5af1] hover:bg-indigo-100'
+                  }`}
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  Result Tools
+                </button>
+                <button
+                  type="button"
+                  disabled={undoStack.length === 0}
+                  onClick={handleUndo}
+                  title="Undo last bulk change (Ctrl+Z)"
+                  className="inline-flex items-center gap-1 px-3 py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors disabled:opacity-40 whitespace-nowrap shrink-0"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  Undo
+                </button>
+              </>
+            )}
+
+            {activeResultsList.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleExportCsv}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors whitespace-nowrap shrink-0"
+                  title="Download Excel / CSV sheet"
+                >
+                  <FileSpreadsheet className="w-4 h-4" />
+                  Excel CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={onInstantPrintAll}
+                  className="grad-saved inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white rounded-xl shadow-sm hover:opacity-95 transition-opacity whitespace-nowrap shrink-0"
+                >
+                  <Printer className="w-4 h-4" />
+                  Print Class (A4)
+                </button>
+              </>
+            )}
+
+            {!isLocked && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddSubjectForm((v) => !v);
+                    setShowAddForm(false);
+                    setShowAddRoundForm(false);
+                  }}
+                  disabled={draftSubjects.length >= 15}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-purple-800 bg-purple-50 hover:bg-purple-100 rounded-xl transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <Plus className="w-4 h-4" />
+                  Add Subject
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddForm((v) => !v);
+                    setShowAddSubjectForm(false);
+                    setShowAddRoundForm(false);
+                  }}
+                  className="grad-activities inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white rounded-xl shadow-sm hover:opacity-95 transition-opacity whitespace-nowrap shrink-0"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  Add Student
+                </button>
+                <button
+                  type="button"
+                  onClick={() => commitDirtyChanges()}
+                  disabled={saving || !hasUnsaved}
+                  className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl transition-all whitespace-nowrap shrink-0 ${
+                    hasUnsaved
+                      ? 'grad-method1 text-white shadow-md hover:opacity-95'
+                      : 'bg-slate-100 text-slate-500'
+                  }`}
+                >
+                  {saveMessage ? <Check className="w-4 h-4" /> : <Save className="w-4 h-4" />}
+                  {saving
+                    ? 'Saving...'
+                    : saveMessage
+                      ? saveMessage
+                      : hasUnsaved
+                        ? `Save (${dirtyIds.size + (subjectsDirty ? 1 : 0) + (roundsDirty ? 1 : 0)})`
+                        : 'All Saved'}
+                </button>
+              </>
+            )}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder="Search name or roll..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-9 pr-3 py-2 text-xs border border-slate-200 rounded-lg w-44 focus:outline-none focus:border-slate-900"
-            />
+        {/* Search, Filter Tabs, Sort & Density Row */}
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Search name or roll..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="pl-9 pr-3 py-1.5 text-xs border border-slate-200 rounded-xl w-44 sm:w-52 focus:outline-none focus:border-[#3d5af1]"
+              />
+            </div>
+
+            <div className="inline-flex items-center gap-0.5 p-1 bg-slate-100 rounded-xl text-xs font-bold">
+              {(
+                [
+                  { id: 'all', label: `All (${classStats.total})` },
+                  { id: 'pass', label: `Pass (${classStats.passCount})` },
+                  { id: 'fail', label: `Fail (${classStats.failCount})` },
+                  { id: 'absent', label: `Absent (${classStats.absentCount})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`px-2.5 py-1 rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                    statusFilter === tab.id
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </div>
 
-          {!isLocked && sheetView === 'entry' && draftStudents.length > 0 && (
-            <div className="flex items-center gap-1 border border-slate-200 rounded-lg px-2 py-1 bg-slate-50">
-              <CalendarDays className="w-3.5 h-3.5 text-slate-500" />
-              <input
-                type="number"
-                min={0}
-                max={366}
-                value={bulkTotalDays}
-                onChange={(e) => setBulkTotalDays(Number(e.target.value) || 0)}
-                className="w-11 px-1 py-0.5 text-xs font-mono-num border border-slate-200 rounded bg-white text-center"
-                title="Working days for entire class in this round"
-              />
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="inline-flex items-center gap-1.5 border border-slate-200 rounded-xl px-2.5 py-1.5 bg-slate-50">
+              <ArrowUpDown className="w-3.5 h-3.5 text-slate-500" />
+              <select
+                aria-label="Sort students"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                className="bg-transparent text-xs font-semibold text-slate-800 focus:outline-none cursor-pointer"
+              >
+                <option value="roll">Sort: Roll No</option>
+                <option value="pos">Sort: Position</option>
+                <option value="pct_desc">Sort: Highest %</option>
+                <option value="pct_asc">Sort: Lowest %</option>
+                <option value="name">Sort: Name A–Z</option>
+              </select>
+            </div>
+
+            <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl font-semibold">
               <button
                 type="button"
-                onClick={handleApplyBulkDays}
-                className="text-[11px] font-semibold text-slate-800 hover:underline px-1 whitespace-nowrap"
+                onClick={() => setDensity('comfort')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] ${
+                  density === 'comfort' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                }`}
               >
-                Set Days All
+                Comfort
+              </button>
+              <button
+                type="button"
+                onClick={() => setDensity('compact')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] ${
+                  density === 'compact' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                Compact
               </button>
             </div>
-          )}
-
-          {activeResultsList.length > 0 && (
-            <>
-              <button
-                type="button"
-                onClick={handleExportCsv}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                title="Download Excel / CSV sheet"
-              >
-                <FileSpreadsheet className="w-4 h-4" />
-                Excel CSV
-              </button>
-              <button
-                type="button"
-                onClick={onInstantPrintAll}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                <Printer className="w-4 h-4" />
-                Print Class (A4)
-              </button>
-            </>
-          )}
-
-          {!isLocked && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowAddSubjectForm((v) => !v);
-                  setShowAddForm(false);
-                  setShowAddRoundForm(false);
-                }}
-                disabled={draftSubjects.length >= 15}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
-              >
-                <Plus className="w-4 h-4" />
-                Add Subject
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowAddForm((v) => !v);
-                  setShowAddSubjectForm(false);
-                  setShowAddRoundForm(false);
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                <UserPlus className="w-4 h-4" />
-                Add Student
-              </button>
-            </>
-          )}
-
-          {!isLocked && (
-            <button
-              type="button"
-              onClick={() => commitDirtyChanges()}
-              disabled={saving || !hasUnsaved}
-              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                hasUnsaved
-                  ? 'bg-slate-900 text-white hover:bg-slate-800'
-                  : 'bg-slate-100 text-slate-500'
-              }`}
-            >
-              {saveMessage ? <Check className="w-4 h-4" /> : <Save className="w-4 h-4" />}
-              {saving
-                ? 'Saving...'
-                : saveMessage
-                  ? saveMessage
-                  : hasUnsaved
-                    ? `Save Changes (${dirtyIds.size + (subjectsDirty ? 1 : 0) + (roundsDirty ? 1 : 0)})`
-                    : 'All Saved'}
-            </button>
-          )}
+          </div>
         </div>
       </div>
+
+      {/* Expandable Modern Power Tools Panel */}
+      {showToolsPanel && !isLocked && (
+        <EditorToolsPanel
+          activeTool={activeToolTab}
+          onSelectTool={setActiveToolTab}
+          onClose={() => setShowToolsPanel(false)}
+          schoolClass={effectiveClass}
+          activeRound={activeRound}
+          rounds={draftRounds}
+          subjects={draftSubjects}
+          studentCount={draftStudents.length}
+          getRoundSubjectMax={getRoundSubjectMax}
+          onBulkImportStudents={handleBulkImportStudents}
+          onApplyGraceMarks={handleApplyGraceMarks}
+          onAutoFillRemarks={handleAutoFillRemarks}
+          onApplyBulkAttendance={handleApplyBulkAttendance}
+          onCopyAttendanceFromRound={handleCopyAttendanceFromRound}
+          onClearSubjectMarks={handleClearSubjectMarks}
+          onRenameSubject={handleRenameSubject}
+          onUpdateSubjectPass={handleUpdateSubjectPass}
+          onUpdateClassMeta={onUpdateClassMeta}
+        />
+      )}
 
       {/* Quick Add Subject Form */}
       {showAddSubjectForm && !isLocked && (
@@ -1087,11 +1559,11 @@ export function ClassMarksheet({
 
       {/* VIEW 1: ALL ROUNDS SUMMARY TABLE */}
       {sheetView === 'summary' ? (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="bg-white border border-slate-200/80 rounded-2xl shadow-sm overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-slate-700 font-semibold">
+                <tr className="bg-slate-50/90 border-b border-slate-200 text-slate-700 font-bold">
                   <th className="py-3 px-3">Roll #</th>
                   <th className="py-3 px-3">Student Name</th>
                   {draftRounds.map((r) => (
@@ -1177,7 +1649,7 @@ export function ClassMarksheet({
         </div>
       ) : (
         /* VIEW 2: ACTIVE ROUND SPREADSHEET MARKS ENTRY */
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="bg-white border border-slate-200/80 rounded-2xl shadow-sm overflow-hidden">
           {filteredResults.length === 0 ? (
             <div className="p-12 text-center">
               <AlertCircle className="w-8 h-8 text-slate-300 mx-auto mb-3" />
@@ -1287,7 +1759,7 @@ export function ClassMarksheet({
                         key={s.id}
                         className={`hover:bg-slate-50/70 transition-colors ${
                           isDirty ? 'bg-amber-50/30' : ''
-                        }`}
+                        } ${density === 'compact' ? '[&_td]:py-1 [&_input]:py-0.5 [&_select]:py-0' : ''}`}
                       >
                         {/* Roll No */}
                         <td className="p-1.5 sticky left-0 bg-white z-10 border-r border-slate-200 align-top">
@@ -1530,13 +2002,21 @@ export function ClassMarksheet({
                           )}
                         </td>
 
-                        {/* Row Actions: Instant Print + View Card + Delete */}
-                        <td className="p-1.5 text-center align-middle">
+                        {/* Row Actions: Quick View + Instant Print + View Card + Delete */}
+                        <td className={`${density === 'compact' ? 'p-1' : 'p-1.5'} text-center align-middle`}>
                           <div className="flex items-center justify-center gap-1">
                             <button
                               type="button"
+                              onClick={() => setQuickViewStudentId(s.id)}
+                              className="p-1.5 text-slate-600 bg-slate-100 hover:bg-indigo-50 hover:text-[#3d5af1] rounded-lg transition-colors"
+                              title="Quick Student Summary"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => onInstantPrintStudent(s.id)}
-                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded transition-colors"
+                              className="grad-method1 inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-white rounded-lg shadow-sm hover:opacity-95 transition-opacity"
                               title="Print Result Card Immediately"
                             >
                               <Printer className="w-3 h-3" />
@@ -1545,7 +2025,7 @@ export function ClassMarksheet({
                             <button
                               type="button"
                               onClick={() => onOpenStudentCard(s.id)}
-                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded transition-colors"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
                               title="Preview / Download PDF"
                             >
                               <FileText className="w-3 h-3" />
@@ -1607,6 +2087,17 @@ export function ClassMarksheet({
           )}
         </div>
       )}
+
+      {/* Quick Student Summary Slide-Over */}
+      <QuickStudentDrawer
+        schoolClass={effectiveClass}
+        result={quickViewResult}
+        activeRoundLabel={`${activeRound.label} (${activeRound.month})`}
+        activeRoundRemarks={quickViewRemarks}
+        onClose={() => setQuickViewStudentId(null)}
+        onInstantPrint={onInstantPrintStudent}
+        onOpenFullCard={onOpenStudentCard}
+      />
     </div>
   );
 }

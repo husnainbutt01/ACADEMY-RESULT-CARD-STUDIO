@@ -444,15 +444,15 @@ export function ResultCardPreview({
       )}
 
       {/* Print & PDF Export Controls */}
-      <div className="no-print bg-white border border-slate-200 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+      <div className="no-print bg-white border border-slate-200/80 rounded-2xl p-4 shadow-sm flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
             <button
               type="button"
               onClick={() => setViewMode('single')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 ${
                 viewMode === 'single'
-                  ? 'bg-white text-slate-900 shadow-sm'
+                  ? 'grad-method1 text-white shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -462,9 +462,9 @@ export function ResultCardPreview({
             <button
               type="button"
               onClick={() => setViewMode('all')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 ${
                 viewMode === 'all'
-                  ? 'bg-white text-slate-900 shadow-sm'
+                  ? 'grad-method1 text-white shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -477,7 +477,7 @@ export function ResultCardPreview({
             <select
               value={roundFilter}
               onChange={(e) => setRoundFilter(e.target.value)}
-              className="px-3 py-2 text-xs font-semibold border border-slate-200 rounded-lg bg-slate-50 focus:outline-none focus:border-slate-900"
+              className="px-3 py-2 text-xs font-bold border border-slate-200 rounded-xl bg-slate-50 focus:outline-none focus:border-[#3d5af1]"
             >
               <option value="all">All Rounds Combined ({rounds.length})</option>
               {rounds.map((r) => (
@@ -494,7 +494,7 @@ export function ResultCardPreview({
                 type="button"
                 disabled={currentIdx <= 0}
                 onClick={() => onSelectStudentId(results[currentIdx - 1].student.id)}
-                className="p-2 border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40"
+                className="p-2 border border-slate-200 rounded-xl hover:bg-slate-50 disabled:opacity-40"
                 title="Previous Student"
               >
                 <ChevronLeft className="w-4 h-4" />
@@ -502,7 +502,7 @@ export function ResultCardPreview({
               <select
                 value={currentResult.student.id}
                 onChange={(e) => onSelectStudentId(e.target.value)}
-                className="px-3 py-2 text-xs font-medium border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-slate-900"
+                className="px-3 py-2 text-xs font-semibold border border-slate-200 rounded-xl bg-white focus:outline-none focus:border-[#3d5af1]"
               >
                 {results.map((r) => (
                   <option key={r.student.id} value={r.student.id}>
@@ -514,7 +514,7 @@ export function ResultCardPreview({
                 type="button"
                 disabled={currentIdx >= results.length - 1}
                 onClick={() => onSelectStudentId(results[currentIdx + 1].student.id)}
-                className="p-2 border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40"
+                className="p-2 border border-slate-200 rounded-xl hover:bg-slate-50 disabled:opacity-40"
                 title="Next Student"
               >
                 <ChevronRight className="w-4 h-4" />
@@ -527,7 +527,7 @@ export function ResultCardPreview({
           <button
             type="button"
             onClick={handlePrintClick}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-slate-900 bg-slate-100 rounded-xl hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
           >
             <Printer className="w-4 h-4" />
             {viewMode === 'all' ? 'Print All Class (A4)' : 'Print A4 Card'}
@@ -536,7 +536,7 @@ export function ResultCardPreview({
             type="button"
             onClick={() => handleDownloadPdf(false)}
             disabled={exportingPdf}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+            className="grad-method1 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white rounded-xl shadow-sm hover:opacity-95 transition-opacity whitespace-nowrap shrink-0 disabled:opacity-60"
           >
             <Download className="w-4 h-4" />
             {exportingPdf

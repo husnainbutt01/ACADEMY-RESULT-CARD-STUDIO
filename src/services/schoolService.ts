@@ -406,6 +406,52 @@ export async function addStudent(
   }
 }
 
+export async function addStudentsBatch(
+  classId: string,
+  studentsList: Array<Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'>>
+): Promise<StudentRecord[]> {
+  if (studentsList.length === 0) return [];
+  const batch = writeBatch(db);
+  const createdLocal: StudentRecord[] = [];
+  const stamp = Date.now().toString(36);
+
+  studentsList.slice(0, 120).forEach((student, idx) => {
+    const studentId = `stu_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`;
+    const ref = doc(db, 'classes', classId, 'students', studentId);
+    const payload: Record<string, unknown> = {
+      classId,
+      rollNo: student.rollNo.trim().slice(0, 30),
+      name: student.name.trim().slice(0, 80),
+      fatherName: student.fatherName.trim().slice(0, 80),
+      totalDays: Math.min(366, Math.max(0, Number(student.totalDays) || 0)),
+      presentDays: Math.min(366, Math.max(0, Number(student.presentDays) || 0)),
+      lateDays: Math.min(366, Math.max(0, Number(student.lateDays) || 0)),
+      remarks: student.remarks.trim().slice(0, 300),
+      marks: student.marks,
+      absentSubjects: student.absentSubjects.slice(0, 15),
+      isOverallAbsent: Boolean(student.isOverallAbsent),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (student.roundData) {
+      payload.roundData = student.roundData;
+    }
+    batch.set(ref, payload);
+    createdLocal.push({
+      ...student,
+      id: studentId,
+      classId,
+    });
+  });
+
+  try {
+    await batch.commit();
+    return createdLocal;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `classes/${classId}/students`);
+  }
+}
+
 export async function saveStudentsBatch(
   classId: string,
   students: StudentRecord[]

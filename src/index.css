@@ -17,6 +17,68 @@
   }
 }
 
+/* Crisp, fast inner view entrance */
+@keyframes viewFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-view-in {
+  animation: viewFadeIn 160ms ease-out both;
+}
+
+/* Matching Dashboard Vibrant Gradients */
+.grad-method1 {
+  background: linear-gradient(135deg, #4b8bff 0%, #3d5af1 54%, #4a1dff 100%);
+}
+.grad-method2 {
+  background: linear-gradient(135deg, #7be84b 0%, #39d24a 52%, #08b93a 100%);
+}
+.grad-saved {
+  background: linear-gradient(135deg, #ffd100 0%, #ff9d00 56%, #ff7a00 100%);
+}
+.grad-subusers {
+  background: linear-gradient(135deg, #b633ff 0%, #8b00ff 56%, #6500d6 100%);
+}
+.grad-activities {
+  background: linear-gradient(135deg, #00e0a4 0%, #00a896 48%, #10499c 100%);
+}
+.grad-settings {
+  background: linear-gradient(135deg, #ff6b6b 0%, #ff2e2e 56%, #e60000 100%);
+}
+
+/* Vibrant Select Class tile gradients matching reference */
+.class-tile-0 {
+  background: linear-gradient(135deg, #74f2ff 0%, #66a6ff 55%, #6b7cff 100%);
+}
+.class-tile-1 {
+  background: linear-gradient(135deg, #25c92b 0%, #52de3f 58%, #83f56e 100%);
+}
+.class-tile-2 {
+  background: linear-gradient(135deg, #00d2f0 0%, #2a9df4 52%, #6355e8 100%);
+}
+.class-tile-3 {
+  background: linear-gradient(135deg, #ffe259 0%, #ffc468 55%, #ffa270 100%);
+}
+.class-tile-4 {
+  background: linear-gradient(135deg, #ff9900 0%, #ffc400 58%, #ffe100 100%);
+}
+.class-tile-5 {
+  background: linear-gradient(135deg, #5691ff 0%, #2ec4ff 55%, #00e5ff 100%);
+}
+.class-tile-6 {
+  background: linear-gradient(135deg, #d800ff 0%, #f000ff 55%, #ff2eb3 100%);
+}
+.class-tile-7 {
+  background: linear-gradient(135deg, #00d4a4 0%, #0097a7 55%, #2349a8 100%);
+}
+
 /* A4 Print Rules */
 @page {
   size: A4 portrait;
