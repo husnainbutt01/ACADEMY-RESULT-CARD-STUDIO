@@ -19,12 +19,16 @@ service cloud.firestore {
       return resource.data;
     }
 
+    // Supports Firebase Email/Password authentication
     function isSignedIn() {
-      return request.auth != null && request.auth.token.email_verified == true;
+      return request.auth != null;
     }
 
+    // Bootstrap principal requires verified email so nobody else can claim it
     function isBootstrappedPrincipal() {
-      return isSignedIn() && request.auth.token.email == 'hbontop01@gmail.com';
+      return isSignedIn() &&
+        request.auth.token.email == 'hbontop01@gmail.com' &&
+        request.auth.token.email_verified == true;
     }
 
     function userDocExists() {
@@ -35,12 +39,26 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
 
+    // Server-clock expiration & manual deactivation gate (tamper-proof)
+    function isAccountActive(data) {
+      return (!('accountActive' in data) || data.accountActive == true) &&
+        (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt > request.time);
+    }
+
     function isPrincipal() {
-      return isBootstrappedPrincipal() || (isSignedIn() && userDocExists() && getUserData().role == 'principal');
+      return isBootstrappedPrincipal() || (
+        isSignedIn() &&
+        userDocExists() &&
+        getUserData().role == 'principal' &&
+        isAccountActive(getUserData())
+      );
     }
 
     function isTeacher() {
-      return isSignedIn() && userDocExists() && getUserData().role == 'teacher';
+      return isSignedIn() &&
+        userDocExists() &&
+        getUserData().role == 'teacher' &&
+        isAccountActive(getUserData());
     }
 
     function isTeacherForClass(classId) {
@@ -61,12 +79,20 @@ service cloud.firestore {
         get(/databases/$(database)/documents/classes/$(classId)).data.resultsLocked == false;
     }
 
-    function isValidInviteForCurrentUser(inviteId, assignedClassIds) {
+    function isValidInviteForCurrentUser(inviteId, assignedClassIds, incomingData) {
       return isValidId(inviteId) &&
         exists(/databases/$(database)/documents/teacherInvites/$(inviteId)) &&
         get(/databases/$(database)/documents/teacherInvites/$(inviteId)).data.active == true &&
         get(/databases/$(database)/documents/teacherInvites/$(inviteId)).data.email == request.auth.token.email &&
-        get(/databases/$(database)/documents/teacherInvites/$(inviteId)).data.assignedClassIds == assignedClassIds;
+        get(/databases/$(database)/documents/teacherInvites/$(inviteId)).data.assignedClassIds == assignedClassIds &&
+        (!('expiresAt' in get(/databases/$(database)/documents/teacherInvites/$(inviteId)).data) ||
+          get(/databases/$(database)/documents/teacherInvites/$(inviteId)).data.expiresAt == null ||
+          (
+            get(/databases/$(database)/documents/teacherInvites/$(inviteId)).data.expiresAt > request.time &&
+            'expiresAt' in incomingData &&
+            incomingData.expiresAt == get(/databases/$(database)/documents/teacherInvites/$(inviteId)).data.expiresAt
+          )
+        );
     }
 
     // --- Validation Blueprints ---
@@ -100,7 +126,8 @@ service cloud.firestore {
           'uid', 'email', 'displayName', 'role', 'assignedClassIds', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'uid', 'email', 'displayName', 'role', 'inviteId', 'assignedClassIds', 'createdAt', 'updatedAt'
+          'uid', 'email', 'displayName', 'role', 'inviteId', 'assignedClassIds',
+          'accountActive', 'validityDays', 'expiresAt', 'createdAt', 'updatedAt'
         ]) &&
         data.uid == userId &&
         isValidId(data.uid) &&
@@ -110,6 +137,9 @@ service cloud.firestore {
         (!('inviteId' in data) || (data.inviteId is string && data.inviteId.size() <= 128)) &&
         data.assignedClassIds is list && data.assignedClassIds.size() <= 20 &&
         (data.assignedClassIds.size() == 0 || data.assignedClassIds[0] is string) &&
+        (!('accountActive' in data) || data.accountActive is bool) &&
+        (!('validityDays' in data) || (data.validityDays is number && data.validityDays >= 0 && data.validityDays <= 3650)) &&
+        (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -119,14 +149,26 @@ service cloud.firestore {
           'email', 'teacherName', 'assignedClassIds', 'active', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'email', 'teacherName', 'assignedClassIds', 'active', 'createdAt', 'updatedAt'
+          'email', 'teacherName', 'assignedClassIds', 'active', 'validityDays', 'expiresAt', 'createdAt', 'updatedAt'
         ]) &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
         data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 80 &&
         data.assignedClassIds is list && data.assignedClassIds.size() <= 20 &&
         (data.assignedClassIds.size() == 0 || data.assignedClassIds[0] is string) &&
         data.active is bool &&
+        (!('validityDays' in data) || (data.validityDays is number && data.validityDays >= 0 && data.validityDays <= 3650)) &&
+        (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp) &&
         data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminLock(data) {
+      return data.keys().hasAll(['salt', 'passwordHash', 'iterations', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['salt', 'passwordHash', 'iterations', 'updatedBy', 'updatedAt']) &&
+        data.salt is string && data.salt.size() >= 16 && data.salt.size() <= 128 &&
+        data.passwordHash is string && data.passwordHash.size() >= 32 && data.passwordHash.size() <= 256 &&
+        data.iterations is number && data.iterations >= 10000 && data.iterations <= 500000 &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
         data.updatedAt is timestamp;
     }
 
@@ -199,22 +241,42 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 2. Staff Users (PII Isolated)
+    // 2. Hidden Admin Panel Password Lock (Principal-only)
+    match /securityConfig/{configId} {
+      allow get: if isValidId(configId) && configId == 'adminLock' && isPrincipal();
+      allow list: if false;
+      allow create: if isValidId(configId) && configId == 'adminLock' &&
+        isValidAdminLock(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        isPrincipal();
+      allow update: if isValidId(configId) && configId == 'adminLock' &&
+        isValidAdminLock(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        isPrincipal();
+      allow delete: if false;
+    }
+
+    // 3. Staff Users (PII Isolated + Expiry Gate)
     match /users/{userId} {
       allow get: if isValidId(userId) && isSignedIn() && (request.auth.uid == userId || isPrincipal());
       allow list: if isPrincipal();
 
       allow create: if isValidId(userId) &&
         isSignedIn() &&
-        request.auth.uid == userId &&
         isValidStaffUser(incoming(), userId) &&
-        incoming().email == request.auth.token.email &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time && (
-          (isBootstrappedPrincipal() && incoming().role == 'principal') ||
-          ('inviteId' in incoming() && incoming().role == 'teacher' &&
-            isValidInviteForCurrentUser(incoming().inviteId, incoming().assignedClassIds)) ||
-          (incoming().role == 'pending' && incoming().assignedClassIds.size() == 0)
+          isPrincipal() ||
+          (request.auth.uid == userId &&
+            incoming().email == request.auth.token.email && (
+              (isBootstrappedPrincipal() && incoming().role == 'principal') ||
+              ('inviteId' in incoming() && incoming().role == 'teacher' &&
+                isValidInviteForCurrentUser(incoming().inviteId, incoming().assignedClassIds, incoming())) ||
+              (incoming().role == 'pending' && incoming().assignedClassIds.size() == 0)
+            )
+          )
         );
 
       allow update: if isValidId(userId) &&
@@ -224,10 +286,12 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isPrincipal() ||
           (request.auth.uid == userId &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'inviteId', 'assignedClassIds', 'updatedAt']) && (
+            isAccountActive(existing()) && (
               ('inviteId' in incoming() && incoming().role == 'teacher' &&
-                isValidInviteForCurrentUser(incoming().inviteId, incoming().assignedClassIds)) ||
-              (incoming().role == 'pending' && incoming().assignedClassIds.size() == 0)
+                incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'inviteId', 'assignedClassIds', 'validityDays', 'expiresAt', 'updatedAt']) &&
+                isValidInviteForCurrentUser(incoming().inviteId, incoming().assignedClassIds, incoming())) ||
+              (incoming().role == 'pending' && incoming().assignedClassIds.size() == 0 &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'assignedClassIds', 'updatedAt']))
             )
           )
         );
@@ -235,7 +299,7 @@ service cloud.firestore {
       allow delete: if isValidId(userId) && isPrincipal() && userId != request.auth.uid;
     }
 
-    // 3. Teacher Invites
+    // 4. Teacher Invites
     match /teacherInvites/{inviteId} {
       allow get: if isValidId(inviteId) && isSignedIn() &&
         (isPrincipal() || resource.data.email == request.auth.token.email);
@@ -252,13 +316,13 @@ service cloud.firestore {
         isValidTeacherInvite(incoming()) &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'teacherName', 'assignedClassIds', 'active', 'updatedAt']) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'teacherName', 'assignedClassIds', 'active', 'validityDays', 'expiresAt', 'updatedAt']) &&
         isPrincipal();
 
       allow delete: if isValidId(inviteId) && isPrincipal();
     }
 
-    // 4. Classes
+    // 5. Classes
     match /classes/{classId} {
       allow get: if isValidId(classId) && (isPrincipal() || isTeacherForClass(classId));
       allow list: if isPrincipal() || (isTeacher() && (resource.data.classKey in getUserData().assignedClassIds));
@@ -285,7 +349,7 @@ service cloud.firestore {
 
       allow delete: if isValidId(classId) && isPrincipal();
 
-      // 5. Students Subcollection (Master Gate & Lock Enforcement)
+      // 6. Students Subcollection (Master Gate, Lock & Expiry Enforcement)
       match /students/{studentId} {
         allow get: if isValidId(classId) && isValidId(studentId) &&
           (isPrincipal() || isTeacherForClass(classId));

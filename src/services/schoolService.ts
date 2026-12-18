@@ -1,5 +1,11 @@
-import type { User } from 'firebase/auth';
 import {
+  createUserWithEmailAndPassword,
+  signOut as firebaseSignOut,
+  updateProfile,
+  type User,
+} from 'firebase/auth';
+import {
+  Timestamp,
   collection,
   deleteDoc,
   doc,
@@ -20,15 +26,56 @@ import {
   DEFAULT_SCHOOL_CONFIG,
   OperationType,
   db,
+  getSecondaryCreatorAuth,
   handleFirestoreError,
 } from '../firebase';
 import type {
+  AdminLockDoc,
   SchoolClass,
   SchoolConfig,
   StaffUser,
   StudentRecord,
   TeacherInvite,
+  UserRole,
 } from '../types/school';
+
+export function timestampToMillis(val: unknown): number | null {
+  if (!val) return null;
+  if (val instanceof Timestamp) return val.toMillis();
+  if (typeof val === 'object' && val !== null) {
+    const obj = val as { seconds?: number; nanoseconds?: number; toMillis?: () => number };
+    if (typeof obj.toMillis === 'function') return obj.toMillis();
+    if (typeof obj.seconds === 'number') {
+      return obj.seconds * 1000 + Math.floor((obj.nanoseconds || 0) / 1e6);
+    }
+  }
+  return null;
+}
+
+export function isStaffAccountDeactivated(user: StaffUser): boolean {
+  return user.accountActive === false;
+}
+
+export function isStaffAccountExpired(user: StaffUser): boolean {
+  if (user.email.toLowerCase() === BOOTSTRAPPED_PRINCIPAL_EMAIL.toLowerCase()) return false;
+  const ms = timestampToMillis(user.expiresAt);
+  if (ms === null) return false;
+  return ms <= Date.now();
+}
+
+export function getRemainingDays(expiresAt: unknown): number | null {
+  const ms = timestampToMillis(expiresAt);
+  if (ms === null) return null;
+  const diffMs = ms - Date.now();
+  return Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+}
+
+export function computeExpiresAtFromDays(days: number): Timestamp | null {
+  const clean = Math.floor(Number(days) || 0);
+  if (clean <= 0) return null;
+  const clamped = Math.min(3650, clean);
+  return Timestamp.fromMillis(Date.now() + clamped * 24 * 60 * 60 * 1000);
+}
 
 export function sanitizeId(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 100);
@@ -48,9 +95,10 @@ export async function syncStaffUser(firebaseUser: User): Promise<StaffUser> {
     handleFirestoreError(error, OperationType.GET, `users/${uid}`);
   }
 
-  const isBootstrapped = email === BOOTSTRAPPED_PRINCIPAL_EMAIL.toLowerCase();
+  const isBootstrapped =
+    email === BOOTSTRAPPED_PRINCIPAL_EMAIL.toLowerCase() && firebaseUser.emailVerified;
 
-  // Check if an active teacher invite exists for this email
+  // Check if an active, unexpired teacher invite exists for this email
   let matchingInvite: TeacherInvite | null = null;
   if (!isBootstrapped) {
     try {
@@ -62,7 +110,9 @@ export async function syncStaffUser(firebaseUser: User): Promise<StaffUser> {
       const inviteSnap = await getDocs(inviteQuery);
       for (const d of inviteSnap.docs) {
         const data = d.data() as Omit<TeacherInvite, 'id'>;
-        if (data.active) {
+        const expMs = timestampToMillis(data.expiresAt);
+        const notExpired = expMs === null || expMs > Date.now();
+        if (data.active && notExpired) {
           matchingInvite = { id: d.id, ...data };
           break;
         }
@@ -86,6 +136,12 @@ export async function syncStaffUser(firebaseUser: User): Promise<StaffUser> {
     };
     if (matchingInvite) {
       payload.inviteId = matchingInvite.id;
+      if (matchingInvite.expiresAt !== undefined) {
+        payload.expiresAt = matchingInvite.expiresAt;
+      }
+      if (typeof matchingInvite.validityDays === 'number') {
+        payload.validityDays = matchingInvite.validityDays;
+      }
     }
 
     try {
@@ -99,7 +155,7 @@ export async function syncStaffUser(firebaseUser: User): Promise<StaffUser> {
 
   const existingUser = existingSnap.data() as StaffUser;
 
-  // Keep principal role intact; sync teacher invites automatically
+  // Keep principal role intact; upgrade bootstrap principal once verified
   if (existingUser.role === 'principal' || isBootstrapped) {
     if (existingUser.role !== 'principal') {
       try {
@@ -115,48 +171,49 @@ export async function syncStaffUser(firebaseUser: User): Promise<StaffUser> {
     return existingUser;
   }
 
+  // If account was manually deactivated or expired by Admin, return as-is so UI shows lockout screen
+  if (isStaffAccountDeactivated(existingUser) || isStaffAccountExpired(existingUser)) {
+    return existingUser;
+  }
+
   if (matchingInvite) {
     const sameInvite = existingUser.inviteId === matchingInvite.id;
     const sameClasses =
       JSON.stringify(existingUser.assignedClassIds) ===
       JSON.stringify(matchingInvite.assignedClassIds);
+    const sameExpiry =
+      timestampToMillis(existingUser.expiresAt) === timestampToMillis(matchingInvite.expiresAt);
 
-    if (existingUser.role !== 'teacher' || !sameInvite || !sameClasses) {
+    if (existingUser.role !== 'teacher' || !sameInvite || !sameClasses || !sameExpiry) {
       try {
-        await updateDoc(userRef, {
+        const updates: Record<string, unknown> = {
           displayName,
           role: 'teacher',
           inviteId: matchingInvite.id,
           assignedClassIds: matchingInvite.assignedClassIds,
           updatedAt: serverTimestamp(),
-        });
+        };
+        if (matchingInvite.expiresAt !== undefined) {
+          updates.expiresAt = matchingInvite.expiresAt;
+        }
+        if (typeof matchingInvite.validityDays === 'number') {
+          updates.validityDays = matchingInvite.validityDays;
+        }
+        await updateDoc(userRef, updates);
         return {
           ...existingUser,
           displayName,
           role: 'teacher',
           inviteId: matchingInvite.id,
           assignedClassIds: matchingInvite.assignedClassIds,
+          expiresAt: matchingInvite.expiresAt ?? existingUser.expiresAt,
+          validityDays: matchingInvite.validityDays ?? existingUser.validityDays,
         };
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
       }
     }
     return existingUser;
-  }
-
-  // If invite was removed or deactivated, downgrade back to pending
-  if (existingUser.role === 'teacher' && !matchingInvite) {
-    try {
-      await updateDoc(userRef, {
-        displayName,
-        role: 'pending',
-        assignedClassIds: [],
-        updatedAt: serverTimestamp(),
-      });
-      return { ...existingUser, role: 'pending', assignedClassIds: [] };
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
-    }
   }
 
   return existingUser;
@@ -556,5 +613,123 @@ export async function fetchAllStaffUsers(): Promise<StaffUser[]> {
     return snap.docs.map((d) => d.data() as StaffUser);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'users');
+  }
+}
+
+// --- Hidden Admin Panel Lock (PBKDF2 salted hash in Firestore) ---
+
+export async function fetchAdminLock(): Promise<AdminLockDoc | null> {
+  const ref = doc(db, 'securityConfig', 'adminLock');
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return null;
+    return snap.data() as AdminLockDoc;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, 'securityConfig/adminLock');
+  }
+}
+
+export async function saveAdminLock(lock: {
+  salt: string;
+  passwordHash: string;
+  iterations: number;
+  updatedBy: string;
+}): Promise<void> {
+  const ref = doc(db, 'securityConfig', 'adminLock');
+  try {
+    await setDoc(ref, {
+      salt: lock.salt,
+      passwordHash: lock.passwordHash,
+      iterations: lock.iterations,
+      updatedBy: lock.updatedBy,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'securityConfig/adminLock');
+  }
+}
+
+// --- Provision Email/Password Account with Days Limit (keeps Admin logged in) ---
+
+export async function provisionStaffAccountWithExpiry(params: {
+  email: string;
+  password: string;
+  displayName: string;
+  role: Extract<UserRole, 'teacher' | 'principal'>;
+  assignedClassIds: string[];
+  validityDays: number;
+}): Promise<StaffUser> {
+  const cleanEmail = params.email.toLowerCase().trim().slice(0, 120);
+  const cleanName = params.displayName.trim().slice(0, 80) || cleanEmail.split('@')[0];
+  const validityDays = Math.min(3650, Math.max(0, Math.floor(params.validityDays || 0)));
+  const expiresAt = computeExpiresAtFromDays(validityDays);
+
+  const creatorAuth = getSecondaryCreatorAuth();
+  let newUid = '';
+  try {
+    const cred = await createUserWithEmailAndPassword(creatorAuth, cleanEmail, params.password);
+    newUid = cred.user.uid;
+    try {
+      await updateProfile(cred.user, { displayName: cleanName });
+    } catch {
+      // Optional profile display name sync
+    }
+  } finally {
+    try {
+      await firebaseSignOut(creatorAuth);
+    } catch {
+      // Ignore cleanup signout error
+    }
+  }
+
+  const userRef = doc(db, 'users', newUid);
+  const payload: Record<string, unknown> = {
+    uid: newUid,
+    email: cleanEmail,
+    displayName: cleanName,
+    role: params.role,
+    assignedClassIds: params.role === 'principal' ? [] : params.assignedClassIds.slice(0, 20),
+    accountActive: true,
+    validityDays,
+    expiresAt,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(userRef, payload);
+    const snap = await getDoc(userRef);
+    return snap.data() as StaffUser;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `users/${newUid}`);
+  }
+}
+
+export async function updateStaffAccountAccess(
+  uid: string,
+  updates: {
+    role?: UserRole;
+    assignedClassIds?: string[];
+    accountActive?: boolean;
+    validityDays?: number;
+    expiresAt?: Timestamp | null;
+  }
+): Promise<void> {
+  const ref = doc(db, 'users', uid);
+  try {
+    await updateDoc(ref, {
+      ...updates,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function deleteStaffUserRecord(uid: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'users', uid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${uid}`);
   }
 }

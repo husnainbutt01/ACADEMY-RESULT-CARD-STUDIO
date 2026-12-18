@@ -114,6 +114,19 @@
           "type": "array",
           "description": "List of class IDs the teacher is authorized to view and edit."
         },
+        "accountActive": {
+          "type": "boolean",
+          "description": "Whether the staff account is currently active or manually deactivated by admin."
+        },
+        "validityDays": {
+          "type": "number",
+          "description": "Number of days granted for account validity (0 means unlimited)."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp after which Firestore rules automatically deny access."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -147,6 +160,15 @@
         "active": {
           "type": "boolean"
         },
+        "validityDays": {
+          "type": "number",
+          "description": "Validity duration in days (0 means unlimited)."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional expiration timestamp synced onto the staff user profile."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -157,6 +179,36 @@
         }
       },
       "required": ["email", "teacherName", "assignedClassIds", "active", "createdAt", "updatedAt"]
+    },
+    "AdminLock": {
+      "title": "AdminLock",
+      "description": "Salted PBKDF2-SHA256 hash protecting the hidden Admin Panel.",
+      "type": "object",
+      "properties": {
+        "salt": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128
+        },
+        "passwordHash": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 256
+        },
+        "iterations": {
+          "type": "number"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["salt", "passwordHash", "iterations", "updatedBy", "updatedAt"]
     },
     "SchoolClass": {
       "title": "SchoolClass",
@@ -317,6 +369,10 @@
     "/classes/{classId}/students/{studentId}": {
       "schema": { "$ref": "#/entities/StudentRecord" },
       "description": "Student marks, attendance, absent flags, and teacher remarks inside each class."
+    },
+    "/securityConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AdminLock" },
+      "description": "Stores salted PBKDF2 hash protecting access to the hidden Admin Panel."
     }
   }
 }

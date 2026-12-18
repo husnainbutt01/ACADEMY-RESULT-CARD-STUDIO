@@ -1,5 +1,5 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { getApps, initializeApp } from 'firebase/app';
+import { getAuth, type Auth } from 'firebase/auth';
 import {
   doc,
   getDocFromServer,
@@ -31,8 +31,15 @@ try {
 
 export const db = firestoreInstance;
 export const auth = getAuth(app);
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Secondary Firebase App strictly for creating staff Email/Password accounts
+// without signing out the currently active Admin session.
+const CREATOR_APP_NAME = 'admin_account_creator';
+export function getSecondaryCreatorAuth(): Auth {
+  const existing = getApps().find((a) => a.name === CREATOR_APP_NAME);
+  const creatorApp = existing || initializeApp(firebaseConfig, CREATOR_APP_NAME);
+  return getAuth(creatorApp);
+}
 
 export const BOOTSTRAPPED_PRINCIPAL_EMAIL = 'hbontop01@gmail.com';
 export const DEFAULT_CREST_PATH = '/src/assets/images/school_crest_emblem_1797571706661.jpg';

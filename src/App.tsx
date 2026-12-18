@@ -11,7 +11,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { AccountActivitiesPanel } from './components/AccountActivitiesPanel';
 import { AccountSettingsPanel } from './components/AccountSettingsPanel';
@@ -19,6 +19,7 @@ import { AnalyticsLists } from './components/AnalyticsLists';
 import { AuthGate } from './components/AuthGate';
 import { ClassMarksheet } from './components/ClassMarksheet';
 import { DashboardHome, type DashboardCardAction } from './components/DashboardHome';
+import { HiddenAdminPanel } from './components/HiddenAdminPanel';
 import { Method2ComingSoon } from './components/Method2ComingSoon';
 import { PrincipalPanel } from './components/PrincipalPanel';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAStatus';
@@ -42,6 +43,8 @@ import {
   fetchSchoolConfig,
   fetchStudents,
   fetchTeacherInvites,
+  isStaffAccountDeactivated,
+  isStaffAccountExpired,
   saveSchoolConfig,
   saveStudentsBatch,
   syncStaffUser,
@@ -70,6 +73,7 @@ import {
   cacheStudentsForClass,
   cacheTeacherInvites,
   clearActivities,
+  clearOfflineCache,
   deleteCachedClass,
   enqueuePendingOp,
   loadActivities,
@@ -96,7 +100,8 @@ type WorkspaceTab =
   | 'analytics'
   | 'principal'
   | 'activities'
-  | 'settings';
+  | 'settings'
+  | 'admin-hidden';
 
 const CLASS_ORDER = [
   'playgroup',
@@ -165,6 +170,37 @@ export default function App() {
     target: 'all' | string;
   } | null>(null);
   const [showQuickClassModal, setShowQuickClassModal] = useState(false);
+  const logoTapRef = useRef(0);
+  const logoTapTimerRef = useRef<number | null>(null);
+
+  // Secret URL hash trigger for Hidden Admin Panel: #admin-panel
+  useEffect(() => {
+    const checkHash = () => {
+      if (window.location.hash === '#admin-panel') {
+        setActiveTab('admin-hidden');
+      }
+    };
+    checkHash();
+    window.addEventListener('hashchange', checkHash);
+    return () => window.removeEventListener('hashchange', checkHash);
+  }, []);
+
+  const handleHeaderBrandTap = () => {
+    logoTapRef.current += 1;
+    if (logoTapTimerRef.current) {
+      window.clearTimeout(logoTapTimerRef.current);
+    }
+    if (logoTapRef.current >= 5) {
+      logoTapRef.current = 0;
+      window.location.hash = '#admin-panel';
+      setActiveTab('admin-hidden');
+      return;
+    }
+    logoTapTimerRef.current = window.setTimeout(() => {
+      logoTapRef.current = 0;
+    }, 2200);
+    setActiveTab('dashboard');
+  };
 
   const cachedLastUser = useMemo(() => loadLastSignedInUser(), [authReady, staffUser]);
 
@@ -197,7 +233,13 @@ export default function App() {
 
   const loadWorkspaceData = useCallback(
     async (user: StaffUser) => {
-      if (user.role === 'pending') return;
+      if (
+        user.role === 'pending' ||
+        isStaffAccountDeactivated(user) ||
+        isStaffAccountExpired(user)
+      ) {
+        return;
+      }
       if (!navigator.onLine) {
         hydrateFromCache();
         return;
@@ -817,6 +859,10 @@ export default function App() {
   };
 
   const handleSignOutOrExit = async () => {
+    clearOfflineCache();
+    if (window.location.hash === '#admin-panel') {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
     if (offlineModeActive) {
       setOfflineModeActive(false);
       setStaffUser(null);
@@ -825,7 +871,11 @@ export default function App() {
     await signOut(auth);
   };
 
-  if (!authReady || !staffUser || staffUser.role === 'pending') {
+  const isAccountBlocked =
+    Boolean(staffUser) &&
+    (isStaffAccountDeactivated(staffUser!) || isStaffAccountExpired(staffUser!));
+
+  if (!authReady || !staffUser || staffUser.role === 'pending' || isAccountBlocked) {
     return (
       <AuthGate
         firebaseLoading={!authReady}
@@ -870,10 +920,10 @@ export default function App() {
       {/* Clean Top Bar */}
       <header className="no-print bg-white/95 backdrop-blur-sm border-b border-slate-200/80 px-4 sm:px-6 py-3 sticky top-0 z-30 shadow-[0_2px_12px_-6px_rgba(15,23,42,0.08)]">
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-4 sm:gap-8">
-          {/* Brand Button -> Home Dashboard */}
+          {/* Brand Button -> Home Dashboard (5 quick taps opens Hidden Admin Panel) */}
           <button
             type="button"
-            onClick={() => setActiveTab('dashboard')}
+            onClick={handleHeaderBrandTap}
             className="flex items-center gap-2.5 text-left min-w-0 shrink-0"
           >
             <img
@@ -1300,6 +1350,21 @@ export default function App() {
             onSaveSchoolConfig={handleSaveSchoolConfig}
             onBackToDashboard={() => setActiveTab('dashboard')}
             onBackupRestored={() => hydrateFromCache()}
+          />
+        ) : activeTab === 'admin-hidden' ? (
+          <HiddenAdminPanel
+            currentUser={staffUser}
+            classes={classes}
+            onClose={() => {
+              if (window.location.hash === '#admin-panel') {
+                window.history.replaceState(null, '', window.location.pathname + window.location.search);
+              }
+              setActiveTab('dashboard');
+            }}
+            onUsersUpdated={(list) => {
+              setStaffUsers(list);
+              cacheStaffUsers(list);
+            }}
           />
         ) : activeTab === 'principal' ? (
           isPrincipal ? (

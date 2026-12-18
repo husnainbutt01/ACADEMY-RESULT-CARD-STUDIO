@@ -24,6 +24,9 @@ export interface StaffUser {
   role: UserRole;
   inviteId?: string;
   assignedClassIds: string[];
+  accountActive?: boolean;
+  validityDays?: number;
+  expiresAt?: Timestamp | null;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -34,7 +37,17 @@ export interface TeacherInvite {
   teacherName: string;
   assignedClassIds: string[];
   active: boolean;
+  validityDays?: number;
+  expiresAt?: Timestamp | null;
   createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface AdminLockDoc {
+  salt: string;
+  passwordHash: string;
+  iterations: number;
+  updatedBy: string;
   updatedAt?: Timestamp;
 }
 
