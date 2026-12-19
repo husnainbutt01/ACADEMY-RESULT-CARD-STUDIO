@@ -1,6 +1,7 @@
 import type {
   ComputedRoundResult,
   ComputedStudentResult,
+  GradeRule,
   RoundConfig,
   SchoolClass,
   StudentRecord,
@@ -10,6 +11,84 @@ import type {
 
 export const DEFAULT_ROUNDS: RoundConfig[] = [
   { id: 'round_1', label: 'Round 1', month: 'July' },
+];
+
+export const DEFAULT_GRADING_SCALE: GradeRule[] = [
+  { grade: 'A+', minPercent: 80 },
+  { grade: 'A', minPercent: 70 },
+  { grade: 'B', minPercent: 60 },
+  { grade: 'C', minPercent: 50 },
+  { grade: 'D', minPercent: 40 },
+  { grade: 'E', minPercent: 33 },
+];
+
+export const FAIL_STATUS_PRESETS = ['FAIL', 'SUPPLY', 'COMPARTMENT', 'RE-APPEAR'] as const;
+
+export interface GradingRulesOptions {
+  failStatusLabel?: string;
+  failGradeLabel?: string;
+  gradingScale?: GradeRule[];
+}
+
+export interface GradingPreset {
+  id: string;
+  label: string;
+  subtitle: string;
+  passingPercentage: number;
+  failStatusLabel: string;
+  failGradeLabel: string;
+  gradingScale: GradeRule[];
+}
+
+export const GRADING_PRESETS: GradingPreset[] = [
+  {
+    id: 'board-33',
+    label: 'Board / Matric (33%)',
+    subtitle: 'A+ 80%+ · Supply label',
+    passingPercentage: 33,
+    failStatusLabel: 'SUPPLY',
+    failGradeLabel: 'F',
+    gradingScale: [
+      { grade: 'A+', minPercent: 80 },
+      { grade: 'A', minPercent: 70 },
+      { grade: 'B', minPercent: 60 },
+      { grade: 'C', minPercent: 50 },
+      { grade: 'D', minPercent: 40 },
+      { grade: 'E', minPercent: 33 },
+    ],
+  },
+  {
+    id: 'academy-33',
+    label: 'Classic Academy (33%)',
+    subtitle: 'A+ 90%+ · Fail label',
+    passingPercentage: 33,
+    failStatusLabel: 'FAIL',
+    failGradeLabel: 'F',
+    gradingScale: [
+      { grade: 'A+', minPercent: 90 },
+      { grade: 'A', minPercent: 80 },
+      { grade: 'B', minPercent: 70 },
+      { grade: 'C', minPercent: 60 },
+      { grade: 'D', minPercent: 50 },
+      { grade: 'E', minPercent: 33 },
+    ],
+  },
+  {
+    id: 'college-40',
+    label: 'BS / College (40%)',
+    subtitle: 'A+ 85%+ · Compartment label',
+    passingPercentage: 40,
+    failStatusLabel: 'COMPARTMENT',
+    failGradeLabel: 'F',
+    gradingScale: [
+      { grade: 'A+', minPercent: 85 },
+      { grade: 'A', minPercent: 75 },
+      { grade: 'B+', minPercent: 68 },
+      { grade: 'B', minPercent: 60 },
+      { grade: 'C', minPercent: 50 },
+      { grade: 'D', minPercent: 40 },
+    ],
+  },
 ];
 
 export const MONTH_OPTIONS = [
@@ -26,6 +105,83 @@ export const MONTH_OPTIONS = [
   'November',
   'December',
 ];
+
+export function getFailStatusLabel(failStatusLabel?: string): string {
+  const cleaned = String(failStatusLabel || '').trim().replace(/\s+/g, ' ').slice(0, 24);
+  return cleaned ? cleaned.toUpperCase() : 'FAIL';
+}
+
+export function getFailGradeLabel(failGradeLabel?: string): string {
+  const cleaned = String(failGradeLabel || '').trim().slice(0, 8);
+  return cleaned || 'F';
+}
+
+export function normalizeGradingScale(scale?: GradeRule[]): GradeRule[] {
+  if (!Array.isArray(scale) || scale.length === 0) {
+    return DEFAULT_GRADING_SCALE;
+  }
+  const cleaned = scale
+    .map((item) => ({
+      grade: String(item?.grade || '').trim().slice(0, 8),
+      minPercent: Math.min(100, Math.max(0, Math.round(Number(item?.minPercent) || 0))),
+    }))
+    .filter((item) => item.grade.length > 0);
+
+  if (cleaned.length === 0) return DEFAULT_GRADING_SCALE;
+
+  // Sort highest minPercent first, deduplicate identical thresholds
+  cleaned.sort((a, b) => b.minPercent - a.minPercent);
+  const seen = new Set<number>();
+  const unique: GradeRule[] = [];
+  for (const item of cleaned) {
+    if (seen.has(item.minPercent)) continue;
+    seen.add(item.minPercent);
+    unique.push(item);
+    if (unique.length >= 10) break;
+  }
+  return unique;
+}
+
+export function formatGradeScaleDisplay(
+  scale: GradeRule[] | undefined,
+  passingPercentage: number,
+  failGradeLabel?: string
+): Array<{ grade: string; range: string }> {
+  const sorted = normalizeGradingScale(scale);
+  const failGrade = getFailGradeLabel(failGradeLabel);
+  const rows: Array<{ grade: string; range: string }> = [];
+
+  sorted.forEach((rule, idx) => {
+    if (idx === 0) {
+      rows.push({
+        grade: rule.grade,
+        range: `${rule.minPercent}%+`,
+      });
+    } else {
+      const upper = Math.max(rule.minPercent, sorted[idx - 1].minPercent - 1);
+      rows.push({
+        grade: rule.grade,
+        range: rule.minPercent === upper ? `${rule.minPercent}%` : `${rule.minPercent}–${upper}%`,
+      });
+    }
+  });
+
+  rows.push({
+    grade: failGrade,
+    range: `<${passingPercentage}%`,
+  });
+
+  return rows;
+}
+
+export function getDisplayStatusText(
+  status: 'PASS' | 'FAIL' | 'ABSENT',
+  failStatusLabel?: string
+): string {
+  if (status === 'PASS') return 'PASS';
+  if (status === 'ABSENT') return 'ABSENT';
+  return getFailStatusLabel(failStatusLabel);
+}
 
 export function getClassRounds(schoolClass: SchoolClass): RoundConfig[] {
   if (schoolClass.rounds && schoolClass.rounds.length > 0) {
@@ -65,14 +221,20 @@ export function getStudentRoundEntry(
   };
 }
 
-export function calculateGrade(percentage: number, passingPercentage: number): string {
-  if (percentage < passingPercentage) return 'F';
-  if (percentage >= 90) return 'A+';
-  if (percentage >= 80) return 'A';
-  if (percentage >= 70) return 'B';
-  if (percentage >= 60) return 'C';
-  if (percentage >= 50) return 'D';
-  return 'E';
+export function calculateGrade(
+  percentage: number,
+  passingPercentage: number,
+  gradingScale?: GradeRule[],
+  failGradeLabel?: string
+): string {
+  if (percentage < passingPercentage) return getFailGradeLabel(failGradeLabel);
+  const rules = normalizeGradingScale(gradingScale);
+  for (const rule of rules) {
+    if (percentage >= rule.minPercent) {
+      return rule.grade;
+    }
+  }
+  return rules[rules.length - 1]?.grade || 'E';
 }
 
 export function formatOrdinal(n: number): string {
@@ -94,9 +256,14 @@ export function computeClassResults(
   schoolClass: SchoolClass,
   students: StudentRecord[],
   fallbackPassingPct = 33,
-  specificRoundId?: string | null
+  specificRoundId?: string | null,
+  gradingRules?: GradingRulesOptions
 ): ComputedStudentResult[] {
   const passingPct = schoolClass.passingPercentage || fallbackPassingPct;
+  const gradingScale = normalizeGradingScale(gradingRules?.gradingScale);
+  const failGrade = getFailGradeLabel(gradingRules?.failGradeLabel);
+  const failStatusText = getFailStatusLabel(gradingRules?.failStatusLabel);
+
   const rounds = getClassRounds(schoolClass);
   const firstRoundId = rounds[0].id;
   const targetRounds =
@@ -142,7 +309,13 @@ export function computeClassResults(
           obtainedMarks,
           isAbsent,
           percentage: Number(subPct.toFixed(1)),
-          grade: isNotHeld ? '—' : isAbsent ? 'ABS' : calculateGrade(subPct, passingPct),
+          grade: isNotHeld
+            ? '—'
+            : isAbsent
+              ? 'ABS'
+              : subPassed
+                ? calculateGrade(subPct, passingPct, gradingScale, failGrade)
+                : failGrade,
           passed: subPassed,
         };
       });
@@ -161,9 +334,14 @@ export function computeClassResults(
         totalMax: rMax,
         totalObtained: rObt,
         percentage: rPct,
-        grade: entry.isOverallAbsent ? 'ABS' : rPassed ? calculateGrade(rPct, passingPct) : 'F',
+        grade: entry.isOverallAbsent
+          ? 'ABS'
+          : rPassed
+            ? calculateGrade(rPct, passingPct, gradingScale, failGrade)
+            : failGrade,
         passed: rPassed,
         statusLabel: rStatus,
+        displayStatusLabel: rStatus === 'FAIL' ? failStatusText : rStatus,
         totalDays: entry.totalDays,
         presentDays: entry.presentDays,
         lateDays: entry.lateDays,
@@ -220,7 +398,13 @@ export function computeClassResults(
         obtainedMarks: subObtSum,
         isAbsent: !isSubNotHeld && subAbsentAll,
         percentage: Number(subPct.toFixed(1)),
-        grade: isSubNotHeld ? '—' : subAbsentAll ? 'ABS' : calculateGrade(subPct, passingPct),
+        grade: isSubNotHeld
+          ? '—'
+          : subAbsentAll
+            ? 'ABS'
+            : subPassed
+              ? calculateGrade(subPct, passingPct, gradingScale, failGrade)
+              : failGrade,
         passed: subPassed,
       };
     });
@@ -246,8 +430,8 @@ export function computeClassResults(
     const grade = allRoundsAbsent
       ? 'ABS'
       : passed
-        ? calculateGrade(percentage, passingPct)
-        : 'F';
+        ? calculateGrade(percentage, passingPct, gradingScale, failGrade)
+        : failGrade;
 
     const attendancePercentage =
       combinedTotalDays > 0
@@ -264,6 +448,7 @@ export function computeClassResults(
       grade,
       passed,
       statusLabel,
+      displayStatusLabel: statusLabel === 'FAIL' ? failStatusText : statusLabel,
       position: null as number | null,
       positionLabel: '—',
       failedSubjects,

@@ -31,6 +31,7 @@ import {
   computeClassResults,
   getClassRounds,
   getStudentRoundEntry,
+  type GradingRulesOptions,
 } from '../utils/calculations';
 import {
   EditorToolsPanel,
@@ -43,6 +44,7 @@ interface ClassMarksheetProps {
   schoolClass: SchoolClass;
   students: StudentRecord[];
   passingPercentage: number;
+  gradingRules?: GradingRulesOptions;
   isLocked: boolean;
   isPrincipal: boolean;
   onAddStudent: (
@@ -63,6 +65,7 @@ interface ClassMarksheetProps {
   onOpenStudentCard: (studentId: string) => void;
   onInstantPrintStudent: (studentId: string) => void;
   onInstantPrintAll: () => void;
+  onOpenCertificate?: (studentId: string) => void;
 }
 
 const REMARK_PRESETS = [
@@ -78,6 +81,7 @@ export function ClassMarksheet({
   schoolClass,
   students,
   passingPercentage,
+  gradingRules,
   isLocked,
   isPrincipal,
   onAddStudent,
@@ -90,6 +94,7 @@ export function ClassMarksheet({
   onOpenStudentCard,
   onInstantPrintStudent,
   onInstantPrintAll,
+  onOpenCertificate,
 }: ClassMarksheetProps) {
   const [draftStudents, setDraftStudents] = useState<StudentRecord[]>(students);
   const [draftSubjects, setDraftSubjects] = useState<SubjectConfig[]>(schoolClass.subjects);
@@ -189,14 +194,20 @@ export function ClassMarksheet({
   // Results for active round only (used in Entry view)
   const activeRoundResults: ComputedStudentResult[] = useMemo(
     () =>
-      computeClassResults(effectiveClass, draftStudents, passingPercentage, activeRound.id),
-    [effectiveClass, draftStudents, passingPercentage, activeRound.id]
+      computeClassResults(
+        effectiveClass,
+        draftStudents,
+        passingPercentage,
+        activeRound.id,
+        gradingRules
+      ),
+    [effectiveClass, draftStudents, passingPercentage, activeRound.id, gradingRules]
   );
 
   // Combined results across all rounds (used in Summary view & CSV)
   const combinedResults: ComputedStudentResult[] = useMemo(
-    () => computeClassResults(effectiveClass, draftStudents, passingPercentage),
-    [effectiveClass, draftStudents, passingPercentage]
+    () => computeClassResults(effectiveClass, draftStudents, passingPercentage, undefined, gradingRules),
+    [effectiveClass, draftStudents, passingPercentage, gradingRules]
   );
 
   const activeResultsList = sheetView === 'entry' ? activeRoundResults : combinedResults;
@@ -349,7 +360,7 @@ export function ClassMarksheet({
         nextRounds,
         nextRoundsDirty
       );
-    }, 1200);
+    }, 1500);
   };
 
   useEffect(() => {
@@ -583,7 +594,7 @@ export function ClassMarksheet({
       `${r.percentage}%`,
       r.grade,
       r.positionLabel,
-      r.statusLabel,
+      r.displayStatusLabel || r.statusLabel,
     ]);
     const csv = [headers, ...rows]
       .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
@@ -1618,7 +1629,7 @@ export function ClassMarksheet({
                               : 'text-red-700'
                         }
                       >
-                        {res.statusLabel}
+                        {res.displayStatusLabel || res.statusLabel}
                       </span>
                     </td>
                     <td className="py-2.5 px-3 text-center">
@@ -1961,7 +1972,7 @@ export function ClassMarksheet({
                                   : 'text-red-700'
                             }`}
                           >
-                            {res.statusLabel}
+                            {res.displayStatusLabel || res.statusLabel}
                           </span>
                         </td>
 
@@ -2097,6 +2108,7 @@ export function ClassMarksheet({
         onClose={() => setQuickViewStudentId(null)}
         onInstantPrint={onInstantPrintStudent}
         onOpenFullCard={onOpenStudentCard}
+        onOpenCertificate={onOpenCertificate}
       />
     </div>
   );

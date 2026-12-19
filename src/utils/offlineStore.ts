@@ -18,6 +18,7 @@ const STORAGE_KEYS = {
   activities: 'ar_offline_activities_v1',
   pendingOps: 'ar_offline_pending_ops_v1',
   lastSyncedAt: 'ar_offline_last_synced_v1',
+  ownerUid: 'ar_offline_owner_uid_v1',
 };
 
 export interface OfflineBackupPayload {
@@ -258,6 +259,33 @@ export function getOfflineStorageSummary() {
     pendingCount: pendingOps.length,
     lastSyncedAt,
   };
+}
+
+export function cacheOwnerUid(uid: string): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.ownerUid, uid);
+  } catch {
+    // ignore
+  }
+}
+
+export function loadCachedOwnerUid(): string | null {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.ownerUid);
+  } catch {
+    return null;
+  }
+}
+
+export function clearOfflineCacheIfOwnerChanged(nextUid: string): boolean {
+  const prevUid = loadCachedOwnerUid();
+  if (prevUid && prevUid !== nextUid) {
+    clearOfflineCache();
+    cacheOwnerUid(nextUid);
+    return true;
+  }
+  cacheOwnerUid(nextUid);
+  return false;
 }
 
 export function clearOfflineCache(): void {

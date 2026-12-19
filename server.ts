@@ -280,8 +280,11 @@ async function createInteractionWithRetry(
 }
 
 function parseJsonSafe(raw: string): unknown {
-  const trimmed = raw.trim();
+  let trimmed = raw.trim();
   if (!trimmed) return {};
+  if (trimmed.startsWith('```')) {
+    trimmed = trimmed.replace(/^```[a-z]*\s*/i, '').replace(/\s*```$/, '').trim();
+  }
   try {
     return JSON.parse(trimmed);
   } catch {
@@ -856,7 +859,7 @@ async function startServer() {
 
       // 3. Normalize students with separate per-round maps (never summed!)
       const normalizedStudents: ExtractedStudentRow[] = rawStudents
-        .slice(0, 150)
+        .slice(0, 300)
         .map((obj) => {
           const roundsMap: Record<string, ExtractedStudentRoundData> = {};
 

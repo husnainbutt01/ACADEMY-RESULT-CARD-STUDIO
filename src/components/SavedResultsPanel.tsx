@@ -5,13 +5,14 @@ import {
   Eye,
   Lock,
   Printer,
+  ScrollText,
   Search,
   Trophy,
   Unlock,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { ComputedStudentResult, SchoolClass, SchoolConfig, StudentRecord } from '../types/school';
-import { computeClassResults } from '../utils/calculations';
+import { computeClassResults, getFailStatusLabel } from '../utils/calculations';
 
 interface SavedResultsPanelProps {
   schoolConfig: SchoolConfig;
@@ -24,6 +25,7 @@ interface SavedResultsPanelProps {
   onPrintClass: (classId: string) => void;
   onDownloadClassPdf: (classId: string) => void;
   onViewAnalytics: (classId: string) => void;
+  onOpenCertificate?: (classId: string, studentId: string) => void;
 }
 
 interface FlatResultRow {
@@ -42,15 +44,23 @@ export function SavedResultsPanel({
   onPrintClass,
   onDownloadClassPdf,
   onViewAnalytics,
+  onOpenCertificate,
 }: SavedResultsPanelProps) {
   const [search, setSearch] = useState('');
   const [classFilter, setClassFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'PASS' | 'FAIL' | 'ABSENT'>('all');
 
+  const failStatusText = getFailStatusLabel(schoolConfig.failStatusLabel);
+  const failTitleLabel = `${failStatusText.charAt(0)}${failStatusText.slice(1).toLowerCase()}`;
+
   const classSummaries = useMemo(() => {
     return classes.map((cls) => {
       const list = studentsByClass[cls.id] || [];
-      const computed = computeClassResults(cls, list, schoolConfig.passingPercentage);
+      const computed = computeClassResults(cls, list, schoolConfig.passingPercentage, undefined, {
+        failStatusLabel: schoolConfig.failStatusLabel,
+        failGradeLabel: schoolConfig.failGradeLabel,
+        gradingScale: schoolConfig.gradingScale,
+      });
       const passCount = computed.filter((r) => r.statusLabel === 'PASS').length;
       const failCount = computed.filter((r) => r.statusLabel === 'FAIL').length;
       const absentCount = computed.filter((r) => r.statusLabel === 'ABSENT').length;
@@ -63,7 +73,14 @@ export function SavedResultsPanel({
         absentCount,
       };
     });
-  }, [classes, studentsByClass, schoolConfig.passingPercentage]);
+  }, [
+    classes,
+    studentsByClass,
+    schoolConfig.passingPercentage,
+    schoolConfig.failStatusLabel,
+    schoolConfig.failGradeLabel,
+    schoolConfig.gradingScale,
+  ]);
 
   const flatRows = useMemo<FlatResultRow[]>(() => {
     const q = search.trim().toLowerCase();
@@ -169,7 +186,7 @@ export function SavedResultsPanel({
                   </div>
                   <div>
                     <p className="font-mono-num text-base font-bold text-red-600">{failCount}</p>
-                    <p className="text-[10px] text-slate-500">Fail</p>
+                    <p className="text-[10px] text-slate-500">{failTitleLabel}</p>
                   </div>
                   <div>
                     <p className="font-mono-num text-base font-bold text-amber-600">
@@ -264,7 +281,7 @@ export function SavedResultsPanel({
             >
               <option value="all">All Status</option>
               <option value="PASS">PASS</option>
-              <option value="FAIL">FAIL</option>
+              <option value="FAIL">{failStatusText}</option>
               <option value="ABSENT">ABSENT</option>
             </select>
           </div>
@@ -325,7 +342,7 @@ export function SavedResultsPanel({
                             : 'bg-amber-50 text-amber-700'
                       }`}
                     >
-                      {computed.statusLabel}
+                      {computed.displayStatusLabel || computed.statusLabel}
                     </span>
                   </td>
                   <td className="py-3 px-4 text-right">
@@ -348,6 +365,17 @@ export function SavedResultsPanel({
                         <Printer className="w-3.5 h-3.5" />
                         Print
                       </button>
+                      {onOpenCertificate && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenCertificate(schoolClass.id, computed.student.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md"
+                          title="Generate Leaving / Character Certificate (SLC)"
+                        >
+                          <ScrollText className="w-3.5 h-3.5" />
+                          Certificate
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>

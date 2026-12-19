@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState, type ChangeEvent } from 'react';
 import { DEFAULT_ACADEMY_SUBJECTS, DEFAULT_CREST_PATH } from '../firebase';
+import { IMAGE_PRESETS, compressImageToCompactDataUrl } from '../utils/imageCompress';
 import type {
   SchoolClass,
   SchoolConfig,
@@ -79,9 +80,17 @@ export function PrincipalPanel({
     examSession: schoolConfig.examSession,
     logoDataUrl: schoolConfig.logoDataUrl,
     passingPercentage: schoolConfig.passingPercentage,
+    failStatusLabel: schoolConfig.failStatusLabel,
+    failGradeLabel: schoolConfig.failGradeLabel,
+    gradingScale: schoolConfig.gradingScale,
     globalResultsLocked: schoolConfig.globalResultsLocked,
     principalSignatureLabel: schoolConfig.principalSignatureLabel,
     teacherSignatureLabel: schoolConfig.teacherSignatureLabel,
+    principalSignatureDataUrl: schoolConfig.principalSignatureDataUrl || '',
+    teacherSignatureDataUrl: schoolConfig.teacherSignatureDataUrl || '',
+    schoolStampDataUrl: schoolConfig.schoolStampDataUrl || '',
+    cardTheme: schoolConfig.cardTheme,
+    resultStyle: schoolConfig.resultStyle,
   });
 
   useEffect(() => {
@@ -94,9 +103,17 @@ export function PrincipalPanel({
       examSession: schoolConfig.examSession,
       logoDataUrl: schoolConfig.logoDataUrl,
       passingPercentage: schoolConfig.passingPercentage,
+      failStatusLabel: schoolConfig.failStatusLabel,
+      failGradeLabel: schoolConfig.failGradeLabel,
+      gradingScale: schoolConfig.gradingScale,
       globalResultsLocked: schoolConfig.globalResultsLocked,
       principalSignatureLabel: schoolConfig.principalSignatureLabel,
       teacherSignatureLabel: schoolConfig.teacherSignatureLabel,
+      principalSignatureDataUrl: schoolConfig.principalSignatureDataUrl || '',
+      teacherSignatureDataUrl: schoolConfig.teacherSignatureDataUrl || '',
+      schoolStampDataUrl: schoolConfig.schoolStampDataUrl || '',
+      cardTheme: schoolConfig.cardTheme,
+      resultStyle: schoolConfig.resultStyle,
     });
   }, [schoolConfig]);
   const [savingCfg, setSavingCfg] = useState(false);
@@ -125,29 +142,14 @@ export function PrincipalPanel({
     ? subjectDrafts[activeEditingClass.id] ?? activeEditingClass.subjects
     : [];
 
-  const handleLogoUpload = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleLogoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const maxDim = 180;
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-        setCfgForm((prev) => ({ ...prev, logoDataUrl: dataUrl }));
-      };
-      img.src = String(reader.result);
-    };
-    reader.readAsDataURL(file);
+    const dataUrl = await compressImageToCompactDataUrl(file, IMAGE_PRESETS.logo);
+    if (dataUrl) {
+      setCfgForm((prev) => ({ ...prev, logoDataUrl: dataUrl }));
+    }
   };
 
   const handleSaveConfig = async () => {

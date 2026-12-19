@@ -1,7 +1,7 @@
 import { AlertOctagon, Award, Download, Printer } from 'lucide-react';
 import { useState } from 'react';
 import type { ComputedStudentResult, SchoolClass, SchoolConfig } from '../types/school';
-import { getFailedStudents, getTopThreeToppers } from '../utils/calculations';
+import { getFailedStudents, getFailStatusLabel, getTopThreeToppers } from '../utils/calculations';
 import { downloadSummaryPdf } from '../utils/pdfExport';
 
 interface AnalyticsListsProps {
@@ -20,6 +20,8 @@ export function AnalyticsLists({
   const [activeList, setActiveList] = useState<'toppers' | 'failed'>('toppers');
   const toppers = getTopThreeToppers(results);
   const failedStudents = getFailedStudents(results);
+  const failStatusText = getFailStatusLabel(schoolConfig.failStatusLabel);
+  const failTitleLabel = `${failStatusText.charAt(0)}${failStatusText.slice(1).toLowerCase()}`;
 
   return (
     <div className="space-y-6">
@@ -48,7 +50,7 @@ export function AnalyticsLists({
             }`}
           >
             <AlertOctagon className="w-4 h-4" />
-            Fail / Absent List ({failedStudents.length})
+            {failTitleLabel} / Absent List ({failedStudents.length})
           </button>
         </div>
 
@@ -68,7 +70,7 @@ export function AnalyticsLists({
                   activeList === 'toppers' ? toppers : failedStudents,
                   activeList === 'toppers'
                     ? 'Top 3 Position Holders'
-                    : 'Failed & Absent Students List'
+                    : `${failTitleLabel} & Absent Students List`
                 );
               }
             }}
@@ -84,7 +86,7 @@ export function AnalyticsLists({
                 schoolConfig,
                 schoolClass,
                 activeList === 'toppers' ? toppers : failedStudents,
-                activeList === 'toppers' ? 'Top 3 Position Holders' : 'Failed & Absent Students List'
+                activeList === 'toppers' ? 'Top 3 Position Holders' : `${failTitleLabel} & Absent Students List`
               )
             }
             className="grad-method1 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white rounded-xl shadow-sm hover:opacity-95 transition-opacity"
@@ -181,7 +183,7 @@ export function AnalyticsLists({
               {schoolClass.section ? `(${schoolClass.section})` : ''} · {schoolClass.examTitle}
             </p>
             <h2 className="text-xl font-extrabold mt-0.5">
-              Fail &amp; Absent Students List ({failedStudents.length})
+              {failTitleLabel} &amp; Absent Students List ({failedStudents.length})
             </h2>
           </div>
           <div className="p-6">
@@ -217,7 +219,7 @@ export function AnalyticsLists({
                         {r.totalObtained}/{r.totalMax}
                       </td>
                       <td className="py-3 px-4 text-right font-mono-num">{r.percentage}%</td>
-                      <td className="py-3 px-4 font-semibold text-red-700">{r.statusLabel}</td>
+                      <td className="py-3 px-4 font-semibold text-red-700">{r.displayStatusLabel || r.statusLabel}</td>
                       <td className="py-3 px-4 text-xs text-slate-700">
                         {r.student.isOverallAbsent
                           ? 'Absent from entire exam'

@@ -2,7 +2,16 @@ import type { Timestamp } from 'firebase/firestore';
 
 export type UserRole = 'principal' | 'teacher' | 'pending';
 
+export type CardTheme = 'classic' | 'modern-blue' | 'formal-green';
+export type ResultStyle = 'standard' | 'compact' | 'transcript';
+
+export interface GradeRule {
+  grade: string;
+  minPercent: number;
+}
+
 export interface SchoolConfig {
+  principalId?: string;
   schoolName: string;
   subtitle: string;
   address: string;
@@ -11,14 +20,24 @@ export interface SchoolConfig {
   examSession: string;
   logoDataUrl: string;
   passingPercentage: number;
+  failStatusLabel?: string;
+  failGradeLabel?: string;
+  gradingScale?: GradeRule[];
   globalResultsLocked: boolean;
   principalSignatureLabel: string;
   teacherSignatureLabel: string;
+  principalSignatureDataUrl?: string;
+  teacherSignatureDataUrl?: string;
+  schoolStampDataUrl?: string;
+  cardTheme?: CardTheme;
+  resultStyle?: ResultStyle;
   updatedAt?: Timestamp;
 }
 
 export interface StaffUser {
   uid: string;
+  principalId?: string;
+  databaseId?: string;
   email: string;
   displayName: string;
   academyName?: string;
@@ -34,6 +53,7 @@ export interface StaffUser {
 
 export interface TeacherInvite {
   id: string;
+  principalId?: string;
   email: string;
   teacherName: string;
   assignedClassIds: string[];
@@ -78,6 +98,7 @@ export interface StudentRoundData {
 
 export interface SchoolClass {
   id: string;
+  principalId?: string;
   classKey: string;
   name: string;
   section: string;
@@ -92,6 +113,7 @@ export interface SchoolClass {
 
 export interface StudentRecord {
   id: string;
+  principalId?: string;
   classId: string;
   rollNo: string;
   name: string;
@@ -129,6 +151,7 @@ export interface ComputedRoundResult {
   grade: string;
   passed: boolean;
   statusLabel: 'PASS' | 'FAIL' | 'ABSENT';
+  displayStatusLabel?: string;
   totalDays: number;
   presentDays: number;
   lateDays: number;
@@ -146,6 +169,7 @@ export interface ComputedStudentResult {
   grade: string;
   passed: boolean;
   statusLabel: 'PASS' | 'FAIL' | 'ABSENT';
+  displayStatusLabel?: string;
   position: number | null;
   positionLabel: string;
   failedSubjects: string[];

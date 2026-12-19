@@ -1,9 +1,11 @@
 import {
+  AlertTriangle,
   ArrowLeft,
   Building2,
   CalendarClock,
   Check,
   Copy,
+  Database,
   Eye,
   EyeOff,
   FileDown,
@@ -18,15 +20,29 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { BOOTSTRAPPED_PRINCIPAL_EMAIL } from '../firebase';
+import {
+  BOOTSTRAPPED_PRINCIPAL_EMAIL,
+  DATABASE_SHARDS,
+  PRIMARY_DATABASE_ID,
+  SHARD_SCHOOL_CAPACITY,
+  clearFailoverEvents,
+  loadFailoverEvents,
+  normalizeDatabaseId,
+  probeShardAvailability,
+  selectTargetDatabaseForNewPrincipal,
+  type FailoverEvent,
+} from '../firebase';
 import {
   computeExpiresAtFromDays,
   deleteStaffUserRecord,
   fetchAdminLock,
   fetchAllStaffUsers,
+  fetchClassesAndStudentsForAdminBackup,
+  getPrincipalCountsByShard,
   getRemainingDays,
   isStaffAccountDeactivated,
   isStaffAccountExpired,
+  migrateLegacyDocsToOwner,
   provisionStaffAccountWithExpiry,
   saveAdminLock,
   timestampToMillis,
@@ -49,11 +65,13 @@ import { AcademyBackupModal } from './AcademyBackupModal';
 
 interface HiddenAdminPanelProps {
   currentUser: StaffUser;
+  isWebsiteOwner: boolean;
   schoolConfig: SchoolConfig;
   classes: SchoolClass[];
   studentsByClass: Record<string, StudentRecord[]>;
   onClose: () => void;
   onUsersUpdated: (users: StaffUser[]) => void;
+  onLegacyMigrated?: () => Promise<void>;
 }
 
 const PRESET_DAYS = [
@@ -67,11 +85,13 @@ const PRESET_DAYS = [
 
 export function HiddenAdminPanel({
   currentUser,
+  isWebsiteOwner,
   schoolConfig,
   classes,
   studentsByClass,
   onClose,
   onUsersUpdated,
+  onLegacyMigrated,
 }: HiddenAdminPanelProps) {
   const [loadingLock, setLoadingLock] = useState(true);
   const [lockDoc, setLockDoc] = useState<AdminLockDoc | null>(null);
@@ -89,15 +109,23 @@ export function HiddenAdminPanel({
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [userSearch, setUserSearch] = useState('');
   const [selectedAcademyUser, setSelectedAcademyUser] = useState<StaffUser | null>(null);
+  const [selectedAcademyData, setSelectedAcademyData] = useState<{
+    schoolConfig: SchoolConfig;
+    classes: SchoolClass[];
+    studentsByClass: Record<string, StudentRecord[]>;
+  } | null>(null);
+  const [loadingAcademyUid, setLoadingAcademyUid] = useState<string | null>(null);
+  const [migratingLegacy, setMigratingLegacy] = useState(false);
   const [panelMsg, setPanelMsg] = useState<string | null>(null);
   const [panelError, setPanelError] = useState<string | null>(null);
 
   // Create account form
   const [newName, setNewName] = useState('');
-  const [newAcademyName, setNewAcademyName] = useState(() => schoolConfig.schoolName);
+  const [newAcademyName, setNewAcademyName] = useState('');
   const [newEmail, setNewEmail] = useState('');
   const [newPassword, setNewPassword] = useState(() => generateStrongPassword(10));
-  const [newRole, setNewRole] = useState<Extract<UserRole, 'teacher' | 'principal'>>('teacher');
+  const [newRole, setNewRole] = useState<Extract<UserRole, 'teacher' | 'principal'>>('principal');
+  const [newOwnerPrincipalId, setNewOwnerPrincipalId] = useState<string>(currentUser.uid);
   const [newDays, setNewDays] = useState<number>(30);
   const [selectedClassIds, setSelectedClassIds] = useState<string[]>(() =>
     classes[0] ? [classes[0].id] : []
@@ -114,20 +142,57 @@ export function HiddenAdminPanel({
   const [nextAdminPwConfirm, setNextAdminPwConfirm] = useState('');
   const [savingAdminPw, setSavingAdminPw] = useState(false);
 
+  // Multi-database shard health & failover alerts
+  const [failoverEvents, setFailoverEvents] = useState<FailoverEvent[]>(() => loadFailoverEvents());
+  const [shardProbes, setShardProbes] = useState<
+    Record<string, { status: 'online' | 'missing' | 'quota' | 'error'; detail: string }>
+  >({});
+  const [probingShards, setProbingShards] = useState(false);
+
+  const principalUsers = useMemo(
+    () => users.filter((u) => u.role === 'principal'),
+    [users]
+  );
+
+  const shardCounts = useMemo(() => getPrincipalCountsByShard(users), [users]);
+  const nextSignupShard = useMemo(
+    () => selectTargetDatabaseForNewPrincipal(shardCounts),
+    [shardCounts]
+  );
+
+  const handleProbeShards = async () => {
+    setProbingShards(true);
+    try {
+      const results = await Promise.all(DATABASE_SHARDS.map((s) => probeShardAvailability(s)));
+      const next: typeof shardProbes = {};
+      results.forEach((r) => {
+        next[r.databaseId] = { status: r.status, detail: r.detail };
+      });
+      setShardProbes(next);
+      setFailoverEvents(loadFailoverEvents());
+    } finally {
+      setProbingShards(false);
+    }
+  };
+
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
     if (!q) return users;
     return users.filter((u) => {
-      const academy = (u.academyName || schoolConfig.schoolName).toLowerCase();
+      const academy = (u.academyName || '').toLowerCase();
       return (
         academy.includes(q) ||
         u.displayName.toLowerCase().includes(q) ||
         u.email.toLowerCase().includes(q)
       );
     });
-  }, [schoolConfig.schoolName, userSearch, users]);
+  }, [userSearch, users]);
 
   const getUserCounts = (u: StaffUser) => {
+    const ownerUid = u.role === 'principal' ? u.uid : u.principalId || '';
+    if (ownerUid !== currentUser.uid) {
+      return { isOwnerTenant: false, classCount: 0, studentCount: 0 };
+    }
     const clsList =
       u.role === 'principal'
         ? classes
@@ -136,19 +201,17 @@ export function HiddenAdminPanel({
       (sum, c) => sum + (studentsByClass[c.id]?.length || 0),
       0
     );
-    return { classCount: clsList.length, studentCount: stuCount };
+    return { isOwnerTenant: true, classCount: clsList.length, studentCount: stuCount };
   };
-
-  const isPrincipal = currentUser.role === 'principal';
 
   const flashMsg = (msg: string) => {
     setPanelError(null);
     setPanelMsg(msg);
-    window.setTimeout(() => setPanelMsg(null), 3500);
+    window.setTimeout(() => setPanelMsg(null), 4500);
   };
 
   useEffect(() => {
-    if (!isPrincipal) {
+    if (!isWebsiteOwner) {
       setLoadingLock(false);
       return;
     }
@@ -170,7 +233,7 @@ export function HiddenAdminPanel({
     return () => {
       mounted = false;
     };
-  }, [isPrincipal]);
+  }, [isWebsiteOwner]);
 
   const loadUsers = async () => {
     setLoadingUsers(true);
@@ -247,7 +310,7 @@ export function HiddenAdminPanel({
       setPanelError('Valid email aur kam az kam 6-character password darj karein.');
       return;
     }
-    if (newRole === 'teacher' && selectedClassIds.length === 0) {
+    if (newRole === 'teacher' && newOwnerPrincipalId === currentUser.uid && selectedClassIds.length === 0) {
       setPanelError('Teacher ke liye kam az kam 1 class select karein.');
       return;
     }
@@ -258,18 +321,32 @@ export function HiddenAdminPanel({
         email: newEmail.trim(),
         password: newPassword,
         displayName: newName.trim() || newEmail.split('@')[0],
-        academyName: newAcademyName.trim() || schoolConfig.schoolName,
+        academyName:
+          newAcademyName.trim() ||
+          (newRole === 'principal' ? `${newName.trim() || 'New'} Academy` : schoolConfig.schoolName),
         role: newRole,
-        assignedClassIds: newRole === 'principal' ? [] : selectedClassIds,
+        ownerPrincipalId: newRole === 'principal' ? undefined : newOwnerPrincipalId,
+        assignedClassIds:
+          newRole === 'principal'
+            ? []
+            : newOwnerPrincipalId === currentUser.uid
+              ? selectedClassIds
+              : [],
         validityDays: newDays,
+        existingUsersForSharding: users,
       });
       const updated = [...users, created].sort((a, b) => a.email.localeCompare(b.email));
       setUsers(updated);
       onUsersUpdated(updated);
+      const dbLabel =
+        normalizeDatabaseId(created.databaseId) === PRIMARY_DATABASE_ID
+          ? 'Primary DB'
+          : created.databaseId;
       flashMsg(
-        `${created.academyName || created.email} (${newDays === 0 ? 'Unlimited' : `${newDays} days`}) account ban gaya! Email & Password send karein.`
+        `${created.academyName || created.email} (${newDays === 0 ? 'Unlimited' : `${newDays} days`}) account "${dbLabel}" par ban gaya!`
       );
       setNewName('');
+      setNewAcademyName('');
       setNewEmail('');
       setNewPassword(generateStrongPassword(10));
     } catch (err) {
@@ -285,6 +362,55 @@ export function HiddenAdminPanel({
       }
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleOpenAcademyBackup = async (u: StaffUser) => {
+    setPanelError(null);
+    setLoadingAcademyUid(u.uid);
+    try {
+      const targetPrincipalId = u.role === 'principal' ? u.uid : u.principalId || currentUser.uid;
+      const targetDbId = normalizeDatabaseId(u.databaseId);
+      if (targetPrincipalId === currentUser.uid && targetDbId === PRIMARY_DATABASE_ID) {
+        setSelectedAcademyData({ schoolConfig, classes, studentsByClass });
+      } else {
+        const data = await fetchClassesAndStudentsForAdminBackup(targetPrincipalId, targetDbId);
+        setSelectedAcademyData(data);
+      }
+      setSelectedAcademyUser(u);
+    } catch (err) {
+      setPanelError(
+        err instanceof Error ? err.message : 'Is academy ke isolated records load nahi ho sake.'
+      );
+    } finally {
+      setLoadingAcademyUid(null);
+    }
+  };
+
+  const handleMigrateLegacyData = async () => {
+    setPanelError(null);
+    setMigratingLegacy(true);
+    try {
+      const res = await migrateLegacyDocsToOwner(currentUser.uid);
+      await loadUsers();
+      if (onLegacyMigrated) {
+        await onLegacyMigrated();
+      }
+      const total =
+        (res.schoolConfigMigrated ? 1 : 0) +
+        res.classesUpdated +
+        res.studentsUpdated +
+        res.invitesUpdated +
+        res.usersUpdated;
+      flashMsg(
+        total === 0
+          ? 'Tamam documents pehle se principalId ke sath isolated hain!'
+          : `Legacy migration complete: ${res.classesUpdated} classes, ${res.studentsUpdated} students, ${res.invitesUpdated} invites, ${res.usersUpdated} users tagged.`
+      );
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Legacy migration fail ho gayi.');
+    } finally {
+      setMigratingLegacy(false);
     }
   };
 
@@ -391,13 +517,13 @@ export function HiddenAdminPanel({
     }
   };
 
-  if (!isPrincipal) {
+  if (!isWebsiteOwner) {
     return (
       <div className="max-w-lg mx-auto my-12 bg-white border border-red-200 rounded-3xl p-8 text-center shadow-sm space-y-4">
         <Lock className="w-10 h-10 text-red-600 mx-auto" />
         <h2 className="text-xl font-extrabold text-slate-900">Restricted Area</h2>
         <p className="text-sm text-slate-600">
-          Ye hidden Admin Console sirf authorized Principal account ke liye hai.
+          Ye master Admin Panel sirf Website Owner ({BOOTSTRAPPED_PRINCIPAL_EMAIL}) ke liye hai. Kisi bhi regular Principal account ko iski access nahi hai.
         </p>
         <button
           type="button"
@@ -546,6 +672,15 @@ export function HiddenAdminPanel({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            disabled={migratingLegacy}
+            onClick={handleMigrateLegacyData}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-colors disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${migratingLegacy ? 'animate-spin' : ''}`} />
+            {migratingLegacy ? 'Migrating...' : 'Tag Legacy Data'}
+          </button>
+          <button
+            type="button"
             onClick={() => setShowChangePw((v) => !v)}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold bg-white/10 hover:bg-white/20 rounded-xl transition-colors"
           >
@@ -619,6 +754,131 @@ export function HiddenAdminPanel({
           </button>
         </form>
       )}
+
+      {/* Multi-Database Shard Router & Quota Failover Monitor */}
+      <div className="bg-white border border-slate-200 rounded-3xl p-5 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-200 text-[#3d5af1] flex items-center justify-center">
+              <Database className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+                Multi-Database Shard Router ({DATABASE_SHARDS.length} Databases)
+              </h2>
+              <p className="text-xs text-slate-500">
+                30 schools per shard · Auto-failover on quota limit · Next signup →{' '}
+                <strong className="font-mono-num text-[#3d5af1]">
+                  {nextSignupShard === PRIMARY_DATABASE_ID ? 'Primary' : nextSignupShard}
+                </strong>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {failoverEvents.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearFailoverEvents();
+                  setFailoverEvents([]);
+                }}
+                className="px-3 py-1.5 text-[11px] font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl"
+              >
+                Clear Alerts
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={probingShards}
+              onClick={handleProbeShards}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-xl disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${probingShards ? 'animate-spin' : ''}`} />
+              {probingShards ? 'Checking...' : 'Test Shards'}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {DATABASE_SHARDS.map((shard) => {
+            const count = shardCounts[shard] || 0;
+            const pct = Math.min(100, Math.round((count / SHARD_SCHOOL_CAPACITY) * 100));
+            const isPrimary = shard === PRIMARY_DATABASE_ID;
+            const isNext = shard === nextSignupShard;
+            const probe = shardProbes[shard];
+            return (
+              <div
+                key={shard}
+                className={`border rounded-2xl p-3.5 space-y-2 ${
+                  isNext ? 'border-[#3d5af1] bg-indigo-50/30' : 'border-slate-200 bg-slate-50/50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-slate-900 truncate">
+                    {isPrimary ? 'Primary DB' : shard}
+                  </span>
+                  {isNext && (
+                    <span className="text-[10px] font-bold text-[#3d5af1] bg-indigo-100 px-2 py-0.5 rounded-md shrink-0">
+                      Active Target
+                    </span>
+                  )}
+                </div>
+                <p className="text-[10px] font-mono-num text-slate-500 truncate">{shard}</p>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-mono-num">
+                    <span className="font-bold text-slate-800">
+                      {count} / {SHARD_SCHOOL_CAPACITY} schools
+                    </span>
+                    <span className="text-slate-500">{pct}%</span>
+                  </div>
+                  <div className="h-1.5 w-full bg-slate-200 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${
+                        count >= SHARD_SCHOOL_CAPACITY ? 'bg-amber-500' : 'bg-emerald-600'
+                      }`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+                {probe && (
+                  <p
+                    className={`text-[10px] font-bold ${
+                      probe.status === 'online'
+                        ? 'text-emerald-700'
+                        : probe.status === 'missing'
+                          ? 'text-amber-700'
+                          : 'text-red-700'
+                    }`}
+                  >
+                    {probe.status === 'online' ? '● ' : '▲ '}
+                    {probe.detail}
+                  </p>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {failoverEvents.length > 0 && (
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 space-y-1.5">
+            <p className="text-[11px] font-extrabold text-amber-900 flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5" />
+              Recent Quota Failover / Shard Notices ({failoverEvents.length})
+            </p>
+            <div className="max-h-24 overflow-y-auto space-y-1 text-[11px] text-amber-800">
+              {failoverEvents.slice(0, 5).map((ev) => (
+                <p key={ev.id}>
+                  <span className="font-mono-num text-[10px] text-amber-600 mr-1.5">
+                    {new Date(ev.timestamp).toLocaleTimeString()}
+                  </span>
+                  {ev.message}
+                </p>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Create New Account with Days Limit */}
       <form
@@ -770,43 +1030,68 @@ export function HiddenAdminPanel({
             </div>
           </div>
 
-          {/* Class Assignment */}
+          {/* Owner Academy & Class Assignment for Teacher */}
           {newRole === 'teacher' && (
-            <div className="space-y-2">
-              <label className="block text-xs font-bold text-slate-700">
-                Assign Classes ({selectedClassIds.length} selected)
-              </label>
-              <div className="flex flex-wrap gap-2 max-h-28 overflow-y-auto p-2.5 bg-slate-50 border border-slate-200 rounded-xl">
-                {classes.length === 0 ? (
-                  <p className="text-xs text-slate-500">Pehle koi class create karein.</p>
-                ) : (
-                  classes.map((cls) => {
-                    const checked = selectedClassIds.includes(cls.id);
-                    return (
-                      <label
-                        key={cls.id}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer border transition-colors ${
-                          checked
-                            ? 'bg-indigo-50 border-[#3d5af1] text-[#3d5af1]'
-                            : 'bg-white border-slate-200 text-slate-700'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setSelectedClassIds((prev) =>
-                              checked ? prev.filter((id) => id !== cls.id) : [...prev, cls.id]
-                            )
-                          }
-                          className="accent-[#3d5af1]"
-                        />
-                        Class {cls.name} {cls.section ? `(${cls.section})` : ''}
-                      </label>
-                    );
-                  })
-                )}
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Belongs to Academy / Principal
+                </label>
+                <select
+                  value={newOwnerPrincipalId}
+                  onChange={(e) => setNewOwnerPrincipalId(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-semibold border border-slate-200 rounded-xl bg-white focus:outline-none focus:border-slate-900"
+                >
+                  <option value={currentUser.uid}>
+                    {schoolConfig.schoolName} (Owner)
+                  </option>
+                  {principalUsers
+                    .filter((p) => p.uid !== currentUser.uid)
+                    .map((p) => (
+                      <option key={p.uid} value={p.uid}>
+                        {p.academyName || p.displayName} ({p.email})
+                      </option>
+                    ))}
+                </select>
               </div>
+              {newOwnerPrincipalId === currentUser.uid && (
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-slate-700">
+                    Assign Classes ({selectedClassIds.length} selected)
+                  </label>
+                  <div className="flex flex-wrap gap-2 max-h-28 overflow-y-auto p-2.5 bg-slate-50 border border-slate-200 rounded-xl">
+                    {classes.length === 0 ? (
+                      <p className="text-xs text-slate-500">Pehle koi class create karein.</p>
+                    ) : (
+                      classes.map((cls) => {
+                        const checked = selectedClassIds.includes(cls.id);
+                        return (
+                          <label
+                            key={cls.id}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer border transition-colors ${
+                              checked
+                                ? 'bg-indigo-50 border-[#3d5af1] text-[#3d5af1]'
+                                : 'bg-white border-slate-200 text-slate-700'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setSelectedClassIds((prev) =>
+                                  checked ? prev.filter((id) => id !== cls.id) : [...prev, cls.id]
+                                )
+                              }
+                              className="accent-[#3d5af1]"
+                            />
+                            Class {cls.name} {cls.section ? `(${cls.section})` : ''}
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -878,16 +1163,19 @@ export function HiddenAdminPanel({
                 const deactivated = isStaffAccountDeactivated(u);
                 const remaining = getRemainingDays(u.expiresAt);
                 const expMs = timestampToMillis(u.expiresAt);
-                const academyTitle = (u.academyName || '').trim() || schoolConfig.schoolName;
-                const { classCount, studentCount } = getUserCounts(u);
+                const academyTitle =
+                  (u.academyName || '').trim() ||
+                  (isRoot ? schoolConfig.schoolName : u.displayName);
+                const { isOwnerTenant, classCount, studentCount } = getUserCounts(u);
 
                 return (
                   <tr key={u.uid} className="hover:bg-slate-50/70">
                     <td className="py-3 px-4">
                       <button
                         type="button"
-                        onClick={() => setSelectedAcademyUser(u)}
-                        className="group text-left flex items-center gap-2.5"
+                        disabled={loadingAcademyUid === u.uid}
+                        onClick={() => handleOpenAcademyBackup(u)}
+                        className="group text-left flex items-center gap-2.5 disabled:opacity-60"
                       >
                         <div className="w-8 h-8 rounded-xl bg-indigo-50 text-[#3d5af1] group-hover:bg-[#3d5af1] group-hover:text-white flex items-center justify-center shrink-0 transition-colors">
                           <Building2 className="w-4 h-4" />
@@ -898,7 +1186,9 @@ export function HiddenAdminPanel({
                           </p>
                           <p className="text-[10px] font-semibold text-slate-500 flex items-center gap-1">
                             <FileDown className="w-3 h-3" />
-                            View Results &amp; PDF Backup
+                            {loadingAcademyUid === u.uid
+                              ? 'Loading isolated records...'
+                              : 'View Records & PDF Backup'}
                           </p>
                         </div>
                       </button>
@@ -913,10 +1203,25 @@ export function HiddenAdminPanel({
                       <p className="text-[11px] font-mono-num text-slate-500">{u.email}</p>
                     </td>
                     <td className="py-3 px-3 font-mono-num text-slate-700">
-                      <div className="font-bold text-slate-900">{studentCount} students</div>
-                      <div className="text-[10px] text-slate-500">
-                        {classCount} class{classCount === 1 ? '' : 'es'}
-                      </div>
+                      {isOwnerTenant ? (
+                        <>
+                          <div className="font-bold text-slate-900">{studentCount} students</div>
+                          <div className="text-[10px] text-slate-500">
+                            {classCount} class{classCount === 1 ? '' : 'es'}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="space-y-0.5">
+                          <div className="text-[10px] font-semibold text-emerald-700">
+                            Isolated Tenant
+                          </div>
+                          <div className="text-[10px] font-mono-num text-slate-500">
+                            {normalizeDatabaseId(u.databaseId) === PRIMARY_DATABASE_ID
+                              ? 'Primary DB'
+                              : normalizeDatabaseId(u.databaseId)}
+                          </div>
+                        </div>
+                      )}
                     </td>
                     <td className="py-3 px-3 font-bold">
                       {deactivated ? (
@@ -1027,15 +1332,30 @@ export function HiddenAdminPanel({
         </p>
       </div>
 
-      {/* Academy Records, Results & PDF Backup Modal */}
-      {selectedAcademyUser && (
+      {/* Academy Records, Results & PDF Backup Modal (strictly isolated per academy) */}
+      {selectedAcademyUser && selectedAcademyData && (
         <AcademyBackupModal
           user={selectedAcademyUser}
-          schoolConfig={schoolConfig}
-          classes={classes}
-          studentsByClass={studentsByClass}
-          onClose={() => setSelectedAcademyUser(null)}
+          schoolConfig={selectedAcademyData.schoolConfig}
+          classes={selectedAcademyData.classes}
+          studentsByClass={selectedAcademyData.studentsByClass}
+          onClose={() => {
+            setSelectedAcademyUser(null);
+            setSelectedAcademyData(null);
+          }}
           onSaveAcademyName={handleSaveAcademyName}
+          onDatabaseChanged={async (pid, nextDbId) => {
+            setUsers((prev) =>
+              prev.map((u) => {
+                const owner = u.role === 'principal' ? u.uid : u.principalId;
+                return owner === pid ? { ...u, databaseId: nextDbId } : u;
+              })
+            );
+            setSelectedAcademyUser((prev) =>
+              prev ? { ...prev, databaseId: nextDbId } : prev
+            );
+            await loadUsers();
+          }}
         />
       )}
     </div>

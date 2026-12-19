@@ -1,4 +1,4 @@
-import { FileText, Printer, X } from 'lucide-react';
+import { FileText, Printer, ScrollText, X } from 'lucide-react';
 import type { ComputedStudentResult, SchoolClass } from '../types/school';
 
 interface QuickStudentDrawerProps {
@@ -9,6 +9,7 @@ interface QuickStudentDrawerProps {
   onClose: () => void;
   onInstantPrint: (studentId: string) => void;
   onOpenFullCard: (studentId: string) => void;
+  onOpenCertificate?: (studentId: string) => void;
 }
 
 export function QuickStudentDrawer({
@@ -19,6 +20,7 @@ export function QuickStudentDrawer({
   onClose,
   onInstantPrint,
   onOpenFullCard,
+  onOpenCertificate,
 }: QuickStudentDrawerProps) {
   if (!result) return null;
 
@@ -81,7 +83,7 @@ export function QuickStudentDrawer({
           <div className="flex items-center justify-between text-xs border-y border-slate-100 py-3">
             <span className="font-semibold text-slate-600">Overall Result Status</span>
             <span className={`px-2.5 py-1 rounded-md font-extrabold ${statusTone}`}>
-              {result.statusLabel}
+              {result.displayStatusLabel || result.statusLabel}
             </span>
           </div>
 
@@ -134,26 +136,41 @@ export function QuickStudentDrawer({
         </div>
 
         {/* Sticky Footer Actions */}
-        <div className="border-t border-slate-200 p-4 flex items-center gap-2.5 bg-white">
-          <button
-            type="button"
-            onClick={() => onInstantPrint(student.id)}
-            className="grad-method1 flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-bold text-white rounded-xl shadow-sm hover:opacity-95"
-          >
-            <Printer className="w-4 h-4" />
-            Print Result Card
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onOpenFullCard(student.id);
-              onClose();
-            }}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-bold text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-xl"
-          >
-            <FileText className="w-4 h-4" />
-            Full Preview / PDF
-          </button>
+        <div className="border-t border-slate-200 p-4 space-y-2 bg-white">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => onInstantPrint(student.id)}
+              className="grad-method1 flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-bold text-white rounded-xl shadow-sm hover:opacity-95"
+            >
+              <Printer className="w-4 h-4" />
+              Print Result Card
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onOpenFullCard(student.id);
+                onClose();
+              }}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-bold text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-xl"
+            >
+              <FileText className="w-4 h-4" />
+              Full Preview / PDF
+            </button>
+          </div>
+          {onOpenCertificate && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenCertificate(student.id);
+                onClose();
+              }}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-xl transition-colors"
+            >
+              <ScrollText className="w-4 h-4" />
+              Generate Leaving / Character Certificate (SLC)
+            </button>
+          )}
         </div>
       </div>
     </div>

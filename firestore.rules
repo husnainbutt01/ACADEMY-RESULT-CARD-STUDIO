@@ -19,13 +19,12 @@ service cloud.firestore {
       return resource.data;
     }
 
-    // Supports Firebase Email/Password authentication
     function isSignedIn() {
       return request.auth != null;
     }
 
-    // Bootstrap principal requires verified email so nobody else can claim it
-    function isBootstrappedPrincipal() {
+    // Single Website Owner (verified email only) — sole operator of the master Admin Panel
+    function isWebsiteOwner() {
       return isSignedIn() &&
         request.auth.token.email == 'hbontop01@gmail.com' &&
         request.auth.token.email_verified == true;
@@ -46,7 +45,7 @@ service cloud.firestore {
     }
 
     function isPrincipal() {
-      return isBootstrappedPrincipal() || (
+      return isWebsiteOwner() || (
         isSignedIn() &&
         userDocExists() &&
         getUserData().role == 'principal' &&
@@ -65,13 +64,9 @@ service cloud.firestore {
       return isTeacher() && (classId in getUserData().assignedClassIds);
     }
 
-    function isStaff() {
-      return isPrincipal() || isTeacher();
-    }
-
-    function isGlobalResultsUnlocked() {
-      return !exists(/databases/$(database)/documents/schoolConfig/main) ||
-        get(/databases/$(database)/documents/schoolConfig/main).data.globalResultsLocked == false;
+    function isGlobalResultsUnlocked(principalId) {
+      return !exists(/databases/$(database)/documents/schoolConfig/$(principalId)) ||
+        get(/databases/$(database)/documents/schoolConfig/$(principalId)).data.globalResultsLocked == false;
     }
 
     function isClassResultsUnlocked(classId) {
@@ -85,6 +80,8 @@ service cloud.firestore {
         get(/databases/$(database)/documents/teacherInvites/$(inviteId)).data.active == true &&
         get(/databases/$(database)/documents/teacherInvites/$(inviteId)).data.email == request.auth.token.email &&
         get(/databases/$(database)/documents/teacherInvites/$(inviteId)).data.assignedClassIds == assignedClassIds &&
+        (!('principalId' in get(/databases/$(database)/documents/teacherInvites/$(inviteId)).data) ||
+          incomingData.principalId == get(/databases/$(database)/documents/teacherInvites/$(inviteId)).data.principalId) &&
         (!('expiresAt' in get(/databases/$(database)/documents/teacherInvites/$(inviteId)).data) ||
           get(/databases/$(database)/documents/teacherInvites/$(inviteId)).data.expiresAt == null ||
           (
@@ -95,27 +92,42 @@ service cloud.firestore {
         );
     }
 
+    function isValidSafeImage(val, maxLen) {
+      return val is string && val.size() <= maxLen &&
+        (val == '' || val.matches('^(/assets/|https://|data:image/(png|jpeg|webp);base64,).*'));
+    }
+
     // --- Validation Blueprints ---
     function isValidSchoolConfig(data) {
       return data.keys().hasAll([
-          'schoolName', 'subtitle', 'address', 'reportTitle', 'examSession',
+          'principalId', 'schoolName', 'subtitle', 'address', 'reportTitle', 'examSession',
           'logoDataUrl', 'passingPercentage', 'globalResultsLocked',
           'principalSignatureLabel', 'teacherSignatureLabel', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'schoolName', 'subtitle', 'address', 'contact', 'reportTitle', 'examSession',
-          'logoDataUrl', 'passingPercentage', 'globalResultsLocked',
-          'principalSignatureLabel', 'teacherSignatureLabel', 'updatedAt'
+          'principalId', 'schoolName', 'subtitle', 'address', 'contact', 'reportTitle', 'examSession',
+          'logoDataUrl', 'passingPercentage', 'failStatusLabel', 'failGradeLabel', 'gradingScale',
+          'globalResultsLocked', 'principalSignatureLabel', 'teacherSignatureLabel',
+          'principalSignatureDataUrl', 'teacherSignatureDataUrl', 'schoolStampDataUrl',
+          'cardTheme', 'resultStyle', 'updatedAt'
         ]) &&
+        isValidId(data.principalId) &&
         data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 120 &&
         data.subtitle is string && data.subtitle.size() <= 160 &&
         data.address is string && data.address.size() <= 240 &&
         (!('contact' in data) || (data.contact is string && data.contact.size() <= 100)) &&
         data.reportTitle is string && data.reportTitle.size() >= 1 && data.reportTitle.size() <= 120 &&
         data.examSession is string && data.examSession.size() <= 80 &&
-        data.logoDataUrl is string && data.logoDataUrl.size() <= 80000 &&
-        (data.logoDataUrl == '' || data.logoDataUrl.matches('^(/assets/|https://|data:image/(png|jpeg|webp);base64,).*')) &&
+        isValidSafeImage(data.logoDataUrl, 80000) &&
+        (!('principalSignatureDataUrl' in data) || isValidSafeImage(data.principalSignatureDataUrl, 60000)) &&
+        (!('teacherSignatureDataUrl' in data) || isValidSafeImage(data.teacherSignatureDataUrl, 60000)) &&
+        (!('schoolStampDataUrl' in data) || isValidSafeImage(data.schoolStampDataUrl, 60000)) &&
+        (!('cardTheme' in data) || data.cardTheme in ['classic', 'modern-blue', 'formal-green']) &&
+        (!('resultStyle' in data) || data.resultStyle in ['standard', 'compact', 'transcript']) &&
         data.passingPercentage is number && data.passingPercentage >= 1 && data.passingPercentage <= 90 &&
+        (!('failStatusLabel' in data) || (data.failStatusLabel is string && data.failStatusLabel.size() >= 1 && data.failStatusLabel.size() <= 24)) &&
+        (!('failGradeLabel' in data) || (data.failGradeLabel is string && data.failGradeLabel.size() >= 1 && data.failGradeLabel.size() <= 8)) &&
+        (!('gradingScale' in data) || (data.gradingScale is list && data.gradingScale.size() >= 1 && data.gradingScale.size() <= 10 && data.gradingScale[0] is map)) &&
         data.globalResultsLocked is bool &&
         data.principalSignatureLabel is string && data.principalSignatureLabel.size() >= 1 && data.principalSignatureLabel.size() <= 60 &&
         data.teacherSignatureLabel is string && data.teacherSignatureLabel.size() >= 1 && data.teacherSignatureLabel.size() <= 60 &&
@@ -127,11 +139,13 @@ service cloud.firestore {
           'uid', 'email', 'displayName', 'role', 'assignedClassIds', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'uid', 'email', 'displayName', 'academyName', 'role', 'inviteId', 'assignedClassIds',
-          'accountActive', 'validityDays', 'expiresAt', 'createdAt', 'updatedAt'
+          'uid', 'principalId', 'databaseId', 'email', 'displayName', 'academyName', 'role', 'inviteId',
+          'assignedClassIds', 'accountActive', 'validityDays', 'expiresAt', 'createdAt', 'updatedAt'
         ]) &&
         data.uid == userId &&
         isValidId(data.uid) &&
+        (!('principalId' in data) || isValidId(data.principalId)) &&
+        (!('databaseId' in data) || (data.databaseId is string && data.databaseId.size() >= 1 && data.databaseId.size() <= 100 && data.databaseId.matches('^[a-zA-Z0-9_\\-]+$'))) &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
         data.displayName is string && data.displayName.size() <= 80 &&
         (!('academyName' in data) || (data.academyName is string && data.academyName.size() <= 120)) &&
@@ -148,11 +162,13 @@ service cloud.firestore {
 
     function isValidTeacherInvite(data) {
       return data.keys().hasAll([
-          'email', 'teacherName', 'assignedClassIds', 'active', 'createdAt', 'updatedAt'
+          'principalId', 'email', 'teacherName', 'assignedClassIds', 'active', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'email', 'teacherName', 'assignedClassIds', 'active', 'validityDays', 'expiresAt', 'createdAt', 'updatedAt'
+          'principalId', 'email', 'teacherName', 'assignedClassIds', 'active',
+          'validityDays', 'expiresAt', 'createdAt', 'updatedAt'
         ]) &&
+        isValidId(data.principalId) &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
         data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 80 &&
         data.assignedClassIds is list && data.assignedClassIds.size() <= 20 &&
@@ -176,13 +192,14 @@ service cloud.firestore {
 
     function isValidSchoolClass(data, classId) {
       return data.keys().hasAll([
-          'classKey', 'name', 'section', 'examTitle', 'passingPercentage',
+          'principalId', 'classKey', 'name', 'section', 'examTitle', 'passingPercentage',
           'resultsLocked', 'subjects', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'classKey', 'name', 'section', 'examTitle', 'passingPercentage',
+          'principalId', 'classKey', 'name', 'section', 'examTitle', 'passingPercentage',
           'resultsLocked', 'subjects', 'rounds', 'createdAt', 'updatedAt'
         ]) &&
+        isValidId(data.principalId) &&
         data.classKey == classId &&
         isValidId(data.classKey) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
@@ -199,15 +216,16 @@ service cloud.firestore {
 
     function isValidStudentRecord(data, classId) {
       return data.keys().hasAll([
-          'classId', 'rollNo', 'name', 'fatherName', 'totalDays', 'presentDays',
+          'principalId', 'classId', 'rollNo', 'name', 'fatherName', 'totalDays', 'presentDays',
           'lateDays', 'remarks', 'marks', 'absentSubjects', 'isOverallAbsent',
           'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'classId', 'rollNo', 'name', 'fatherName', 'totalDays', 'presentDays',
+          'principalId', 'classId', 'rollNo', 'name', 'fatherName', 'totalDays', 'presentDays',
           'lateDays', 'remarks', 'marks', 'roundData', 'absentSubjects', 'isOverallAbsent',
           'createdAt', 'updatedAt'
         ]) &&
+        isValidId(data.principalId) &&
         data.classId == classId &&
         isValidId(data.classId) &&
         data.rollNo is string && data.rollNo.size() >= 1 && data.rollNo.size() <= 30 &&
@@ -228,55 +246,76 @@ service cloud.firestore {
 
     // --- Collection Rules ---
 
-    // 1. School Config
+    // 1. School Config (strictly keyed per Principal: schoolConfig/{principalId})
     match /schoolConfig/{configId} {
-      allow get: if isValidId(configId) && configId == 'main' && isStaff();
-      allow list: if isPrincipal();
-      allow create: if isValidId(configId) && configId == 'main' &&
+      allow get: if isValidId(configId) && (
+        isWebsiteOwner() ||
+        (isPrincipal() && configId == request.auth.uid) ||
+        (isTeacher() && configId == getUserData().principalId)
+      );
+      allow list: if isWebsiteOwner() || (
+        isPrincipal() && resource.data.principalId == request.auth.uid
+      );
+      allow create: if isValidId(configId) &&
         isValidSchoolConfig(incoming()) &&
-        incoming().updatedAt == request.time &&
-        isPrincipal();
-      allow update: if isValidId(configId) && configId == 'main' &&
+        incoming().updatedAt == request.time && (
+          (isWebsiteOwner() && (configId == 'main' || incoming().principalId == configId)) ||
+          (isPrincipal() && configId == request.auth.uid && incoming().principalId == request.auth.uid)
+        );
+      allow update: if isValidId(configId) &&
         isValidSchoolConfig(incoming()) &&
-        incoming().updatedAt == request.time &&
-        isPrincipal();
+        incoming().updatedAt == request.time && (
+          (isWebsiteOwner() && (configId == 'main' || incoming().principalId == configId)) ||
+          (isPrincipal() && configId == request.auth.uid &&
+            incoming().principalId == request.auth.uid &&
+            (!('principalId' in existing()) || existing().principalId == request.auth.uid))
+        );
       allow delete: if false;
     }
 
-    // 2. Hidden Admin Panel Password Lock (Principal-only)
+    // 2. Single Master Admin Panel Password Lock (Website Owner ONLY — no principalId needed)
     match /securityConfig/{configId} {
-      allow get: if isValidId(configId) && configId == 'adminLock' && isPrincipal();
+      allow get: if isValidId(configId) && configId == 'adminLock' && isWebsiteOwner();
       allow list: if false;
       allow create: if isValidId(configId) && configId == 'adminLock' &&
         isValidAdminLock(incoming()) &&
         incoming().updatedBy == request.auth.uid &&
         incoming().updatedAt == request.time &&
-        isPrincipal();
+        isWebsiteOwner();
       allow update: if isValidId(configId) && configId == 'adminLock' &&
         isValidAdminLock(incoming()) &&
         incoming().updatedBy == request.auth.uid &&
         incoming().updatedAt == request.time &&
-        isPrincipal();
+        isWebsiteOwner();
       allow delete: if false;
     }
 
-    // 3. Staff Users (PII Isolated + Expiry Gate)
+    // 3. Staff Users (strict tenant isolation; Website Owner manages all accounts)
     match /users/{userId} {
-      allow get: if isValidId(userId) && isSignedIn() && (request.auth.uid == userId || isPrincipal());
-      allow list: if isPrincipal();
+      allow get: if isValidId(userId) && isSignedIn() && (
+        isWebsiteOwner() ||
+        request.auth.uid == userId ||
+        (isPrincipal() && (resource == null || resource.data.principalId == request.auth.uid))
+      );
+      allow list: if isWebsiteOwner() || (
+        isPrincipal() && resource.data.principalId == request.auth.uid
+      );
 
       allow create: if isValidId(userId) &&
         isSignedIn() &&
         isValidStaffUser(incoming(), userId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time && (
-          isPrincipal() ||
+          isWebsiteOwner() ||
+          (isPrincipal() && incoming().role == 'teacher' && incoming().principalId == request.auth.uid) ||
           (request.auth.uid == userId &&
             incoming().email == request.auth.token.email && (
-              (isBootstrappedPrincipal() && incoming().role == 'principal') ||
+              (isWebsiteOwner() && incoming().role == 'principal' && incoming().principalId == userId) ||
               ('inviteId' in incoming() && incoming().role == 'teacher' &&
+                'principalId' in incoming() &&
                 isValidInviteForCurrentUser(incoming().inviteId, incoming().assignedClassIds, incoming())) ||
-              (incoming().role == 'pending' && incoming().assignedClassIds.size() == 0)
+              (incoming().role == 'pending' && incoming().assignedClassIds.size() == 0 &&
+                incoming().principalId == userId)
             )
           )
         );
@@ -286,103 +325,183 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().email == existing().email &&
         incoming().updatedAt == request.time && (
-          isPrincipal() ||
+          isWebsiteOwner() ||
+          (isPrincipal() &&
+            existing().principalId == request.auth.uid &&
+            existing().role != 'principal' &&
+            incoming().role == 'teacher' &&
+            incoming().principalId == request.auth.uid) ||
           (request.auth.uid == userId &&
             isAccountActive(existing()) && (
+              (existing().role == 'principal' &&
+                !('principalId' in existing()) &&
+                incoming().principalId == userId &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['principalId', 'updatedAt'])) ||
               ('inviteId' in incoming() && incoming().role == 'teacher' &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'inviteId', 'assignedClassIds', 'validityDays', 'expiresAt', 'updatedAt']) &&
+                'principalId' in incoming() &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'principalId', 'inviteId', 'assignedClassIds', 'validityDays', 'expiresAt', 'updatedAt']) &&
                 isValidInviteForCurrentUser(incoming().inviteId, incoming().assignedClassIds, incoming())) ||
               (incoming().role == 'pending' && incoming().assignedClassIds.size() == 0 &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'assignedClassIds', 'updatedAt']))
+                incoming().principalId == userId &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'principalId', 'assignedClassIds', 'updatedAt']))
             )
           )
         );
 
-      allow delete: if isValidId(userId) && isPrincipal() && userId != request.auth.uid;
+      allow delete: if isValidId(userId) && userId != request.auth.uid && (
+        isWebsiteOwner() ||
+        (isPrincipal() && existing().principalId == request.auth.uid && existing().role != 'principal')
+      );
     }
 
-    // 4. Teacher Invites
+    // 4. Teacher Invites (strictly scoped by principalId)
     match /teacherInvites/{inviteId} {
-      allow get: if isValidId(inviteId) && isSignedIn() &&
-        (isPrincipal() || resource.data.email == request.auth.token.email);
-      allow list: if isPrincipal() ||
+      allow get: if isValidId(inviteId) && isSignedIn() && (
+        isWebsiteOwner() ||
+        (isPrincipal() && (resource == null || resource.data.principalId == request.auth.uid)) ||
+        (resource != null && resource.data.email == request.auth.token.email)
+      );
+      allow list: if isWebsiteOwner() ||
+        (isPrincipal() && resource.data.principalId == request.auth.uid) ||
         (isSignedIn() && resource.data.email == request.auth.token.email);
 
       allow create: if isValidId(inviteId) &&
         isValidTeacherInvite(incoming()) &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        isPrincipal();
+        incoming().updatedAt == request.time && (
+          isWebsiteOwner() ||
+          (isPrincipal() && incoming().principalId == request.auth.uid)
+        );
 
       allow update: if isValidId(inviteId) &&
         isValidTeacherInvite(incoming()) &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'teacherName', 'assignedClassIds', 'active', 'validityDays', 'expiresAt', 'updatedAt']) &&
-        isPrincipal();
+        incoming().updatedAt == request.time && (
+          (isWebsiteOwner() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'principalId', 'email', 'teacherName', 'assignedClassIds', 'active', 'validityDays', 'expiresAt', 'updatedAt'
+          ])) ||
+          (isPrincipal() &&
+            existing().principalId == request.auth.uid &&
+            incoming().principalId == existing().principalId &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'email', 'teacherName', 'assignedClassIds', 'active', 'validityDays', 'expiresAt', 'updatedAt'
+            ]))
+        );
 
-      allow delete: if isValidId(inviteId) && isPrincipal();
+      allow delete: if isValidId(inviteId) && (
+        isWebsiteOwner() ||
+        (isPrincipal() && existing().principalId == request.auth.uid)
+      );
     }
 
-    // 5. Classes
+    // 5. Classes (strictly isolated by principalId)
     match /classes/{classId} {
-      allow get: if isValidId(classId) && (isPrincipal() || isTeacherForClass(classId));
-      allow list: if isPrincipal() || (isTeacher() && (resource.data.classKey in getUserData().assignedClassIds));
+      allow get: if isValidId(classId) && (
+        isWebsiteOwner() ||
+        (isPrincipal() && (resource == null || resource.data.principalId == request.auth.uid)) ||
+        (isTeacherForClass(classId) && resource != null && resource.data.principalId == getUserData().principalId)
+      );
+      allow list: if isWebsiteOwner() ||
+        (isPrincipal() && resource.data.principalId == request.auth.uid) ||
+        (isTeacher() &&
+          resource.data.principalId == getUserData().principalId &&
+          (resource.data.classKey in getUserData().assignedClassIds));
 
       allow create: if isValidId(classId) &&
         isValidSchoolClass(incoming(), classId) &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        isPrincipal();
+        incoming().updatedAt == request.time && (
+          isWebsiteOwner() ||
+          (isPrincipal() && incoming().principalId == request.auth.uid)
+        );
 
       allow update: if isValidId(classId) &&
         isValidSchoolClass(incoming(), classId) &&
         incoming().createdAt == existing().createdAt &&
         incoming().classKey == existing().classKey &&
         incoming().updatedAt == request.time && (
-          (isPrincipal() && incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'section', 'examTitle', 'passingPercentage', 'resultsLocked', 'subjects', 'rounds', 'updatedAt'
-          ])) ||
+          (isWebsiteOwner() &&
+            (!('principalId' in existing()) || incoming().principalId == existing().principalId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'principalId', 'name', 'section', 'examTitle', 'passingPercentage', 'resultsLocked', 'subjects', 'rounds', 'updatedAt'
+            ])) ||
+          (isPrincipal() &&
+            existing().principalId == request.auth.uid &&
+            incoming().principalId == existing().principalId &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'section', 'examTitle', 'passingPercentage', 'resultsLocked', 'subjects', 'rounds', 'updatedAt'
+            ])) ||
           (isTeacherForClass(classId) &&
-            isGlobalResultsUnlocked() &&
+            existing().principalId == getUserData().principalId &&
+            incoming().principalId == existing().principalId &&
+            isGlobalResultsUnlocked(existing().principalId) &&
             existing().resultsLocked == false &&
             incoming().diff(existing()).affectedKeys().hasOnly(['subjects', 'rounds', 'updatedAt']))
         );
 
-      allow delete: if isValidId(classId) && isPrincipal();
+      allow delete: if isValidId(classId) && (
+        isWebsiteOwner() ||
+        (isPrincipal() && existing().principalId == request.auth.uid)
+      );
 
-      // 6. Students Subcollection (Master Gate, Lock & Expiry Enforcement)
+      // 6. Students Subcollection (strictly isolated by principalId)
       match /students/{studentId} {
-        allow get: if isValidId(classId) && isValidId(studentId) &&
-          (isPrincipal() || isTeacherForClass(classId));
-        allow list: if isValidId(classId) &&
-          (isPrincipal() || isTeacherForClass(classId));
+        allow get: if isValidId(classId) && isValidId(studentId) && (
+          isWebsiteOwner() ||
+          (isPrincipal() && (resource == null || resource.data.principalId == request.auth.uid)) ||
+          (isTeacherForClass(classId) && resource != null && resource.data.principalId == getUserData().principalId)
+        );
+        allow list: if isValidId(classId) && (
+          isWebsiteOwner() ||
+          (isPrincipal() && resource.data.principalId == request.auth.uid) ||
+          (isTeacherForClass(classId) && resource.data.principalId == getUserData().principalId)
+        );
 
         allow create: if isValidId(classId) && isValidId(studentId) &&
           isValidStudentRecord(incoming(), classId) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
-          exists(/databases/$(database)/documents/classes/$(classId)) && (
-            isPrincipal() ||
-            (isTeacherForClass(classId) && isGlobalResultsUnlocked() && isClassResultsUnlocked(classId))
+          exists(/databases/$(database)/documents/classes/$(classId)) &&
+          incoming().principalId == get(/databases/$(database)/documents/classes/$(classId)).data.principalId && (
+            isWebsiteOwner() ||
+            (isPrincipal() && incoming().principalId == request.auth.uid) ||
+            (isTeacherForClass(classId) &&
+              incoming().principalId == getUserData().principalId &&
+              isGlobalResultsUnlocked(incoming().principalId) &&
+              isClassResultsUnlocked(classId))
           );
 
         allow update: if isValidId(classId) && isValidId(studentId) &&
           isValidStudentRecord(incoming(), classId) &&
           incoming().createdAt == existing().createdAt &&
           incoming().classId == existing().classId &&
-          incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'rollNo', 'name', 'fatherName', 'totalDays', 'presentDays',
-            'lateDays', 'remarks', 'marks', 'roundData', 'absentSubjects', 'isOverallAbsent', 'updatedAt'
-          ]) && (
-            isPrincipal() ||
-            (isTeacherForClass(classId) && isGlobalResultsUnlocked() && isClassResultsUnlocked(classId))
+          incoming().updatedAt == request.time && (
+            (isWebsiteOwner() &&
+              (!('principalId' in existing()) || incoming().principalId == existing().principalId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'principalId', 'rollNo', 'name', 'fatherName', 'totalDays', 'presentDays',
+                'lateDays', 'remarks', 'marks', 'roundData', 'absentSubjects', 'isOverallAbsent', 'updatedAt'
+              ])) ||
+            (incoming().principalId == existing().principalId &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'rollNo', 'name', 'fatherName', 'totalDays', 'presentDays',
+                'lateDays', 'remarks', 'marks', 'roundData', 'absentSubjects', 'isOverallAbsent', 'updatedAt'
+              ]) && (
+                (isPrincipal() && existing().principalId == request.auth.uid) ||
+                (isTeacherForClass(classId) &&
+                  existing().principalId == getUserData().principalId &&
+                  isGlobalResultsUnlocked(existing().principalId) &&
+                  isClassResultsUnlocked(classId))
+              ))
           );
 
         allow delete: if isValidId(classId) && isValidId(studentId) && (
-          isPrincipal() ||
-          (isTeacherForClass(classId) && isGlobalResultsUnlocked() && isClassResultsUnlocked(classId))
+          isWebsiteOwner() ||
+          (isPrincipal() && existing().principalId == request.auth.uid) ||
+          (isTeacherForClass(classId) &&
+            existing().principalId == getUserData().principalId &&
+            isGlobalResultsUnlocked(existing().principalId) &&
+            isClassResultsUnlocked(classId))
         );
       }
     }

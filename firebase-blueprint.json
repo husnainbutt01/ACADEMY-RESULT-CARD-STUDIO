@@ -2,9 +2,16 @@
   "entities": {
     "SchoolConfig": {
       "title": "SchoolConfig",
-      "description": "Global school settings, branding, passing criteria, and master result lock control managed by the Principal.",
+      "description": "Per-Principal school settings, branding, passing criteria, and master result lock control scoped by principalId.",
       "type": "object",
       "properties": {
+        "principalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owning Principal."
+        },
         "schoolName": {
           "type": "string",
           "minLength": 1,
@@ -46,9 +53,25 @@
           "type": "number",
           "description": "Default minimum percentage required to pass."
         },
+        "failStatusLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "description": "Custom status label for non-passing students (e.g. FAIL, SUPPLY, COMPARTMENT)."
+        },
+        "failGradeLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8,
+          "description": "Custom grade symbol for non-passing marks (default F)."
+        },
+        "gradingScale": {
+          "type": "array",
+          "description": "Up to 10 custom grade threshold objects with grade and minPercent."
+        },
         "globalResultsLocked": {
           "type": "boolean",
-          "description": "Master lock toggle to freeze result editing for all teachers."
+          "description": "Master lock toggle to freeze result editing for all teachers in this school."
         },
         "principalSignatureLabel": {
           "type": "string",
@@ -62,6 +85,31 @@
           "maxLength": 60,
           "description": "Label under the Class Teacher signature line."
         },
+        "principalSignatureDataUrl": {
+          "type": "string",
+          "maxLength": 60000,
+          "description": "Optional compressed digital Principal signature or stamp image data URL."
+        },
+        "teacherSignatureDataUrl": {
+          "type": "string",
+          "maxLength": 60000,
+          "description": "Optional compressed digital Class Teacher signature image data URL."
+        },
+        "schoolStampDataUrl": {
+          "type": "string",
+          "maxLength": 60000,
+          "description": "Optional compressed official School Stamp image data URL."
+        },
+        "cardTheme": {
+          "type": "string",
+          "enum": ["classic", "modern-blue", "formal-green"],
+          "description": "Color theme for printed and PDF result cards."
+        },
+        "resultStyle": {
+          "type": "string",
+          "enum": ["standard", "compact", "transcript"],
+          "description": "Layout style for printed and PDF result cards."
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
@@ -69,6 +117,7 @@
         }
       },
       "required": [
+        "principalId",
         "schoolName",
         "subtitle",
         "address",
@@ -84,7 +133,7 @@
     },
     "StaffUser": {
       "title": "StaffUser",
-      "description": "Authenticated Principal or Teacher profile with role and assigned class IDs.",
+      "description": "Authenticated Principal or Teacher profile scoped by principalId with role and assigned class IDs.",
       "type": "object",
       "properties": {
         "uid": {
@@ -92,6 +141,20 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "principalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owning Principal UID (equals uid for Principal accounts)."
+        },
+        "databaseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Assigned Firestore named database ID for automatic multi-database sharding."
         },
         "email": {
           "type": "string",
@@ -121,7 +184,7 @@
         },
         "accountActive": {
           "type": "boolean",
-          "description": "Whether the staff account is currently active or manually deactivated by admin."
+          "description": "Whether the staff account is currently active or manually deactivated by the Website Owner."
         },
         "validityDays": {
           "type": "number",
@@ -145,9 +208,15 @@
     },
     "TeacherInvite": {
       "title": "TeacherInvite",
-      "description": "Principal-managed teacher email assignment mapping to specific classes.",
+      "description": "Principal-managed teacher email assignment mapping to specific classes scoped by principalId.",
       "type": "object",
       "properties": {
+        "principalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "email": {
           "type": "string",
           "minLength": 3,
@@ -183,11 +252,11 @@
           "format": "date-time"
         }
       },
-      "required": ["email", "teacherName", "assignedClassIds", "active", "createdAt", "updatedAt"]
+      "required": ["principalId", "email", "teacherName", "assignedClassIds", "active", "createdAt", "updatedAt"]
     },
     "AdminLock": {
       "title": "AdminLock",
-      "description": "Salted PBKDF2-SHA256 hash protecting the hidden Admin Panel.",
+      "description": "Salted PBKDF2-SHA256 hash protecting the Website Owner master Admin Panel.",
       "type": "object",
       "properties": {
         "salt": {
@@ -217,9 +286,15 @@
     },
     "SchoolClass": {
       "title": "SchoolClass",
-      "description": "A school class with its subject schema, exam title, and lock state.",
+      "description": "A school class owned by a specific Principal (principalId) with subject schema, exam title, and lock state.",
       "type": "object",
       "properties": {
+        "principalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "classKey": {
           "type": "string",
           "minLength": 1,
@@ -264,6 +339,7 @@
         }
       },
       "required": [
+        "principalId",
         "classKey",
         "name",
         "section",
@@ -277,9 +353,15 @@
     },
     "StudentRecord": {
       "title": "StudentRecord",
-      "description": "Individual student academic marks, attendance, absent flags, and teacher remarks within a class.",
+      "description": "Individual student academic marks, attendance, absent flags, and teacher remarks isolated by principalId.",
       "type": "object",
       "properties": {
+        "principalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "classId": {
           "type": "string",
           "minLength": 1,
@@ -338,6 +420,7 @@
         }
       },
       "required": [
+        "principalId",
         "classId",
         "rollNo",
         "name",
@@ -357,27 +440,27 @@
   "firestore": {
     "/schoolConfig/{configId}": {
       "schema": { "$ref": "#/entities/SchoolConfig" },
-      "description": "Stores school header details, logo, passing percentage, and global result lock status."
+      "description": "Per-Principal school configuration keyed by principalId (doc ID equals principalId)."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/StaffUser" },
-      "description": "Authenticated Principal and Teacher accounts and their assigned classes."
+      "description": "Authenticated Principal and Teacher accounts tagged with principalId."
     },
     "/teacherInvites/{inviteId}": {
       "schema": { "$ref": "#/entities/TeacherInvite" },
-      "description": "Principal-created email-to-class assignments for Teachers."
+      "description": "Principal-created email-to-class assignments tagged with principalId."
     },
     "/classes/{classId}": {
       "schema": { "$ref": "#/entities/SchoolClass" },
-      "description": "Class metadata, subjects configuration, and per-class result lock toggle."
+      "description": "Class metadata, subjects configuration, and per-class result lock toggle isolated by principalId."
     },
     "/classes/{classId}/students/{studentId}": {
       "schema": { "$ref": "#/entities/StudentRecord" },
-      "description": "Student marks, attendance, absent flags, and teacher remarks inside each class."
+      "description": "Student marks, attendance, absent flags, and teacher remarks isolated by principalId."
     },
     "/securityConfig/{configId}": {
       "schema": { "$ref": "#/entities/AdminLock" },
-      "description": "Stores salted PBKDF2 hash protecting access to the hidden Admin Panel."
+      "description": "Website Owner only salted PBKDF2 hash protecting the single master Admin Panel."
     }
   }
 }

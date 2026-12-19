@@ -19,6 +19,7 @@ import { AccountSettingsPanel } from './components/AccountSettingsPanel';
 import { AIRegisterScanner } from './components/AIRegisterScanner';
 import { AnalyticsLists } from './components/AnalyticsLists';
 import { AuthGate } from './components/AuthGate';
+import { CertificateModal } from './components/CertificateModal';
 import { ClassMarksheet } from './components/ClassMarksheet';
 import { DashboardHome, type DashboardCardAction } from './components/DashboardHome';
 import { HiddenAdminPanel } from './components/HiddenAdminPanel';
@@ -28,22 +29,30 @@ import { QuickClassModal } from './components/QuickClassModal';
 import { ResultCardPreview, SingleResultCardSheet } from './components/ResultCardPreview';
 import { SavedResultsPanel } from './components/SavedResultsPanel';
 import { SelectClassPage } from './components/SelectClassPage';
-import { DEFAULT_CREST_PATH, DEFAULT_SCHOOL_CONFIG, auth } from './firebase';
+import {
+  DEFAULT_CREST_PATH,
+  DEFAULT_SCHOOL_CONFIG,
+  auth,
+  clearPrincipalDatabaseCache,
+  isWebsiteOwnerUser,
+} from './firebase';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   addStudent,
   addStudentsBatch,
+  clearSessionTenantRouting,
   createClass,
   createTeacherInvite,
   deleteClass,
   deleteStudent,
   deleteTeacherInvite,
   ensureInitialAcademySeed,
-  fetchAllStaffUsers,
   fetchClassesForUser,
   fetchSchoolConfig,
+  fetchStaffUsersForPrincipal,
   fetchStudents,
   fetchTeacherInvites,
+  getEffectivePrincipalId,
   isStaffAccountDeactivated,
   isStaffAccountExpired,
   saveSchoolConfig,
@@ -70,22 +79,26 @@ import {
   cacheAllStudentsMap,
   cacheClasses,
   cacheLastSignedInUser,
+  cacheOwnerUid,
   cacheSchoolConfig,
   cacheStaffUsers,
   cacheStudentsForClass,
   cacheTeacherInvites,
   clearActivities,
   clearOfflineCache,
+  clearOfflineCacheIfOwnerChanged,
   deleteCachedClass,
   enqueuePendingOp,
   loadActivities,
   loadAllCachedStudentsMap,
   loadCachedClasses,
+  loadCachedOwnerUid,
   loadCachedSchoolConfig,
   loadCachedStaffUsers,
   loadCachedStudentsForClass,
   loadCachedTeacherInvites,
   loadLastSignedInUser,
+  loadLastSyncedAt,
   loadPendingOps,
   markLastSyncedNow,
   savePendingOps,
@@ -143,22 +156,16 @@ export default function App() {
   const [staffUser, setStaffUser] = useState<StaffUser | null>(null);
   const [offlineModeActive, setOfflineModeActive] = useState(false);
 
-  const [schoolConfig, setSchoolConfig] = useState<SchoolConfig>(
-    () => loadCachedSchoolConfig() || { ...DEFAULT_SCHOOL_CONFIG }
-  );
-  const [classes, setClasses] = useState<SchoolClass[]>(() => sortSchoolClasses(loadCachedClasses()));
-  const [studentsByClass, setStudentsByClass] = useState<Record<string, StudentRecord[]>>(() =>
-    loadAllCachedStudentsMap()
-  );
-  const [activeClassId, setActiveClassId] = useState<string>(
-    () => sortSchoolClasses(loadCachedClasses())[0]?.id || ''
-  );
-  const [teacherInvites, setTeacherInvites] = useState<TeacherInvite[]>(() =>
-    loadCachedTeacherInvites()
-  );
-  const [staffUsers, setStaffUsers] = useState<StaffUser[]>(() => loadCachedStaffUsers());
-  const [activities, setActivities] = useState<ActivityItem[]>(() => loadActivities());
-  const [pendingCount, setPendingCount] = useState<number>(() => loadPendingOps().length);
+  const [schoolConfig, setSchoolConfig] = useState<SchoolConfig>(() => ({
+    ...DEFAULT_SCHOOL_CONFIG,
+  }));
+  const [classes, setClasses] = useState<SchoolClass[]>([]);
+  const [studentsByClass, setStudentsByClass] = useState<Record<string, StudentRecord[]>>({});
+  const [activeClassId, setActiveClassId] = useState<string>('');
+  const [teacherInvites, setTeacherInvites] = useState<TeacherInvite[]>([]);
+  const [staffUsers, setStaffUsers] = useState<StaffUser[]>([]);
+  const [activities, setActivities] = useState<ActivityItem[]>([]);
+  const [pendingCount, setPendingCount] = useState<number>(0);
   const [syncing, setSyncing] = useState(false);
 
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
@@ -172,10 +179,15 @@ export default function App() {
     classId: string;
     target: 'all' | string;
   } | null>(null);
+  const [certificateTarget, setCertificateTarget] = useState<{
+    classId: string;
+    studentId: string;
+  } | null>(null);
   const [showQuickClassModal, setShowQuickClassModal] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const logoTapRef = useRef(0);
   const logoTapTimerRef = useRef<number | null>(null);
+  const lastLoadedUidRef = useRef<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -184,21 +196,34 @@ export default function App() {
     }, 4000);
   }, []);
 
-  // Secret triggers for Hidden Admin Panel: #admin, #admin-panel, or /admin
+  const isWebsiteOwner = Boolean(
+    isWebsiteOwnerUser(auth.currentUser) && staffUser?.role === 'principal'
+  );
+
+  // Secret triggers for Hidden Admin Panel: #admin, #admin-panel, or /admin (Website Owner ONLY)
   useEffect(() => {
     const checkRoute = () => {
       const h = window.location.hash.toLowerCase();
       const p = window.location.pathname.toLowerCase();
       if (h === '#admin-panel' || h === '#admin' || p === '/admin') {
-        setActiveTab('admin-hidden');
+        if (isWebsiteOwnerUser(auth.currentUser) && staffUser?.role === 'principal') {
+          setActiveTab('admin-hidden');
+        } else if (authReady) {
+          window.history.replaceState(
+            null,
+            '',
+            (p === '/admin' ? '/' : window.location.pathname) + window.location.search
+          );
+          setActiveTab('dashboard');
+        }
       }
     };
     checkRoute();
     window.addEventListener('hashchange', checkRoute);
     return () => window.removeEventListener('hashchange', checkRoute);
-  }, []);
+  }, [authReady, staffUser?.role]);
 
-  // Keyboard shortcut (Ctrl + Shift + A / Cmd + Shift + A) for Principals
+  // Keyboard shortcut (Ctrl + Shift + A / Cmd + Shift + A) strictly for Website Owner
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || e.key.toLowerCase() !== 'a') return;
@@ -207,7 +232,7 @@ export default function App() {
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
         return;
       }
-      if (staffUser?.role !== 'principal') return;
+      if (!isWebsiteOwnerUser(auth.currentUser) || staffUser?.role !== 'principal') return;
       e.preventDefault();
       setActiveTab('admin-hidden');
     };
@@ -222,9 +247,11 @@ export default function App() {
     }
     if (logoTapRef.current >= 5) {
       logoTapRef.current = 0;
-      window.location.hash = '#admin-panel';
-      setActiveTab('admin-hidden');
-      return;
+      if (isWebsiteOwnerUser(auth.currentUser) && staffUser?.role === 'principal') {
+        window.location.hash = '#admin-panel';
+        setActiveTab('admin-hidden');
+        return;
+      }
     }
     logoTapTimerRef.current = window.setTimeout(() => {
       logoTapRef.current = 0;
@@ -248,6 +275,25 @@ export default function App() {
     [staffUser]
   );
 
+  const resetWorkspaceState = useCallback(() => {
+    setSchoolConfig({ ...DEFAULT_SCHOOL_CONFIG });
+    setClasses([]);
+    setStudentsByClass({});
+    setActiveClassId('');
+    setTeacherInvites([]);
+    setStaffUsers([]);
+    setActivities([]);
+    setPendingCount(0);
+    setSelectedStudentId(null);
+    setPrintState(null);
+    setCertificateTarget(null);
+    setShowQuickClassModal(false);
+    setActiveTab('dashboard');
+    clearOfflineCache();
+    clearPrincipalDatabaseCache();
+    clearSessionTenantRouting();
+  }, []);
+
   const hydrateFromCache = useCallback(() => {
     const cachedCfg = loadCachedSchoolConfig();
     if (cachedCfg) setSchoolConfig(cachedCfg);
@@ -262,7 +308,7 @@ export default function App() {
   }, []);
 
   const loadWorkspaceData = useCallback(
-    async (user: StaffUser) => {
+    async (user: StaffUser, options?: { forceRefresh?: boolean }) => {
       if (
         user.role === 'pending' ||
         isStaffAccountDeactivated(user) ||
@@ -275,14 +321,43 @@ export default function App() {
         return;
       }
 
+      const tenantPrincipalId = getEffectivePrincipalId(user);
+      if (!tenantPrincipalId) {
+        return;
+      }
+
+      // Cache-first reads: skip Firestore fetch if this exact user synced within the last 30 minutes
+      const CACHE_TTL_MS = 30 * 60 * 1000;
+      const cachedOwner = loadCachedOwnerUid();
+      const lastSyncIso = loadLastSyncedAt();
+      const cachedCfg = loadCachedSchoolConfig();
+      const cachedCls = loadCachedClasses();
+      const lastSyncAge = lastSyncIso ? Date.now() - new Date(lastSyncIso).getTime() : Infinity;
+      const cacheIsFresh =
+        !options?.forceRefresh &&
+        cachedOwner === user.uid &&
+        Boolean(cachedCfg) &&
+        cachedCls.length > 0 &&
+        lastSyncAge >= 0 &&
+        lastSyncAge < CACHE_TTL_MS &&
+        loadPendingOps().length === 0;
+
+      if (cacheIsFresh) {
+        hydrateFromCache();
+        return;
+      }
+
       setLoadingWorkspace(true);
       try {
-        if (user.role === 'principal') {
+        if (user.role === 'principal' && (!cachedCfg || options?.forceRefresh)) {
           await ensureInitialAcademySeed(user);
         }
 
         const [cfg, clsList] = await Promise.all([
-          fetchSchoolConfig(),
+          fetchSchoolConfig(tenantPrincipalId, {
+            allowLegacyOwnerFallback: isWebsiteOwnerUser(auth.currentUser),
+            academyNameFallback: user.academyName,
+          }),
           fetchClassesForUser(user),
         ]);
         const sortedClasses = sortSchoolClasses(clsList);
@@ -294,11 +369,11 @@ export default function App() {
         const firstId = sortedClasses[0]?.id || '';
         setActiveClassId((prev) => (sortedClasses.some((c) => c.id === prev) ? prev : firstId));
 
-        // Pre-fetch students for accessible classes so Saved Results count & offline cache stay complete
+        // Pre-fetch students strictly scoped by principalId for each accessible class
         const studentEntries = await Promise.all(
           sortedClasses.map(async (cls) => {
             try {
-              const list = await fetchStudents(cls.id);
+              const list = await fetchStudents(cls.id, cls.principalId || tenantPrincipalId);
               return [cls.id, list] as const;
             } catch {
               return [cls.id, loadCachedStudentsForClass(cls.id)] as const;
@@ -314,14 +389,20 @@ export default function App() {
 
         if (user.role === 'principal') {
           const [invites, users] = await Promise.all([
-            fetchTeacherInvites(),
-            fetchAllStaffUsers(),
+            fetchTeacherInvites(user.uid),
+            fetchStaffUsersForPrincipal(user.uid),
           ]);
           setTeacherInvites(invites);
           cacheTeacherInvites(invites);
           setStaffUsers(users);
           cacheStaffUsers(users);
+        } else {
+          setTeacherInvites([]);
+          cacheTeacherInvites([]);
+          setStaffUsers([]);
+          cacheStaffUsers([]);
         }
+        cacheOwnerUid(user.uid);
         markLastSyncedNow();
       } catch {
         // Fallback smoothly to cached data if network drops mid-fetch
@@ -335,9 +416,12 @@ export default function App() {
 
   // Sync any queued offline operations when online & authenticated
   const syncPendingOps = useCallback(async () => {
-    if (!navigator.onLine || !auth.currentUser) return;
+    if (!navigator.onLine || !auth.currentUser || !staffUser) return;
     const ops = loadPendingOps();
     if (ops.length === 0) return;
+
+    const tenantPrincipalId = getEffectivePrincipalId(staffUser);
+    if (!tenantPrincipalId) return;
 
     setSyncing(true);
     const remaining: typeof ops = [];
@@ -346,7 +430,7 @@ export default function App() {
     for (const op of ops) {
       try {
         if (op.type === 'saveConfig') {
-          await saveSchoolConfig(op.payload as Omit<SchoolConfig, 'updatedAt'>);
+          await saveSchoolConfig(op.payload as Omit<SchoolConfig, 'updatedAt'>, staffUser.uid);
         } else if (op.type === 'updateClass') {
           const p = op.payload as {
             classId: string;
@@ -360,7 +444,7 @@ export default function App() {
           await updateClass(p.classId, p.updates);
         } else if (op.type === 'deleteClass') {
           const p = op.payload as { classId: string };
-          await deleteClass(p.classId);
+          await deleteClass(p.classId, staffUser.uid);
         } else if (op.type === 'saveStudents') {
           const p = op.payload as { classId: string; students: StudentRecord[] };
           await saveStudentsBatch(p.classId, p.students);
@@ -369,7 +453,7 @@ export default function App() {
             classId: string;
             student: Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'>;
           };
-          await addStudent(p.classId, p.student);
+          await addStudent(p.classId, p.student, tenantPrincipalId);
         } else if (op.type === 'deleteStudent') {
           const p = op.payload as { classId: string; studentId: string };
           await deleteStudent(p.classId, p.studentId);
@@ -408,31 +492,47 @@ export default function App() {
   const refreshCurrentUser = useCallback(async () => {
     const fbUser = auth.currentUser;
     if (!fbUser) {
+      lastLoadedUidRef.current = null;
       setStaffUser(null);
+      resetWorkspaceState();
       return;
     }
     const synced = await syncStaffUser(fbUser);
     setStaffUser(synced);
     cacheLastSignedInUser(synced);
+    cacheOwnerUid(fbUser.uid);
     if (synced.role !== 'pending') {
       setOfflineModeActive(false);
       await loadWorkspaceData(synced);
     }
-  }, [loadWorkspaceData]);
+  }, [loadWorkspaceData, resetWorkspaceState]);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       if (!fbUser) {
         if (!offlineModeActive) {
+          lastLoadedUidRef.current = null;
           setStaffUser(null);
+          resetWorkspaceState();
         }
         setAuthReady(true);
         return;
       }
+
+      // Immediately clear previous user's React state & localStorage cache on UID switch
+      const uidChanged =
+        (lastLoadedUidRef.current !== null && lastLoadedUidRef.current !== fbUser.uid) ||
+        clearOfflineCacheIfOwnerChanged(fbUser.uid);
+      if (uidChanged) {
+        resetWorkspaceState();
+      }
+      lastLoadedUidRef.current = fbUser.uid;
+      cacheOwnerUid(fbUser.uid);
+
       try {
         if (!navigator.onLine) {
           const cached = loadLastSignedInUser();
-          if (cached) {
+          if (cached && cached.uid === fbUser.uid) {
             setStaffUser(cached);
             hydrateFromCache();
             setAuthReady(true);
@@ -443,12 +543,14 @@ export default function App() {
         setStaffUser(synced);
         cacheLastSignedInUser(synced);
         setOfflineModeActive(false);
+        setActivities(loadActivities());
+        setPendingCount(loadPendingOps().length);
         if (synced.role !== 'pending') {
           await loadWorkspaceData(synced);
         }
       } catch {
         const cached = loadLastSignedInUser();
-        if (cached) {
+        if (cached && cached.uid === fbUser.uid) {
           setStaffUser(cached);
           hydrateFromCache();
         }
@@ -457,7 +559,7 @@ export default function App() {
       }
     });
     return unsubscribe;
-  }, [hydrateFromCache, loadWorkspaceData, offlineModeActive]);
+  }, [hydrateFromCache, loadWorkspaceData, offlineModeActive, resetWorkspaceState]);
 
   // Ensure selected student stays valid when active class changes
   useEffect(() => {
@@ -474,10 +576,25 @@ export default function App() {
     [classes, activeClassId]
   );
 
+  const gradingRules = useMemo(
+    () => ({
+      failStatusLabel: schoolConfig.failStatusLabel,
+      failGradeLabel: schoolConfig.failGradeLabel,
+      gradingScale: schoolConfig.gradingScale,
+    }),
+    [schoolConfig.failStatusLabel, schoolConfig.failGradeLabel, schoolConfig.gradingScale]
+  );
+
   const computedResults = useMemo(() => {
     if (!activeClass) return [];
-    return computeClassResults(activeClass, students, schoolConfig.passingPercentage);
-  }, [activeClass, students, schoolConfig.passingPercentage]);
+    return computeClassResults(
+      activeClass,
+      students,
+      schoolConfig.passingPercentage,
+      undefined,
+      gradingRules
+    );
+  }, [activeClass, students, schoolConfig.passingPercentage, gradingRules]);
 
   const totalSavedResults = useMemo(() => {
     return Object.values(studentsByClass).reduce((sum, list) => sum + list.length, 0);
@@ -564,19 +681,27 @@ export default function App() {
     return true;
   };
 
-  // Handlers with offline-first persistence + role/lock enforcement
+  // Handlers with offline-first persistence + role/lock/tenant enforcement
   const handleSaveSchoolConfig = async (cfg: Omit<SchoolConfig, 'updatedAt'>) => {
-    if (!assertPrincipalAccess('school settings update')) return;
+    if (!assertPrincipalAccess('school settings update') || !staffUser) return;
     const safeCfg: Omit<SchoolConfig, 'updatedAt'> = {
       ...cfg,
+      principalId: staffUser.uid,
       logoDataUrl: sanitizeLogoUrl(cfg.logoDataUrl, 80000),
     };
     const nextCfg: SchoolConfig = { ...safeCfg };
+
+    // Skip no-op Firestore write if nothing changed
+    const { updatedAt: _oldU, ...prevComparable } = schoolConfig;
+    if (JSON.stringify({ ...prevComparable, principalId: staffUser.uid }) === JSON.stringify(safeCfg)) {
+      return;
+    }
+
     setSchoolConfig(nextCfg);
     cacheSchoolConfig(nextCfg);
 
     if (canUseCloud) {
-      await saveSchoolConfig(safeCfg);
+      await saveSchoolConfig(safeCfg, staffUser.uid);
       markLastSyncedNow();
       logAction('settings', 'Updated School Settings', `Updated branding for ${safeCfg.schoolName}`);
     } else {
@@ -594,12 +719,12 @@ export default function App() {
   const handleCreateClass = async (
     cls: Omit<SchoolClass, 'id' | 'classKey' | 'createdAt' | 'updatedAt'>
   ): Promise<SchoolClass> => {
-    if (!isPrincipal) {
+    if (!isPrincipal || !staffUser) {
       showToast('Access denied: Sirf Principal new class bana sakte hain.');
       throw new Error('Unauthorized: Only Principal can create classes.');
     }
     if (canUseCloud) {
-      const created = await createClass(cls);
+      const created = await createClass(cls, staffUser.uid);
       const next = sortSchoolClasses([...classes, created]);
       setClasses(next);
       cacheClasses(next);
@@ -616,6 +741,7 @@ export default function App() {
       const localId = `class_local_${Date.now().toString(36)}`;
       const localClass: SchoolClass = {
         ...cls,
+        principalId: staffUser.uid,
         id: localId,
         classKey: localId,
       };
@@ -708,7 +834,7 @@ export default function App() {
   };
 
   const handleDeleteClass = async (classId: string) => {
-    if (!assertPrincipalAccess('class delete')) return;
+    if (!assertPrincipalAccess('class delete') || !staffUser) return;
     const targetCls = classes.find((c) => c.id === classId);
     const remaining = classes.filter((c) => c.id !== classId);
     setClasses(remaining);
@@ -723,7 +849,7 @@ export default function App() {
     }
 
     if (canUseCloud) {
-      await deleteClass(classId);
+      await deleteClass(classId, targetCls?.principalId || staffUser.uid);
       markLastSyncedNow();
     } else {
       const q = enqueuePendingOp('deleteClass', { classId });
@@ -738,9 +864,10 @@ export default function App() {
   ) => {
     if (!activeClassId || !assertCanMutateClass(activeClassId)) return;
     const clsName = activeClass?.name || activeClassId;
+    const tenantPrincipalId = activeClass?.principalId || getEffectivePrincipalId(staffUser);
 
     if (canUseCloud) {
-      const created = await addStudent(activeClassId, studentData);
+      const created = await addStudent(activeClassId, studentData, tenantPrincipalId);
       setStudentsByClass((prev) => {
         const nextList = [...(prev[activeClassId] || []), created].sort((a, b) =>
           a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
@@ -752,6 +879,7 @@ export default function App() {
     } else {
       const localStu: StudentRecord = {
         ...studentData,
+        principalId: tenantPrincipalId,
         id: `stu_local_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
         classId: activeClassId,
       };
@@ -779,9 +907,10 @@ export default function App() {
   ) => {
     if (!activeClassId || studentsList.length === 0 || !assertCanMutateClass(activeClassId)) return;
     const clsName = activeClass?.name || activeClassId;
+    const tenantPrincipalId = activeClass?.principalId || getEffectivePrincipalId(staffUser);
 
     if (canUseCloud) {
-      const created = await addStudentsBatch(activeClassId, studentsList);
+      const created = await addStudentsBatch(activeClassId, studentsList, tenantPrincipalId);
       setStudentsByClass((prev) => {
         const nextList = [...(prev[activeClassId] || []), ...created].sort((a, b) =>
           a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
@@ -794,6 +923,7 @@ export default function App() {
       const stamp = Date.now().toString(36);
       const localCreated: StudentRecord[] = studentsList.map((studentData, idx) => ({
         ...studentData,
+        principalId: tenantPrincipalId,
         id: `stu_local_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
         classId: activeClassId,
       }));
@@ -820,7 +950,32 @@ export default function App() {
 
   const handleSaveStudents = async (updatedSubset: StudentRecord[]) => {
     if (!activeClassId || !assertCanMutateClass(activeClassId)) return;
-    const updatedMap = new Map(updatedSubset.map((s) => [s.id, s]));
+
+    // Diff-only write: filter out unchanged student records to save Firestore writes
+    const currentList = studentsByClass[activeClassId] || [];
+    const currentMap = new Map(currentList.map((s) => [s.id, s]));
+    const changedSubset = updatedSubset.filter((incoming) => {
+      const prev = currentMap.get(incoming.id);
+      if (!prev) return true;
+      const stripMeta = (r: StudentRecord) => ({
+        rollNo: r.rollNo,
+        name: r.name,
+        fatherName: r.fatherName,
+        totalDays: r.totalDays,
+        presentDays: r.presentDays,
+        lateDays: r.lateDays,
+        remarks: r.remarks,
+        marks: r.marks,
+        absentSubjects: r.absentSubjects,
+        isOverallAbsent: r.isOverallAbsent,
+        roundData: r.roundData || null,
+      });
+      return JSON.stringify(stripMeta(prev)) !== JSON.stringify(stripMeta(incoming));
+    });
+
+    if (changedSubset.length === 0) return;
+
+    const updatedMap = new Map(changedSubset.map((s) => [s.id, s]));
     setStudentsByClass((prev) => {
       const nextList = (prev[activeClassId] || [])
         .map((s) => updatedMap.get(s.id) || s)
@@ -830,12 +985,12 @@ export default function App() {
     });
 
     if (canUseCloud) {
-      await saveStudentsBatch(activeClassId, updatedSubset);
+      await saveStudentsBatch(activeClassId, changedSubset);
       markLastSyncedNow();
     } else {
       const q = enqueuePendingOp('saveStudents', {
         classId: activeClassId,
-        students: updatedSubset,
+        students: changedSubset,
       });
       setPendingCount(q.length);
     }
@@ -843,7 +998,7 @@ export default function App() {
     logAction(
       'marks',
       'Saved Class Marks',
-      `${updatedSubset.length} student record${updatedSubset.length > 1 ? 's' : ''} updated in Class ${activeClass?.name || activeClassId}`,
+      `${changedSubset.length} student record${changedSubset.length > 1 ? 's' : ''} updated in Class ${activeClass?.name || activeClassId}`,
       !canUseCloud
     );
   };
@@ -862,9 +1017,10 @@ export default function App() {
     }
     const targetCls = classes.find((c) => c.id === classId);
     const clsName = targetCls?.name || classId;
+    const tenantPrincipalId = targetCls?.principalId || getEffectivePrincipalId(staffUser);
 
     if (canUseCloud) {
-      const saved = await upsertStudentsForScanBatch(classId, items);
+      const saved = await upsertStudentsForScanBatch(classId, items, tenantPrincipalId);
       setStudentsByClass((prev) => {
         const existingList = prev[classId] || [];
         const byId = new Map(existingList.map((s) => [s.id, s]));
@@ -882,6 +1038,7 @@ export default function App() {
       const stamp = Date.now().toString(36);
       const localRows: StudentRecord[] = items.map((entry, idx) => ({
         ...entry.student,
+        principalId: tenantPrincipalId,
         id: entry.existingId || `stu_local_${stamp}_${idx}`,
         classId,
       }));
@@ -947,8 +1104,8 @@ export default function App() {
     teacherName: string,
     assignedClassIds: string[]
   ) => {
-    if (!assertPrincipalAccess('teacher invite create')) return;
-    const created = await createTeacherInvite(email, teacherName, assignedClassIds);
+    if (!assertPrincipalAccess('teacher invite create') || !staffUser) return;
+    const created = await createTeacherInvite(email, teacherName, assignedClassIds, staffUser.uid);
     const next = [...teacherInvites, created];
     setTeacherInvites(next);
     cacheTeacherInvites(next);
@@ -981,7 +1138,13 @@ export default function App() {
     const cls = classes.find((c) => c.id === classId);
     const list = studentsByClass[classId] || [];
     if (!cls || list.length === 0) return;
-    const computed = computeClassResults(cls, list, schoolConfig.passingPercentage);
+    const computed = computeClassResults(
+      cls,
+      list,
+      schoolConfig.passingPercentage,
+      undefined,
+      gradingRules
+    );
     setExportingBulk(true);
     try {
       await downloadClassBulkPdf(schoolConfig, cls, computed, autoPrint);
@@ -1014,17 +1177,23 @@ export default function App() {
   };
 
   const handleSignOutOrExit = async () => {
-    clearOfflineCache();
+    lastLoadedUidRef.current = null;
+    resetWorkspaceState();
     const h = window.location.hash.toLowerCase();
     const p = window.location.pathname.toLowerCase();
     if (h === '#admin-panel' || h === '#admin' || p === '/admin') {
-      window.history.replaceState(null, '', (p === '/admin' ? '/' : window.location.pathname) + window.location.search);
+      window.history.replaceState(
+        null,
+        '',
+        (p === '/admin' ? '/' : window.location.pathname) + window.location.search
+      );
     }
     if (offlineModeActive) {
       setOfflineModeActive(false);
       setStaffUser(null);
       return;
     }
+    setStaffUser(null);
     await signOut(auth);
   };
 
@@ -1051,13 +1220,29 @@ export default function App() {
           const all = computeClassResults(
             printClass,
             studentsByClass[printClass.id] || [],
-            schoolConfig.passingPercentage
+            schoolConfig.passingPercentage,
+            undefined,
+            gradingRules
           );
           return printState.target === 'all'
             ? all
             : all.filter((r) => r.student.id === printState.target);
         })()
       : [];
+
+  const certificateClass = certificateTarget
+    ? classes.find((c) => c.id === certificateTarget.classId) || null
+    : null;
+  const certificateResult =
+    certificateTarget && certificateClass
+      ? computeClassResults(
+          certificateClass,
+          studentsByClass[certificateClass.id] || [],
+          schoolConfig.passingPercentage,
+          undefined,
+          gradingRules
+        ).find((r) => r.student.id === certificateTarget.studentId) || null
+      : null;
 
   const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
   const isResultWorkspace =
@@ -1427,7 +1612,9 @@ export default function App() {
       {/* Main Content Area */}
       <main
         key={activeTab}
-        className={`animate-view-in max-w-7xl mx-auto p-4 sm:p-6 ${printState ? 'no-print' : ''}`}
+        className={`animate-view-in max-w-7xl mx-auto p-4 sm:p-6 ${
+          printState || certificateTarget ? 'no-print' : ''
+        }`}
       >
         {loadingWorkspace ? (
           <div className="max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-6 py-8">
@@ -1497,6 +1684,7 @@ export default function App() {
               setActiveClassId(cid);
               setActiveTab('analytics');
             }}
+            onOpenCertificate={(cid, sid) => setCertificateTarget({ classId: cid, studentId: sid })}
           />
         ) : activeTab === 'activities' ? (
           <AccountActivitiesPanel
@@ -1515,13 +1703,57 @@ export default function App() {
             studentsByClass={studentsByClass}
             isPrincipal={isPrincipal}
             onSaveSchoolConfig={handleSaveSchoolConfig}
+            onApplyPassingToAllClasses={async (pct) => {
+              if (!isPrincipal) return;
+              const safePct = Math.min(90, Math.max(1, Math.round(Number(pct) || 33)));
+              const updatedClasses = classes.map((cls) => ({
+                ...cls,
+                passingPercentage: safePct,
+                subjects: cls.subjects.map((sub) => ({
+                  ...sub,
+                  passMarks: Math.ceil((Math.max(0, sub.maxMarks) * safePct) / 100),
+                })),
+              }));
+              setClasses(updatedClasses);
+              cacheClasses(updatedClasses);
+              for (const cls of updatedClasses) {
+                if (canUseCloud) {
+                  await updateClass(cls.id, {
+                    passingPercentage: cls.passingPercentage,
+                    subjects: cls.subjects,
+                  });
+                } else {
+                  const q = enqueuePendingOp('updateClass', {
+                    classId: cls.id,
+                    updates: {
+                      passingPercentage: cls.passingPercentage,
+                      subjects: cls.subjects,
+                    },
+                  });
+                  setPendingCount(q.length);
+                }
+              }
+              if (canUseCloud) markLastSyncedNow();
+              logAction(
+                'settings',
+                'Updated Passing % on All Classes',
+                `Set passing percentage to ${safePct}% across ${updatedClasses.length} classes`,
+                !canUseCloud
+              );
+            }}
+            onRefreshFromCloud={async () => {
+              if (staffUser) {
+                await loadWorkspaceData(staffUser, { forceRefresh: true });
+              }
+            }}
             onBackToDashboard={() => setActiveTab('dashboard')}
             onBackupRestored={() => hydrateFromCache()}
-            onOpenAdminPanel={() => setActiveTab('admin-hidden')}
+            onOpenAdminPanel={isWebsiteOwner ? () => setActiveTab('admin-hidden') : undefined}
           />
-        ) : activeTab === 'admin-hidden' ? (
+        ) : activeTab === 'admin-hidden' && isWebsiteOwner ? (
           <HiddenAdminPanel
             currentUser={staffUser}
+            isWebsiteOwner={isWebsiteOwner}
             schoolConfig={schoolConfig}
             classes={classes}
             studentsByClass={studentsByClass}
@@ -1538,9 +1770,24 @@ export default function App() {
               setActiveTab('dashboard');
             }}
             onUsersUpdated={(list) => {
-              setStaffUsers(list);
-              cacheStaffUsers(list);
+              // Keep workspace staffUsers scoped to owner's own tenant in normal Principal panel
+              const ownStaff = list.filter(
+                (u) => !u.principalId || u.principalId === staffUser.uid
+              );
+              setStaffUsers(ownStaff);
+              cacheStaffUsers(ownStaff);
             }}
+            onLegacyMigrated={async () => {
+              await loadWorkspaceData(staffUser);
+            }}
+          />
+        ) : activeTab === 'admin-hidden' ? (
+          <DashboardHome
+            schoolConfig={schoolConfig}
+            staffUser={staffUser}
+            totalSavedResults={totalSavedResults}
+            subUsersCount={subUsersCount}
+            onNavigate={handleDashboardNavigate}
           />
         ) : activeTab === 'principal' ? (
           isPrincipal ? (
@@ -1601,6 +1848,7 @@ export default function App() {
                 schoolClass={activeClass}
                 students={students}
                 passingPercentage={schoolConfig.passingPercentage}
+                gradingRules={gradingRules}
                 isLocked={isClassLockedForTeacher}
                 isPrincipal={isPrincipal}
                 onAddStudent={handleAddStudent}
@@ -1616,6 +1864,9 @@ export default function App() {
                 }}
                 onInstantPrintStudent={(sid) => triggerInstantPrint(activeClass.id, sid)}
                 onInstantPrintAll={() => triggerInstantPrint(activeClass.id, 'all')}
+                onOpenCertificate={(sid) =>
+                  setCertificateTarget({ classId: activeClass.id, studentId: sid })
+                }
               />
             )}
 
@@ -1626,6 +1877,11 @@ export default function App() {
                 students={students}
                 selectedStudentId={selectedStudentId}
                 onSelectStudentId={setSelectedStudentId}
+                isPrincipal={isPrincipal}
+                onSaveSchoolConfig={handleSaveSchoolConfig}
+                onOpenCertificate={(sid) =>
+                  setCertificateTarget({ classId: activeClass.id, studentId: sid })
+                }
               />
             )}
 
@@ -1748,6 +2004,16 @@ export default function App() {
             ))}
           </div>
         </div>
+      )}
+
+      {/* Leaving & Character Certificate Generator Modal */}
+      {certificateTarget && certificateClass && certificateResult && (
+        <CertificateModal
+          schoolConfig={schoolConfig}
+          schoolClass={certificateClass}
+          result={certificateResult}
+          onClose={() => setCertificateTarget(null)}
+        />
       )}
     </div>
   );

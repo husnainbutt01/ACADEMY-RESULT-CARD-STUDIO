@@ -12,22 +12,31 @@ import {
   getDoc,
   getDocs,
   limit,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
   writeBatch,
+  type Firestore,
 } from 'firebase/firestore';
 import {
   BOOTSTRAPPED_PRINCIPAL_EMAIL,
+  DATABASE_SHARDS,
   DEFAULT_ACADEMY_SUBJECTS,
   DEFAULT_SCHOOL_CONFIG,
   OperationType,
-  db,
+  PRIMARY_DATABASE_ID,
+  getDatabaseIdForPrincipal,
+  getDbById,
   getSecondaryCreatorAuth,
   handleFirestoreError,
+  isWebsiteOwnerEmail,
+  normalizeDatabaseId,
+  primaryDb,
+  registerPrincipalDatabase,
+  runWithQuotaFailover,
+  selectTargetDatabaseForNewPrincipal,
 } from '../firebase';
 import type {
   AdminLockDoc,
@@ -38,6 +47,12 @@ import type {
   TeacherInvite,
   UserRole,
 } from '../types/school';
+import type { AcademyBackupPayload } from '../utils/backupCrypto';
+import {
+  getFailGradeLabel,
+  getFailStatusLabel,
+  normalizeGradingScale,
+} from '../utils/calculations';
 import {
   sanitizeEmail,
   sanitizeIdArray,
@@ -49,6 +64,36 @@ import {
   sanitizeSubjects,
   sanitizeText,
 } from '../utils/sanitize';
+
+const MAX_BATCH_OPS = 450;
+
+// Tracks active signed-in principal ID so legacy 1-arg helpers route to the right shard automatically
+let activeSessionPrincipalId = '';
+
+export function setActiveSessionPrincipalId(principalId: string): void {
+  activeSessionPrincipalId = principalId ? sanitizeId(principalId) : '';
+}
+
+export function clearSessionTenantRouting(): void {
+  activeSessionPrincipalId = '';
+}
+
+function resolveTenantPrincipalId(explicit?: string): string {
+  if (explicit && explicit.trim()) return sanitizeId(explicit);
+  return activeSessionPrincipalId;
+}
+
+type BatchOp = (batch: ReturnType<typeof writeBatch>) => void;
+
+async function commitOpsInBatches(targetDb: Firestore, ops: BatchOp[]): Promise<void> {
+  if (ops.length === 0) return;
+  for (let i = 0; i < ops.length; i += MAX_BATCH_OPS) {
+    const chunk = ops.slice(i, i + MAX_BATCH_OPS);
+    const batch = writeBatch(targetDb);
+    chunk.forEach((op) => op(batch));
+    await batch.commit();
+  }
+}
 
 export function timestampToMillis(val: unknown): number | null {
   if (!val) return null;
@@ -63,12 +108,66 @@ export function timestampToMillis(val: unknown): number | null {
   return null;
 }
 
+function areMarksEqual(a?: Record<string, number>, b?: Record<string, number>): boolean {
+  const ka = Object.keys(a || {});
+  const kb = Object.keys(b || {});
+  if (ka.length !== kb.length) return false;
+  return ka.every((k) => Number(a?.[k] ?? 0) === Number(b?.[k] ?? 0));
+}
+
+function areStringArraysEqual(a?: string[], b?: string[]): boolean {
+  const aa = a || [];
+  const bb = b || [];
+  if (aa.length !== bb.length) return false;
+  return aa.every((v, i) => v === bb[i]);
+}
+
+// Cuts Firestore student document storage size by ~50% on single-round classes
+// (getStudentRoundEntry reads top-level marks/attendance/remarks automatically for round 1)
+function compactRoundDataForStorage(
+  student: Pick<
+    StudentRecord,
+    'marks' | 'absentSubjects' | 'isOverallAbsent' | 'totalDays' | 'presentDays' | 'lateDays' | 'remarks' | 'roundData'
+  >
+): StudentRecord['roundData'] | undefined {
+  if (!student.roundData || typeof student.roundData !== 'object') return undefined;
+  const entries = Object.entries(student.roundData);
+  if (entries.length === 0) return undefined;
+
+  const nonEmptyEntries = entries.filter(([, rd], idx) => {
+    if (idx === 0) return true;
+    const hasMarks = rd.marks && Object.keys(rd.marks).length > 0;
+    const hasAbsent = (rd.absentSubjects && rd.absentSubjects.length > 0) || Boolean(rd.isOverallAbsent);
+    const hasAttendance =
+      (Number(rd.totalDays) || 0) > 0 || (Number(rd.presentDays) || 0) > 0 || (Number(rd.lateDays) || 0) > 0;
+    const hasRemarks = Boolean((rd.remarks || '').trim());
+    return hasMarks || hasAbsent || hasAttendance || hasRemarks;
+  });
+
+  if (nonEmptyEntries.length === 1) {
+    const [, only] = nonEmptyEntries[0];
+    const matchesTopLevel =
+      areMarksEqual(only.marks, student.marks) &&
+      areStringArraysEqual(only.absentSubjects, student.absentSubjects) &&
+      Boolean(only.isOverallAbsent) === Boolean(student.isOverallAbsent) &&
+      (Number(only.totalDays) || 0) === (Number(student.totalDays) || 0) &&
+      (Number(only.presentDays) || 0) === (Number(student.presentDays) || 0) &&
+      (Number(only.lateDays) || 0) === (Number(student.lateDays) || 0) &&
+      (only.remarks || '') === (student.remarks || '');
+    if (matchesTopLevel) {
+      return undefined;
+    }
+  }
+
+  return Object.fromEntries(nonEmptyEntries);
+}
+
 export function isStaffAccountDeactivated(user: StaffUser): boolean {
   return user.accountActive === false;
 }
 
 export function isStaffAccountExpired(user: StaffUser): boolean {
-  if (user.email.toLowerCase() === BOOTSTRAPPED_PRINCIPAL_EMAIL.toLowerCase()) return false;
+  if (isWebsiteOwnerEmail(user.email)) return false;
   const ms = timestampToMillis(user.expiresAt);
   if (ms === null) return false;
   return ms <= Date.now();
@@ -93,11 +192,77 @@ export function sanitizeId(raw: string): string {
   return cleaned || `id_${Date.now()}`;
 }
 
+export function getEffectivePrincipalId(user: StaffUser | null | undefined): string {
+  if (!user) return '';
+  if (user.role === 'principal') return user.uid;
+  return user.principalId || '';
+}
+
+export function getPrincipalCountsByShard(users: StaffUser[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  DATABASE_SHARDS.forEach((s) => {
+    counts[s] = 0;
+  });
+  users
+    .filter((u) => u.role === 'principal')
+    .forEach((u) => {
+      const dbId = normalizeDatabaseId(u.databaseId);
+      counts[dbId] = (counts[dbId] || 0) + 1;
+    });
+  return counts;
+}
+
+// Mirrors a lightweight RBAC user profile doc onto a non-primary shard so
+// security rules (`/databases/$(database)/documents/users/{uid}`) evaluate identically.
+async function mirrorUserProfileToShard(
+  userData: {
+    uid: string;
+    principalId: string;
+    databaseId: string;
+    email: string;
+    displayName: string;
+    academyName?: string;
+    role: UserRole;
+    inviteId?: string;
+    assignedClassIds: string[];
+    accountActive?: boolean;
+    validityDays?: number;
+    expiresAt?: Timestamp | null;
+  },
+  targetDatabaseId: string
+): Promise<void> {
+  const safeDbId = normalizeDatabaseId(targetDatabaseId);
+  if (safeDbId === PRIMARY_DATABASE_ID) return;
+  const targetDb = getDbById(safeDbId);
+  const safeUid = sanitizeId(userData.uid);
+  const payload: Record<string, unknown> = {
+    uid: safeUid,
+    principalId: sanitizeId(userData.principalId),
+    databaseId: safeDbId,
+    email: sanitizeEmail(userData.email, 120),
+    displayName: sanitizeText(userData.displayName, 80) || 'Staff',
+    role: userData.role,
+    assignedClassIds: sanitizeIdArray(userData.assignedClassIds, 20, 64),
+    accountActive: userData.accountActive !== false,
+    validityDays: sanitizeInt(userData.validityDays ?? 0, 0, 3650, 0),
+    expiresAt: userData.expiresAt ?? null,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (userData.academyName) {
+    payload.academyName = sanitizeText(userData.academyName, 120);
+  }
+  if (userData.inviteId) {
+    payload.inviteId = sanitizeId(userData.inviteId);
+  }
+  await setDoc(doc(targetDb, 'users', safeUid), payload);
+}
+
 export async function syncStaffUser(firebaseUser: User): Promise<StaffUser> {
   const email = (firebaseUser.email || '').toLowerCase().trim();
   const uid = firebaseUser.uid;
   const displayName = (firebaseUser.displayName || email.split('@')[0] || 'Staff').slice(0, 80);
-  const userRef = doc(db, 'users', uid);
+  const userRef = doc(primaryDb, 'users', uid);
 
   let existingSnap;
   try {
@@ -109,12 +274,12 @@ export async function syncStaffUser(firebaseUser: User): Promise<StaffUser> {
   const isBootstrapped =
     email === BOOTSTRAPPED_PRINCIPAL_EMAIL.toLowerCase() && firebaseUser.emailVerified;
 
-  // Check if an active, unexpired teacher invite exists for this email
+  // Check if an active, unexpired teacher invite exists on the primary database
   let matchingInvite: TeacherInvite | null = null;
   if (!isBootstrapped) {
     try {
       const inviteQuery = query(
-        collection(db, 'teacherInvites'),
+        collection(primaryDb, 'teacherInvites'),
         where('email', '==', email),
         limit(5)
       );
@@ -134,10 +299,15 @@ export async function syncStaffUser(firebaseUser: User): Promise<StaffUser> {
   }
 
   if (!existingSnap.exists()) {
-    const role = isBootstrapped ? 'principal' : matchingInvite ? 'teacher' : 'pending';
+    const role: UserRole = isBootstrapped ? 'principal' : matchingInvite ? 'teacher' : 'pending';
     const assignedClassIds = matchingInvite ? matchingInvite.assignedClassIds : [];
+    const ownerPrincipalId =
+      role === 'teacher' && matchingInvite?.principalId ? matchingInvite.principalId : uid;
+
     const payload: Record<string, unknown> = {
       uid,
+      principalId: ownerPrincipalId,
+      databaseId: PRIMARY_DATABASE_ID,
       email,
       displayName,
       role,
@@ -158,48 +328,78 @@ export async function syncStaffUser(firebaseUser: User): Promise<StaffUser> {
     try {
       await setDoc(userRef, payload);
       const created = await getDoc(userRef);
-      return created.data() as StaffUser;
+      const createdUser = created.data() as StaffUser;
+      const effPid = getEffectivePrincipalId(createdUser);
+      setActiveSessionPrincipalId(effPid);
+      registerPrincipalDatabase(effPid, createdUser.databaseId || PRIMARY_DATABASE_ID);
+      return createdUser;
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `users/${uid}`);
     }
   }
 
   const existingUser = existingSnap.data() as StaffUser;
+  const resolvedDbId = normalizeDatabaseId(existingUser.databaseId);
 
-  // Keep principal role intact; upgrade bootstrap principal once verified
+  // Register principal -> databaseId mapping immediately for dynamic routing
+  const effectivePid =
+    existingUser.role === 'principal' || isBootstrapped
+      ? uid
+      : existingUser.principalId || uid;
+  setActiveSessionPrincipalId(effectivePid);
+  registerPrincipalDatabase(effectivePid, resolvedDbId);
+
   if (existingUser.role === 'principal' || isBootstrapped) {
-    if (existingUser.role !== 'principal') {
+    const needsRoleUpgrade = existingUser.role !== 'principal';
+    const needsPrincipalId = !existingUser.principalId;
+    if (needsRoleUpgrade || needsPrincipalId) {
+      const updates: Record<string, unknown> = {
+        updatedAt: serverTimestamp(),
+      };
+      if (needsRoleUpgrade) updates.role = 'principal';
+      if (needsPrincipalId) updates.principalId = uid;
       try {
-        await updateDoc(userRef, {
-          role: 'principal',
-          updatedAt: serverTimestamp(),
-        });
+        await updateDoc(userRef, updates);
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
       }
-      return { ...existingUser, role: 'principal' };
+      return {
+        ...existingUser,
+        role: 'principal',
+        principalId: existingUser.principalId || uid,
+        databaseId: resolvedDbId,
+      };
     }
-    return existingUser;
+    return { ...existingUser, databaseId: resolvedDbId };
   }
 
-  // If account was manually deactivated or expired by Admin, return as-is so UI shows lockout screen
   if (isStaffAccountDeactivated(existingUser) || isStaffAccountExpired(existingUser)) {
-    return existingUser;
+    return { ...existingUser, databaseId: resolvedDbId };
   }
 
   if (matchingInvite) {
+    const invitePrincipalId = matchingInvite.principalId || existingUser.principalId || uid;
+    setActiveSessionPrincipalId(invitePrincipalId);
     const sameInvite = existingUser.inviteId === matchingInvite.id;
+    const samePrincipal = existingUser.principalId === invitePrincipalId;
     const sameClasses =
       JSON.stringify(existingUser.assignedClassIds) ===
       JSON.stringify(matchingInvite.assignedClassIds);
     const sameExpiry =
       timestampToMillis(existingUser.expiresAt) === timestampToMillis(matchingInvite.expiresAt);
 
-    if (existingUser.role !== 'teacher' || !sameInvite || !sameClasses || !sameExpiry) {
+    if (
+      existingUser.role !== 'teacher' ||
+      !sameInvite ||
+      !samePrincipal ||
+      !sameClasses ||
+      !sameExpiry
+    ) {
       try {
         const updates: Record<string, unknown> = {
           displayName,
           role: 'teacher',
+          principalId: invitePrincipalId,
           inviteId: matchingInvite.id,
           assignedClassIds: matchingInvite.assignedClassIds,
           updatedAt: serverTimestamp(),
@@ -215,6 +415,8 @@ export async function syncStaffUser(firebaseUser: User): Promise<StaffUser> {
           ...existingUser,
           displayName,
           role: 'teacher',
+          principalId: invitePrincipalId,
+          databaseId: resolvedDbId,
           inviteId: matchingInvite.id,
           assignedClassIds: matchingInvite.assignedClassIds,
           expiresAt: matchingInvite.expiresAt ?? existingUser.expiresAt,
@@ -224,109 +426,225 @@ export async function syncStaffUser(firebaseUser: User): Promise<StaffUser> {
         handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
       }
     }
-    return existingUser;
+    return { ...existingUser, databaseId: resolvedDbId };
   }
 
-  return existingUser;
-}
-
-export async function fetchSchoolConfig(): Promise<SchoolConfig> {
-  const ref = doc(db, 'schoolConfig', 'main');
-  try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      return snap.data() as SchoolConfig;
+  if (!existingUser.principalId) {
+    try {
+      await updateDoc(userRef, {
+        principalId: uid,
+        updatedAt: serverTimestamp(),
+      });
+      return { ...existingUser, principalId: uid, databaseId: resolvedDbId };
+    } catch {
+      return { ...existingUser, databaseId: resolvedDbId };
     }
-    return { ...DEFAULT_SCHOOL_CONFIG };
+  }
+
+  return { ...existingUser, databaseId: resolvedDbId };
+}
+
+export async function fetchSchoolConfig(
+  principalId: string,
+  options?: { allowLegacyOwnerFallback?: boolean; academyNameFallback?: string; databaseId?: string }
+): Promise<SchoolConfig> {
+  const safePrincipalId = sanitizeId(principalId);
+  try {
+    return await runWithQuotaFailover(
+      {
+        principalId: safePrincipalId,
+        databaseId: options?.databaseId,
+        operation: `get schoolConfig/${safePrincipalId}`,
+      },
+      async (targetDb) => {
+        const ref = doc(targetDb, 'schoolConfig', safePrincipalId);
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+          return snap.data() as SchoolConfig;
+        }
+
+        if (options?.allowLegacyOwnerFallback) {
+          try {
+            const legacySnap = await getDoc(doc(primaryDb, 'schoolConfig', 'main'));
+            if (legacySnap.exists()) {
+              return {
+                ...(legacySnap.data() as SchoolConfig),
+                principalId: safePrincipalId,
+              };
+            }
+          } catch {
+            // Ignore legacy fallback read error gracefully
+          }
+        }
+
+        return {
+          ...DEFAULT_SCHOOL_CONFIG,
+          principalId: safePrincipalId,
+          schoolName: options?.academyNameFallback?.trim() || DEFAULT_SCHOOL_CONFIG.schoolName,
+        };
+      }
+    );
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, 'schoolConfig/main');
+    handleFirestoreError(error, OperationType.GET, `schoolConfig/${safePrincipalId}`);
   }
 }
 
-export async function saveSchoolConfig(config: Omit<SchoolConfig, 'updatedAt'>): Promise<void> {
-  const ref = doc(db, 'schoolConfig', 'main');
+export async function saveSchoolConfig(
+  config: Omit<SchoolConfig, 'updatedAt'>,
+  principalId: string,
+  databaseIdOverride?: string
+): Promise<void> {
+  const safePrincipalId = sanitizeId(principalId);
+  const payload = {
+    principalId: safePrincipalId,
+    schoolName: sanitizeText(config.schoolName, 120) || 'School Name',
+    subtitle: sanitizeText(config.subtitle, 160),
+    address: sanitizeText(config.address, 240),
+    contact: sanitizeText(config.contact || '', 100),
+    reportTitle: sanitizeText(config.reportTitle, 120) || 'Result Card',
+    examSession: sanitizeText(config.examSession, 80),
+    logoDataUrl: sanitizeLogoUrl(config.logoDataUrl, 80000),
+    passingPercentage: sanitizeInt(config.passingPercentage, 1, 90, 33),
+    failStatusLabel: getFailStatusLabel(config.failStatusLabel),
+    failGradeLabel: getFailGradeLabel(config.failGradeLabel),
+    gradingScale: normalizeGradingScale(config.gradingScale).map((r) => ({
+      grade: sanitizeText(r.grade, 8) || 'E',
+      minPercent: sanitizeInt(r.minPercent, 0, 100, 33),
+    })),
+    globalResultsLocked: Boolean(config.globalResultsLocked),
+    principalSignatureLabel:
+      sanitizeText(config.principalSignatureLabel, 60) || 'Principal Signature',
+    teacherSignatureLabel:
+      sanitizeText(config.teacherSignatureLabel, 60) || 'Class Teacher Signature',
+    principalSignatureDataUrl: sanitizeLogoUrl(config.principalSignatureDataUrl || '', 60000),
+    teacherSignatureDataUrl: sanitizeLogoUrl(config.teacherSignatureDataUrl || '', 60000),
+    schoolStampDataUrl: sanitizeLogoUrl(config.schoolStampDataUrl || '', 60000),
+    cardTheme:
+      config.cardTheme === 'modern-blue' || config.cardTheme === 'formal-green'
+        ? config.cardTheme
+        : 'classic',
+    resultStyle:
+      config.resultStyle === 'compact' || config.resultStyle === 'transcript'
+        ? config.resultStyle
+        : 'standard',
+    updatedAt: serverTimestamp(),
+  };
+
   try {
-    await setDoc(ref, {
-      schoolName: sanitizeText(config.schoolName, 120) || 'School Name',
-      subtitle: sanitizeText(config.subtitle, 160),
-      address: sanitizeText(config.address, 240),
-      contact: sanitizeText(config.contact || '', 100),
-      reportTitle: sanitizeText(config.reportTitle, 120) || 'Result Card',
-      examSession: sanitizeText(config.examSession, 80),
-      logoDataUrl: sanitizeLogoUrl(config.logoDataUrl, 80000),
-      passingPercentage: sanitizeInt(config.passingPercentage, 1, 90, 33),
-      globalResultsLocked: Boolean(config.globalResultsLocked),
-      principalSignatureLabel:
-        sanitizeText(config.principalSignatureLabel, 60) || 'Principal Signature',
-      teacherSignatureLabel:
-        sanitizeText(config.teacherSignatureLabel, 60) || 'Class Teacher Signature',
-      updatedAt: serverTimestamp(),
-    });
+    await runWithQuotaFailover(
+      {
+        principalId: safePrincipalId,
+        databaseId: databaseIdOverride,
+        operation: `write schoolConfig/${safePrincipalId}`,
+      },
+      async (targetDb) => {
+        await setDoc(doc(targetDb, 'schoolConfig', safePrincipalId), payload);
+      }
+    );
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'schoolConfig/main');
+    handleFirestoreError(error, OperationType.WRITE, `schoolConfig/${safePrincipalId}`);
   }
 }
 
 export async function ensureInitialAcademySeed(user: StaffUser): Promise<boolean> {
   if (user.role !== 'principal') return false;
+  const safePrincipalId = sanitizeId(user.uid);
+  const isOwner = isWebsiteOwnerEmail(user.email);
 
-  const configRef = doc(db, 'schoolConfig', 'main');
-  let configSnap;
+  let configExists = false;
   try {
-    configSnap = await getDoc(configRef);
+    configExists = await runWithQuotaFailover(
+      { principalId: safePrincipalId, databaseId: user.databaseId, operation: `seed check schoolConfig/${safePrincipalId}` },
+      async (targetDb) => {
+        const snap = await getDoc(doc(targetDb, 'schoolConfig', safePrincipalId));
+        return snap.exists();
+      }
+    );
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, 'schoolConfig/main');
+    handleFirestoreError(error, OperationType.GET, `schoolConfig/${safePrincipalId}`);
   }
 
-  if (configSnap.exists()) return false;
+  if (configExists) return false;
 
-  // First-time Principal setup: save New Lahore Science Academy default config + Class 10th + sample student from card
-  await saveSchoolConfig(DEFAULT_SCHOOL_CONFIG);
-
-  const classId = 'class_10th';
-  const classRef = doc(db, 'classes', classId);
-  try {
-    const classSnap = await getDoc(classRef);
-    if (!classSnap.exists()) {
-      await setDoc(classRef, {
-        classKey: classId,
-        name: '10th',
-        section: 'Science',
-        examTitle: 'Monthly Student Personal Report',
-        passingPercentage: 33,
-        resultsLocked: false,
-        subjects: DEFAULT_ACADEMY_SUBJECTS,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      const sampleStudentRef = doc(db, 'classes', classId, 'students', 'stu_saqlain');
-      await setDoc(sampleStudentRef, {
-        classId,
-        rollNo: '101',
-        name: 'Saqlain',
-        fatherName: '',
-        totalDays: 26,
-        presentDays: 24,
-        lateDays: 1,
-        remarks: 'Good effort in science subjects. Focus on English & Math.',
-        marks: {
-          islamiat: 24,
-          urdu: 35,
-          english: 42,
-          pak_study: 22,
-          tarjama_quran: 24,
-          math: 38,
-          che_sci: 36,
-          phy_edu: 35,
-          bio_com_art: 34,
-        },
-        absentSubjects: [],
-        isOverallAbsent: false,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+  if (isOwner) {
+    try {
+      const legacySnap = await getDoc(doc(primaryDb, 'schoolConfig', 'main'));
+      if (legacySnap.exists()) {
+        const legacyData = legacySnap.data() as SchoolConfig;
+        await saveSchoolConfig(legacyData, safePrincipalId, user.databaseId);
+        return true;
+      }
+    } catch {
+      // Proceed with clean default seed below
     }
+  }
+
+  const academyTitle = (user.academyName || '').trim() || DEFAULT_SCHOOL_CONFIG.schoolName;
+  await saveSchoolConfig(
+    {
+      ...DEFAULT_SCHOOL_CONFIG,
+      schoolName: academyTitle,
+      subtitle: isOwner ? DEFAULT_SCHOOL_CONFIG.subtitle : 'Academic Progress Management',
+      address: isOwner ? DEFAULT_SCHOOL_CONFIG.address : '',
+      contact: isOwner ? DEFAULT_SCHOOL_CONFIG.contact : '',
+    },
+    safePrincipalId,
+    user.databaseId
+  );
+
+  const classId = sanitizeId(`class_10th_${safePrincipalId.slice(0, 8)}`).toLowerCase();
+  try {
+    await runWithQuotaFailover(
+      { principalId: safePrincipalId, databaseId: user.databaseId, operation: `seed class ${classId}` },
+      async (targetDb) => {
+        const classRef = doc(targetDb, 'classes', classId);
+        const classSnap = await getDoc(classRef);
+        if (classSnap.exists()) return;
+
+        const batch = writeBatch(targetDb);
+        batch.set(classRef, {
+          principalId: safePrincipalId,
+          classKey: classId,
+          name: '10th',
+          section: 'Science',
+          examTitle: 'Monthly Student Personal Report',
+          passingPercentage: 33,
+          resultsLocked: false,
+          subjects: DEFAULT_ACADEMY_SUBJECTS,
+          rounds: [{ id: 'round_1', label: 'Round 1', month: 'July' }],
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        batch.set(doc(targetDb, 'classes', classId, 'students', 'stu_sample_101'), {
+          principalId: safePrincipalId,
+          classId,
+          rollNo: '101',
+          name: 'Sample Student',
+          fatherName: '',
+          totalDays: 26,
+          presentDays: 24,
+          lateDays: 1,
+          remarks: 'Sample record — edit or delete anytime.',
+          marks: {
+            islamiat: 24,
+            urdu: 35,
+            english: 42,
+            pak_study: 22,
+            tarjama_quran: 24,
+            math: 38,
+            che_sci: 36,
+            phy_edu: 35,
+            bio_com_art: 34,
+          },
+          absentSubjects: [],
+          isOverallAbsent: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+      }
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `classes/${classId}`);
   }
@@ -335,11 +653,28 @@ export async function ensureInitialAcademySeed(user: StaffUser): Promise<boolean
 }
 
 export async function fetchClassesForUser(user: StaffUser): Promise<SchoolClass[]> {
+  const tenantPrincipalId = getEffectivePrincipalId(user);
+  if (user.databaseId) {
+    registerPrincipalDatabase(tenantPrincipalId, user.databaseId);
+  }
+
   if (user.role === 'principal') {
+    const safePrincipalId = sanitizeId(user.uid);
     try {
-      const q = query(collection(db, 'classes'), orderBy('name', 'asc'), limit(50));
-      const snap = await getDocs(q);
-      return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }));
+      return await runWithQuotaFailover(
+        { principalId: safePrincipalId, databaseId: user.databaseId, operation: 'list classes' },
+        async (targetDb) => {
+          const q = query(
+            collection(targetDb, 'classes'),
+            where('principalId', '==', safePrincipalId),
+            limit(50)
+          );
+          const snap = await getDocs(q);
+          return snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }))
+            .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+        }
+      );
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, 'classes');
     }
@@ -350,28 +685,91 @@ export async function fetchClassesForUser(user: StaffUser): Promise<SchoolClass[
     for (const cid of user.assignedClassIds.slice(0, 20)) {
       const safeId = sanitizeId(cid);
       try {
-        const snap = await getDoc(doc(db, 'classes', safeId));
-        if (snap.exists()) {
-          results.push({ id: snap.id, ...(snap.data() as Omit<SchoolClass, 'id'>) });
+        const cls = await runWithQuotaFailover(
+          { principalId: tenantPrincipalId, databaseId: user.databaseId, operation: `get classes/${safeId}` },
+          async (targetDb) => {
+            const snap = await getDoc(doc(targetDb, 'classes', safeId));
+            if (!snap.exists()) return null;
+            return { id: snap.id, ...(snap.data() as Omit<SchoolClass, 'id'>) };
+          }
+        );
+        if (cls && (!user.principalId || !cls.principalId || cls.principalId === user.principalId)) {
+          results.push(cls);
         }
       } catch (error) {
         handleFirestoreError(error, OperationType.GET, `classes/${safeId}`);
       }
     }
-    return results.sort((a, b) => a.name.localeCompare(b.name));
+    return results.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   }
 
   return [];
 }
 
+// Website Owner Admin Panel helper: loads ONE specific academy's isolated records from its assigned shard
+export async function fetchClassesAndStudentsForAdminBackup(
+  targetPrincipalId: string,
+  databaseIdOverride?: string
+): Promise<{
+  databaseId: string;
+  schoolConfig: SchoolConfig;
+  classes: SchoolClass[];
+  studentsByClass: Record<string, StudentRecord[]>;
+  teacherInvites: TeacherInvite[];
+}> {
+  const safePrincipalId = sanitizeId(targetPrincipalId);
+  const resolvedDbId = normalizeDatabaseId(
+    databaseIdOverride || getDatabaseIdForPrincipal(safePrincipalId)
+  );
+  const targetDb = getDbById(resolvedDbId);
+
+  const [schoolConfig, classesSnap, invitesSnap] = await Promise.all([
+    fetchSchoolConfig(safePrincipalId, { databaseId: resolvedDbId }),
+    getDocs(
+      query(collection(targetDb, 'classes'), where('principalId', '==', safePrincipalId), limit(50))
+    ),
+    getDocs(
+      query(
+        collection(targetDb, 'teacherInvites'),
+        where('principalId', '==', safePrincipalId),
+        limit(100)
+      )
+    ).catch(() => null),
+  ]);
+
+  const classes = classesSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+
+  const studentsByClass: Record<string, StudentRecord[]> = {};
+  await Promise.all(
+    classes.map(async (cls) => {
+      try {
+        studentsByClass[cls.id] = await fetchStudents(cls.id, safePrincipalId, resolvedDbId);
+      } catch {
+        studentsByClass[cls.id] = [];
+      }
+    })
+  );
+
+  const teacherInvites: TeacherInvite[] = invitesSnap
+    ? invitesSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TeacherInvite, 'id'>) }))
+    : [];
+
+  return { databaseId: resolvedDbId, schoolConfig, classes, studentsByClass, teacherInvites };
+}
+
 export async function createClass(
-  classData: Omit<SchoolClass, 'id' | 'classKey' | 'createdAt' | 'updatedAt'>
+  classData: Omit<SchoolClass, 'id' | 'classKey' | 'createdAt' | 'updatedAt'>,
+  principalId: string
 ): Promise<SchoolClass> {
+  const safePrincipalId = sanitizeId(principalId);
   const cleanName = sanitizeText(classData.name, 60) || 'Class';
   const cleanSection = sanitizeText(classData.section, 30);
-  const slug = sanitizeId(`class_${cleanName}_${cleanSection || Date.now()}`).toLowerCase();
+  const slug = sanitizeId(
+    `class_${safePrincipalId.slice(0, 6)}_${cleanName}_${cleanSection || Date.now()}`
+  ).toLowerCase();
   const classId = `${slug}_${Date.now().toString(36)}`.slice(0, 64);
-  const ref = doc(db, 'classes', classId);
   const cleanSubjects = sanitizeSubjects(classData.subjects, 15);
   const cleanRounds = sanitizeRounds(
     classData.rounds && classData.rounds.length > 0
@@ -380,6 +778,7 @@ export async function createClass(
     12
   );
   const payload = {
+    principalId: safePrincipalId,
     classKey: classId,
     name: cleanName,
     section: cleanSection,
@@ -387,15 +786,22 @@ export async function createClass(
     passingPercentage: sanitizeInt(classData.passingPercentage, 1, 90, 33),
     resultsLocked: Boolean(classData.resultsLocked),
     subjects: cleanSubjects.length > 0 ? cleanSubjects : DEFAULT_ACADEMY_SUBJECTS,
-    rounds: cleanRounds.length > 0 ? cleanRounds : [{ id: 'round_1', label: 'Round 1', month: 'July' }],
+    rounds:
+      cleanRounds.length > 0 ? cleanRounds : [{ id: 'round_1', label: 'Round 1', month: 'July' }],
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
   try {
-    await setDoc(ref, payload);
-    const snap = await getDoc(ref);
-    return { id: snap.id, ...(snap.data() as Omit<SchoolClass, 'id'>) };
+    return await runWithQuotaFailover(
+      { principalId: safePrincipalId, operation: `create classes/${classId}` },
+      async (targetDb) => {
+        const ref = doc(targetDb, 'classes', classId);
+        await setDoc(ref, payload);
+        const snap = await getDoc(ref);
+        return { id: snap.id, ...(snap.data() as Omit<SchoolClass, 'id'>) };
+      }
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `classes/${classId}`);
   }
@@ -408,10 +814,11 @@ export async function updateClass(
       SchoolClass,
       'name' | 'section' | 'examTitle' | 'passingPercentage' | 'resultsLocked' | 'subjects' | 'rounds'
     >
-  >
+  >,
+  principalId?: string
 ): Promise<void> {
   const safeClassId = sanitizeId(classId);
-  const ref = doc(db, 'classes', safeClassId);
+  const tenantId = resolveTenantPrincipalId(principalId);
   const sanitized: Record<string, unknown> = {
     updatedAt: serverTimestamp(),
   };
@@ -438,32 +845,70 @@ export async function updateClass(
     sanitized.rounds = sanitizeRounds(updates.rounds, 12);
   }
   try {
-    await updateDoc(ref, sanitized);
+    await runWithQuotaFailover(
+      { principalId: tenantId, operation: `update classes/${safeClassId}` },
+      async (targetDb) => {
+        await updateDoc(doc(targetDb, 'classes', safeClassId), sanitized);
+      }
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `classes/${safeClassId}`);
   }
 }
 
-export async function deleteClass(classId: string): Promise<void> {
+export async function deleteClass(classId: string, principalId: string): Promise<void> {
+  const safeClassId = sanitizeId(classId);
+  const safePrincipalId = sanitizeId(principalId);
   try {
-    const studentsSnap = await getDocs(query(collection(db, 'classes', classId, 'students'), limit(200)));
-    const batch = writeBatch(db);
-    studentsSnap.docs.forEach((d) => batch.delete(d.ref));
-    batch.delete(doc(db, 'classes', classId));
-    await batch.commit();
+    await runWithQuotaFailover(
+      { principalId: safePrincipalId, operation: `delete classes/${safeClassId}` },
+      async (targetDb) => {
+        const studentsSnap = await getDocs(
+          query(
+            collection(targetDb, 'classes', safeClassId, 'students'),
+            where('principalId', '==', safePrincipalId),
+            limit(300)
+          )
+        );
+        const ops: BatchOp[] = [
+          ...studentsSnap.docs.map((d) => (b: ReturnType<typeof writeBatch>) => b.delete(d.ref)),
+          (b) => b.delete(doc(targetDb, 'classes', safeClassId)),
+        ];
+        await commitOpsInBatches(targetDb, ops);
+      }
+    );
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `classes/${classId}`);
+    handleFirestoreError(error, OperationType.DELETE, `classes/${safeClassId}`);
   }
 }
 
-export async function fetchStudents(classId: string): Promise<StudentRecord[]> {
-  const path = `classes/${classId}/students`;
+export async function fetchStudents(
+  classId: string,
+  principalId: string,
+  databaseIdOverride?: string
+): Promise<StudentRecord[]> {
+  const safeClassId = sanitizeId(classId);
+  const safePrincipalId = sanitizeId(principalId);
+  const path = `classes/${safeClassId}/students`;
   try {
-    const q = query(collection(db, 'classes', classId, 'students'), limit(200));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<StudentRecord, 'id'>) }))
-      .sort((a, b) => a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true }));
+    return await runWithQuotaFailover(
+      {
+        principalId: safePrincipalId,
+        databaseId: databaseIdOverride,
+        operation: `list ${path}`,
+      },
+      async (targetDb) => {
+        const q = query(
+          collection(targetDb, 'classes', safeClassId, 'students'),
+          where('principalId', '==', safePrincipalId),
+          limit(300)
+        );
+        const snap = await getDocs(q);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<StudentRecord, 'id'>) }))
+          .sort((a, b) => a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true }));
+      }
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -471,13 +916,15 @@ export async function fetchStudents(classId: string): Promise<StudentRecord[]> {
 
 export async function addStudent(
   classId: string,
-  student: Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'>
+  student: Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'>,
+  principalId: string
 ): Promise<StudentRecord> {
   const safeClassId = sanitizeId(classId);
+  const safePrincipalId = sanitizeId(principalId);
   const studentId = `stu_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  const ref = doc(db, 'classes', safeClassId, 'students', studentId);
-  const cleanRoundData = sanitizeRoundData(student.roundData, 12);
+  const cleanRoundData = sanitizeRoundData(compactRoundDataForStorage(student), 12);
   const payload: Record<string, unknown> = {
+    principalId: safePrincipalId,
     classId: safeClassId,
     rollNo: sanitizeText(student.rollNo, 30) || '—',
     name: sanitizeText(student.name, 80) || 'Student',
@@ -497,28 +944,37 @@ export async function addStudent(
   }
 
   try {
-    await setDoc(ref, payload);
-    const snap = await getDoc(ref);
-    return { id: snap.id, ...(snap.data() as Omit<StudentRecord, 'id'>) };
+    return await runWithQuotaFailover(
+      { principalId: safePrincipalId, operation: `add student ${safeClassId}/${studentId}` },
+      async (targetDb) => {
+        const ref = doc(targetDb, 'classes', safeClassId, 'students', studentId);
+        await setDoc(ref, payload);
+        const snap = await getDoc(ref);
+        return { id: snap.id, ...(snap.data() as Omit<StudentRecord, 'id'>) };
+      }
+    );
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `classes/${safeClassId}/students/${studentId}`);
+    handleFirestoreError(
+      error,
+      OperationType.CREATE,
+      `classes/${safeClassId}/students/${studentId}`
+    );
   }
 }
 
 export async function addStudentsBatch(
   classId: string,
-  studentsList: Array<Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'>>
+  studentsList: Array<Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'>>,
+  principalId: string
 ): Promise<StudentRecord[]> {
   if (studentsList.length === 0) return [];
   const safeClassId = sanitizeId(classId);
-  const batch = writeBatch(db);
-  const createdLocal: StudentRecord[] = [];
+  const safePrincipalId = sanitizeId(principalId);
   const stamp = Date.now().toString(36);
 
-  studentsList.slice(0, 120).forEach((student, idx) => {
+  const prepared = studentsList.slice(0, 300).map((student, idx) => {
     const studentId = `stu_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`;
-    const ref = doc(db, 'classes', safeClassId, 'students', studentId);
-    const cleanRoundData = sanitizeRoundData(student.roundData, 12);
+    const cleanRoundData = sanitizeRoundData(compactRoundDataForStorage(student), 12);
     const cleanRoll = sanitizeText(student.rollNo, 30) || String(idx + 1);
     const cleanName = sanitizeText(student.name, 80) || 'Student';
     const cleanFather = sanitizeText(student.fatherName, 80);
@@ -529,6 +985,7 @@ export async function addStudentsBatch(
     const presentDays = sanitizeInt(student.presentDays, 0, 366, 0);
     const lateDays = sanitizeInt(student.lateDays, 0, 366, 0);
     const payload: Record<string, unknown> = {
+      principalId: safePrincipalId,
       classId: safeClassId,
       rollNo: cleanRoll,
       name: cleanName,
@@ -546,9 +1003,9 @@ export async function addStudentsBatch(
     if (cleanRoundData) {
       payload.roundData = cleanRoundData;
     }
-    batch.set(ref, payload);
-    createdLocal.push({
+    const local: StudentRecord = {
       id: studentId,
+      principalId: safePrincipalId,
       classId: safeClassId,
       rollNo: cleanRoll,
       name: cleanName,
@@ -561,12 +1018,21 @@ export async function addStudentsBatch(
       absentSubjects: cleanAbsent,
       isOverallAbsent: Boolean(student.isOverallAbsent),
       ...(cleanRoundData ? { roundData: cleanRoundData } : {}),
-    });
+    };
+    return { studentId, payload, local };
   });
 
   try {
-    await batch.commit();
-    return createdLocal;
+    await runWithQuotaFailover(
+      { principalId: safePrincipalId, operation: `batch add ${prepared.length} students` },
+      async (targetDb) => {
+        const ops: BatchOp[] = prepared.map((item) => (batch) => {
+          batch.set(doc(targetDb, 'classes', safeClassId, 'students', item.studentId), item.payload);
+        });
+        await commitOpsInBatches(targetDb, ops);
+      }
+    );
+    return prepared.map((p) => p.local);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `classes/${safeClassId}/students`);
   }
@@ -577,21 +1043,20 @@ export async function upsertStudentsForScanBatch(
   items: Array<{
     existingId?: string;
     student: Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'>;
-  }>
+  }>,
+  principalId: string
 ): Promise<StudentRecord[]> {
   if (items.length === 0) return [];
   const safeClassId = sanitizeId(classId);
-  const batch = writeBatch(db);
+  const safePrincipalId = sanitizeId(principalId);
   const stamp = Date.now().toString(36);
-  const resultList: StudentRecord[] = [];
 
-  items.slice(0, 150).forEach((entry, idx) => {
+  const prepared = items.slice(0, 300).map((entry, idx) => {
     const s = entry.student;
     const isUpdate = Boolean(entry.existingId);
     const studentId = entry.existingId
       ? sanitizeId(entry.existingId)
       : `stu_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`;
-    const ref = doc(db, 'classes', safeClassId, 'students', studentId);
 
     const cleanRoll = sanitizeText(s.rollNo, 30) || String(idx + 1);
     const cleanName = sanitizeText(s.name, 80) || 'Student';
@@ -599,7 +1064,7 @@ export async function upsertStudentsForScanBatch(
     const cleanRemarks = sanitizeText(s.remarks, 300);
     const cleanMarks = sanitizeMarksMap(s.marks, 15, 1000);
     const cleanAbsent = sanitizeIdArray(s.absentSubjects, 15, 60);
-    const cleanRoundData = sanitizeRoundData(s.roundData, 12);
+    const cleanRoundData = sanitizeRoundData(compactRoundDataForStorage(s), 12);
     const totalDays = sanitizeInt(s.totalDays, 0, 366, 0);
     const presentDays = sanitizeInt(s.presentDays, 0, 366, 0);
     const lateDays = sanitizeInt(s.lateDays, 0, 366, 0);
@@ -621,18 +1086,9 @@ export async function upsertStudentsForScanBatch(
       payload.roundData = cleanRoundData;
     }
 
-    if (isUpdate) {
-      batch.update(ref, payload);
-    } else {
-      batch.set(ref, {
-        classId: safeClassId,
-        ...payload,
-        createdAt: serverTimestamp(),
-      });
-    }
-
-    resultList.push({
+    const local: StudentRecord = {
       id: studentId,
+      principalId: safePrincipalId,
       classId: safeClassId,
       rollNo: cleanRoll,
       name: cleanName,
@@ -645,12 +1101,32 @@ export async function upsertStudentsForScanBatch(
       absentSubjects: cleanAbsent,
       isOverallAbsent: Boolean(s.isOverallAbsent),
       ...(cleanRoundData ? { roundData: cleanRoundData } : {}),
-    });
+    };
+
+    return { studentId, isUpdate, payload, local };
   });
 
   try {
-    await batch.commit();
-    return resultList;
+    await runWithQuotaFailover(
+      { principalId: safePrincipalId, operation: `batch upsert ${prepared.length} scan students` },
+      async (targetDb) => {
+        const ops: BatchOp[] = prepared.map((item) => (batch) => {
+          const ref = doc(targetDb, 'classes', safeClassId, 'students', item.studentId);
+          if (item.isUpdate) {
+            batch.update(ref, item.payload);
+          } else {
+            batch.set(ref, {
+              principalId: safePrincipalId,
+              classId: safeClassId,
+              ...item.payload,
+              createdAt: serverTimestamp(),
+            });
+          }
+        });
+        await commitOpsInBatches(targetDb, ops);
+      }
+    );
+    return prepared.map((p) => p.local);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `classes/${safeClassId}/students`);
   }
@@ -658,51 +1134,85 @@ export async function upsertStudentsForScanBatch(
 
 export async function saveStudentsBatch(
   classId: string,
-  students: StudentRecord[]
+  students: StudentRecord[],
+  principalId?: string
 ): Promise<void> {
   if (students.length === 0) return;
   const safeClassId = sanitizeId(classId);
+  const tenantId = resolveTenantPrincipalId(principalId || students[0]?.principalId);
   try {
-    const batch = writeBatch(db);
-    for (const s of students) {
-      const ref = doc(db, 'classes', safeClassId, 'students', sanitizeId(s.id));
-      const cleanRoundData = sanitizeRoundData(s.roundData, 12);
-      const updatePayload: Record<string, unknown> = {
-        rollNo: sanitizeText(s.rollNo, 30) || '—',
-        name: sanitizeText(s.name, 80) || 'Student',
-        fatherName: sanitizeText(s.fatherName, 80),
-        totalDays: sanitizeInt(s.totalDays, 0, 366, 0),
-        presentDays: sanitizeInt(s.presentDays, 0, 366, 0),
-        lateDays: sanitizeInt(s.lateDays, 0, 366, 0),
-        remarks: sanitizeText(s.remarks, 300),
-        marks: sanitizeMarksMap(s.marks, 15, 1000),
-        absentSubjects: sanitizeIdArray(s.absentSubjects, 15, 60),
-        isOverallAbsent: Boolean(s.isOverallAbsent),
-        updatedAt: serverTimestamp(),
-      };
-      if (cleanRoundData) {
-        updatePayload.roundData = cleanRoundData;
+    await runWithQuotaFailover(
+      { principalId: tenantId, operation: `batch save ${students.length} students` },
+      async (targetDb) => {
+        const ops: BatchOp[] = students.map((s) => (batch) => {
+          const ref = doc(targetDb, 'classes', safeClassId, 'students', sanitizeId(s.id));
+          const cleanRoundData = sanitizeRoundData(compactRoundDataForStorage(s), 12);
+          const updatePayload: Record<string, unknown> = {
+            rollNo: sanitizeText(s.rollNo, 30) || '—',
+            name: sanitizeText(s.name, 80) || 'Student',
+            fatherName: sanitizeText(s.fatherName, 80),
+            totalDays: sanitizeInt(s.totalDays, 0, 366, 0),
+            presentDays: sanitizeInt(s.presentDays, 0, 366, 0),
+            lateDays: sanitizeInt(s.lateDays, 0, 366, 0),
+            remarks: sanitizeText(s.remarks, 300),
+            marks: sanitizeMarksMap(s.marks, 15, 1000),
+            absentSubjects: sanitizeIdArray(s.absentSubjects, 15, 60),
+            isOverallAbsent: Boolean(s.isOverallAbsent),
+            updatedAt: serverTimestamp(),
+          };
+          if (cleanRoundData) {
+            updatePayload.roundData = cleanRoundData;
+          }
+          batch.update(ref, updatePayload);
+        });
+        await commitOpsInBatches(targetDb, ops);
       }
-      batch.update(ref, updatePayload);
-    }
-    await batch.commit();
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `classes/${safeClassId}/students`);
   }
 }
 
-export async function deleteStudent(classId: string, studentId: string): Promise<void> {
+export async function deleteStudent(
+  classId: string,
+  studentId: string,
+  principalId?: string
+): Promise<void> {
+  const safeClassId = sanitizeId(classId);
+  const safeStudentId = sanitizeId(studentId);
+  const tenantId = resolveTenantPrincipalId(principalId);
   try {
-    await deleteDoc(doc(db, 'classes', classId, 'students', studentId));
+    await runWithQuotaFailover(
+      { principalId: tenantId, operation: `delete student ${safeStudentId}` },
+      async (targetDb) => {
+        await deleteDoc(doc(targetDb, 'classes', safeClassId, 'students', safeStudentId));
+      }
+    );
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `classes/${classId}/students/${studentId}`);
+    handleFirestoreError(
+      error,
+      OperationType.DELETE,
+      `classes/${safeClassId}/students/${safeStudentId}`
+    );
   }
 }
 
-export async function fetchTeacherInvites(): Promise<TeacherInvite[]> {
+export async function fetchTeacherInvites(principalId: string): Promise<TeacherInvite[]> {
+  const safePrincipalId = sanitizeId(principalId);
   try {
-    const snap = await getDocs(query(collection(db, 'teacherInvites'), limit(100)));
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TeacherInvite, 'id'>) }));
+    return await runWithQuotaFailover(
+      { principalId: safePrincipalId, operation: 'list teacherInvites' },
+      async (targetDb) => {
+        const snap = await getDocs(
+          query(
+            collection(targetDb, 'teacherInvites'),
+            where('principalId', '==', safePrincipalId),
+            limit(100)
+          )
+        );
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TeacherInvite, 'id'>) }));
+      }
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'teacherInvites');
   }
@@ -711,11 +1221,13 @@ export async function fetchTeacherInvites(): Promise<TeacherInvite[]> {
 export async function createTeacherInvite(
   email: string,
   teacherName: string,
-  assignedClassIds: string[]
+  assignedClassIds: string[],
+  principalId: string
 ): Promise<TeacherInvite> {
+  const safePrincipalId = sanitizeId(principalId);
   const inviteId = `inv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  const ref = doc(db, 'teacherInvites', inviteId);
   const payload = {
+    principalId: safePrincipalId,
     email: sanitizeEmail(email, 120),
     teacherName: sanitizeText(teacherName, 80) || 'Teacher',
     assignedClassIds: sanitizeIdArray(assignedClassIds, 20, 64),
@@ -725,9 +1237,15 @@ export async function createTeacherInvite(
   };
 
   try {
-    await setDoc(ref, payload);
-    const snap = await getDoc(ref);
-    return { id: snap.id, ...(snap.data() as Omit<TeacherInvite, 'id'>) };
+    return await runWithQuotaFailover(
+      { principalId: safePrincipalId, operation: `create teacherInvites/${inviteId}` },
+      async (targetDb) => {
+        const ref = doc(targetDb, 'teacherInvites', inviteId);
+        await setDoc(ref, payload);
+        const snap = await getDoc(ref);
+        return { id: snap.id, ...(snap.data() as Omit<TeacherInvite, 'id'>) };
+      }
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `teacherInvites/${inviteId}`);
   }
@@ -735,10 +1253,11 @@ export async function createTeacherInvite(
 
 export async function updateTeacherInvite(
   inviteId: string,
-  updates: Partial<Pick<TeacherInvite, 'email' | 'teacherName' | 'assignedClassIds' | 'active'>>
+  updates: Partial<Pick<TeacherInvite, 'email' | 'teacherName' | 'assignedClassIds' | 'active'>>,
+  principalId?: string
 ): Promise<void> {
   const safeInviteId = sanitizeId(inviteId);
-  const ref = doc(db, 'teacherInvites', safeInviteId);
+  const tenantId = resolveTenantPrincipalId(principalId);
   const sanitized: Record<string, unknown> = {
     updatedAt: serverTimestamp(),
   };
@@ -749,33 +1268,59 @@ export async function updateTeacherInvite(
     sanitized.assignedClassIds = sanitizeIdArray(updates.assignedClassIds, 20, 64);
   if (typeof updates.active === 'boolean') sanitized.active = updates.active;
   try {
-    await updateDoc(ref, sanitized);
+    await runWithQuotaFailover(
+      { principalId: tenantId, operation: `update teacherInvites/${safeInviteId}` },
+      async (targetDb) => {
+        await updateDoc(doc(targetDb, 'teacherInvites', safeInviteId), sanitized);
+      }
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `teacherInvites/${safeInviteId}`);
   }
 }
 
-export async function deleteTeacherInvite(inviteId: string): Promise<void> {
+export async function deleteTeacherInvite(inviteId: string, principalId?: string): Promise<void> {
+  const safeInviteId = sanitizeId(inviteId);
+  const tenantId = resolveTenantPrincipalId(principalId);
   try {
-    await deleteDoc(doc(db, 'teacherInvites', inviteId));
+    await runWithQuotaFailover(
+      { principalId: tenantId, operation: `delete teacherInvites/${safeInviteId}` },
+      async (targetDb) => {
+        await deleteDoc(doc(targetDb, 'teacherInvites', safeInviteId));
+      }
+    );
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `teacherInvites/${inviteId}`);
+    handleFirestoreError(error, OperationType.DELETE, `teacherInvites/${safeInviteId}`);
   }
 }
 
-export async function fetchAllStaffUsers(): Promise<StaffUser[]> {
+// Regular Principal staff query: strictly scoped to their own principalId on primaryDb
+export async function fetchStaffUsersForPrincipal(principalId: string): Promise<StaffUser[]> {
+  const safePrincipalId = sanitizeId(principalId);
   try {
-    const snap = await getDocs(query(collection(db, 'users'), limit(100)));
+    const snap = await getDocs(
+      query(collection(primaryDb, 'users'), where('principalId', '==', safePrincipalId), limit(100))
+    );
     return snap.docs.map((d) => d.data() as StaffUser);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'users');
   }
 }
 
-// --- Hidden Admin Panel Lock (PBKDF2 salted hash in Firestore) ---
+// Strictly for Website Owner Admin Panel only
+export async function fetchAllStaffUsers(): Promise<StaffUser[]> {
+  try {
+    const snap = await getDocs(query(collection(primaryDb, 'users'), limit(200)));
+    return snap.docs.map((d) => d.data() as StaffUser);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'users');
+  }
+}
+
+// --- Hidden Admin Panel Lock (Website Owner only on primaryDb) ---
 
 export async function fetchAdminLock(): Promise<AdminLockDoc | null> {
-  const ref = doc(db, 'securityConfig', 'adminLock');
+  const ref = doc(primaryDb, 'securityConfig', 'adminLock');
   try {
     const snap = await getDoc(ref);
     if (!snap.exists()) return null;
@@ -791,7 +1336,7 @@ export async function saveAdminLock(lock: {
   iterations: number;
   updatedBy: string;
 }): Promise<void> {
-  const ref = doc(db, 'securityConfig', 'adminLock');
+  const ref = doc(primaryDb, 'securityConfig', 'adminLock');
   try {
     await setDoc(ref, {
       salt: lock.salt,
@@ -805,7 +1350,7 @@ export async function saveAdminLock(lock: {
   }
 }
 
-// --- Provision Email/Password Account with Days Limit (keeps Admin logged in) ---
+// --- Provision Email/Password Account with Auto-Sharded databaseId & Expiry ---
 
 export async function provisionStaffAccountWithExpiry(params: {
   email: string;
@@ -813,14 +1358,31 @@ export async function provisionStaffAccountWithExpiry(params: {
   displayName: string;
   academyName?: string;
   role: Extract<UserRole, 'teacher' | 'principal'>;
+  ownerPrincipalId?: string;
   assignedClassIds: string[];
   validityDays: number;
+  existingUsersForSharding?: StaffUser[];
 }): Promise<StaffUser> {
   const cleanEmail = sanitizeEmail(params.email, 120);
   const cleanName = sanitizeText(params.displayName, 80) || cleanEmail.split('@')[0];
   const cleanAcademy = sanitizeText(params.academyName || '', 120);
   const validityDays = sanitizeInt(params.validityDays, 0, 3650, 0);
   const expiresAt = computeExpiresAtFromDays(validityDays);
+
+  // Determine optimal target databaseId automatically (30 schools/shard or quota failover)
+  let assignedDatabaseId = PRIMARY_DATABASE_ID;
+  if (params.role === 'principal') {
+    const existingList =
+      params.existingUsersForSharding || (await fetchAllStaffUsers().catch(() => []));
+    const counts = getPrincipalCountsByShard(existingList);
+    assignedDatabaseId = selectTargetDatabaseForNewPrincipal(counts);
+  } else if (params.ownerPrincipalId) {
+    const ownerSnap = await getDoc(doc(primaryDb, 'users', sanitizeId(params.ownerPrincipalId))).catch(
+      () => null
+    );
+    const ownerDbId = ownerSnap?.exists() ? (ownerSnap.data() as StaffUser).databaseId : undefined;
+    assignedDatabaseId = normalizeDatabaseId(ownerDbId);
+  }
 
   const creatorAuth = getSecondaryCreatorAuth();
   let newUid = '';
@@ -830,7 +1392,7 @@ export async function provisionStaffAccountWithExpiry(params: {
     try {
       await updateProfile(cred.user, { displayName: cleanName });
     } catch {
-      // Optional profile display name sync
+      // Optional display name update
     }
   } finally {
     try {
@@ -840,9 +1402,14 @@ export async function provisionStaffAccountWithExpiry(params: {
     }
   }
 
-  const userRef = doc(db, 'users', newUid);
+  const resolvedPrincipalId =
+    params.role === 'principal' ? newUid : sanitizeId(params.ownerPrincipalId || newUid);
+
+  const userRef = doc(primaryDb, 'users', newUid);
   const payload: Record<string, unknown> = {
     uid: newUid,
+    principalId: resolvedPrincipalId,
+    databaseId: assignedDatabaseId,
     email: cleanEmail,
     displayName: cleanName,
     role: params.role,
@@ -860,6 +1427,28 @@ export async function provisionStaffAccountWithExpiry(params: {
 
   try {
     await setDoc(userRef, payload);
+    // Mirror user profile to target shard so identical security rules allow RBAC access there
+    if (assignedDatabaseId !== PRIMARY_DATABASE_ID) {
+      await mirrorUserProfileToShard(
+        {
+          uid: newUid,
+          principalId: resolvedPrincipalId,
+          databaseId: assignedDatabaseId,
+          email: cleanEmail,
+          displayName: cleanName,
+          academyName: cleanAcademy || undefined,
+          role: params.role,
+          assignedClassIds:
+            params.role === 'principal' ? [] : sanitizeIdArray(params.assignedClassIds, 20, 64),
+          accountActive: true,
+          validityDays,
+          expiresAt,
+        },
+        assignedDatabaseId
+      ).catch(() => {
+        // Gracefully note if shard isn't provisioned in Firebase Console yet; login still works on primary
+      });
+    }
     const snap = await getDoc(userRef);
     return snap.data() as StaffUser;
   } catch (error) {
@@ -872,6 +1461,8 @@ export async function updateStaffAccountAccess(
   updates: {
     academyName?: string;
     role?: UserRole;
+    principalId?: string;
+    databaseId?: string;
     assignedClassIds?: string[];
     accountActive?: boolean;
     validityDays?: number;
@@ -879,7 +1470,7 @@ export async function updateStaffAccountAccess(
   }
 ): Promise<void> {
   const safeUid = sanitizeId(uid);
-  const ref = doc(db, 'users', safeUid);
+  const ref = doc(primaryDb, 'users', safeUid);
   const sanitized: Record<string, unknown> = {
     updatedAt: serverTimestamp(),
   };
@@ -888,6 +1479,12 @@ export async function updateStaffAccountAccess(
   }
   if (updates.role === 'principal' || updates.role === 'teacher' || updates.role === 'pending') {
     sanitized.role = updates.role;
+  }
+  if (typeof updates.principalId === 'string' && updates.principalId.trim()) {
+    sanitized.principalId = sanitizeId(updates.principalId);
+  }
+  if (typeof updates.databaseId === 'string' && updates.databaseId.trim()) {
+    sanitized.databaseId = normalizeDatabaseId(updates.databaseId);
   }
   if (Array.isArray(updates.assignedClassIds)) {
     sanitized.assignedClassIds = sanitizeIdArray(updates.assignedClassIds, 20, 64);
@@ -909,9 +1506,301 @@ export async function updateStaffAccountAccess(
 }
 
 export async function deleteStaffUserRecord(uid: string): Promise<void> {
+  const safeUid = sanitizeId(uid);
   try {
-    await deleteDoc(doc(db, 'users', uid));
+    await deleteDoc(doc(primaryDb, 'users', safeUid));
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `users/${uid}`);
+    handleFirestoreError(error, OperationType.DELETE, `users/${safeUid}`);
   }
+}
+
+// --- Full Academy JSON Backup, Restore & Cross-Database Migration ---
+
+export async function buildAcademyBackupPayload(
+  targetPrincipalId: string,
+  academyNameFallback?: string,
+  databaseIdOverride?: string
+): Promise<AcademyBackupPayload> {
+  const safePrincipalId = sanitizeId(targetPrincipalId);
+  const data = await fetchClassesAndStudentsForAdminBackup(safePrincipalId, databaseIdOverride);
+  const { updatedAt: _u, ...cleanConfig } = data.schoolConfig;
+
+  const cleanClasses = data.classes.map(({ createdAt: _c, updatedAt: _cu, ...rest }) => rest);
+  const cleanStudentsByClass: AcademyBackupPayload['studentsByClass'] = {};
+  Object.entries(data.studentsByClass).forEach(([cid, list]) => {
+    cleanStudentsByClass[cid] = list.map(({ createdAt: _sc, updatedAt: _su, ...rest }) => rest);
+  });
+  const cleanInvites = data.teacherInvites.map(
+    ({ createdAt: _ic, updatedAt: _iu, ...rest }) => rest
+  );
+
+  return {
+    format: 'nl-academy-backup',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    principalId: safePrincipalId,
+    sourceDatabaseId: data.databaseId,
+    academyName: academyNameFallback?.trim() || cleanConfig.schoolName || 'Academy',
+    schoolConfig: cleanConfig,
+    classes: cleanClasses,
+    studentsByClass: cleanStudentsByClass,
+    teacherInvites: cleanInvites,
+  };
+}
+
+export async function restoreAcademyFromBackup(
+  payload: AcademyBackupPayload,
+  targetPrincipalId: string,
+  targetDatabaseId: string
+): Promise<{
+  databaseId: string;
+  classesRestored: number;
+  studentsRestored: number;
+  invitesRestored: number;
+}> {
+  const safePrincipalId = sanitizeId(targetPrincipalId);
+  const safeDbId = normalizeDatabaseId(targetDatabaseId);
+  const targetDb = getDbById(safeDbId);
+
+  // 1. Ensure user profiles for this principal & teachers are mirrored onto the target shard
+  if (safeDbId !== PRIMARY_DATABASE_ID) {
+    const tenantUsersSnap = await getDocs(
+      query(collection(primaryDb, 'users'), where('principalId', '==', safePrincipalId), limit(100))
+    ).catch(() => null);
+    if (tenantUsersSnap) {
+      for (const uDoc of tenantUsersSnap.docs) {
+        const u = uDoc.data() as StaffUser;
+        await mirrorUserProfileToShard(
+          {
+            uid: u.uid || uDoc.id,
+            principalId: safePrincipalId,
+            databaseId: safeDbId,
+            email: u.email,
+            displayName: u.displayName,
+            academyName: u.academyName,
+            role: u.role,
+            inviteId: u.inviteId,
+            assignedClassIds: u.assignedClassIds || [],
+            accountActive: u.accountActive,
+            validityDays: u.validityDays,
+            expiresAt: u.expiresAt ?? null,
+          },
+          safeDbId
+        );
+      }
+    }
+  }
+
+  // 2. Write schoolConfig/{principalId}
+  await saveSchoolConfig(payload.schoolConfig, safePrincipalId, safeDbId);
+
+  // 3. Batch-write classes, students, and teacherInvites
+  const ops: BatchOp[] = [];
+  let classesRestored = 0;
+  let studentsRestored = 0;
+  let invitesRestored = 0;
+
+  for (const cls of payload.classes) {
+    const safeClassId = sanitizeId(cls.id || cls.classKey);
+    const cleanSubjects = sanitizeSubjects(cls.subjects, 15);
+    const cleanRounds = sanitizeRounds(
+      cls.rounds && cls.rounds.length > 0
+        ? cls.rounds
+        : [{ id: 'round_1', label: 'Round 1', month: 'July' }],
+      12
+    );
+    ops.push((batch) => {
+      batch.set(doc(targetDb, 'classes', safeClassId), {
+        principalId: safePrincipalId,
+        classKey: safeClassId,
+        name: sanitizeText(cls.name, 60) || 'Class',
+        section: sanitizeText(cls.section, 30),
+        examTitle: sanitizeText(cls.examTitle, 100) || 'Monthly Report',
+        passingPercentage: sanitizeInt(cls.passingPercentage, 1, 90, 33),
+        resultsLocked: Boolean(cls.resultsLocked),
+        subjects: cleanSubjects.length > 0 ? cleanSubjects : DEFAULT_ACADEMY_SUBJECTS,
+        rounds: cleanRounds,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+    classesRestored += 1;
+
+    const stuList = payload.studentsByClass[cls.id] || payload.studentsByClass[safeClassId] || [];
+    for (const s of stuList.slice(0, 300)) {
+      const safeStuId = sanitizeId(s.id || `stu_${studentsRestored + 1}`);
+      const cleanRoundData = sanitizeRoundData(compactRoundDataForStorage(s), 12);
+      const stuPayload: Record<string, unknown> = {
+        principalId: safePrincipalId,
+        classId: safeClassId,
+        rollNo: sanitizeText(s.rollNo, 30) || '—',
+        name: sanitizeText(s.name, 80) || 'Student',
+        fatherName: sanitizeText(s.fatherName, 80),
+        totalDays: sanitizeInt(s.totalDays, 0, 366, 0),
+        presentDays: sanitizeInt(s.presentDays, 0, 366, 0),
+        lateDays: sanitizeInt(s.lateDays, 0, 366, 0),
+        remarks: sanitizeText(s.remarks, 300),
+        marks: sanitizeMarksMap(s.marks, 15, 1000),
+        absentSubjects: sanitizeIdArray(s.absentSubjects, 15, 60),
+        isOverallAbsent: Boolean(s.isOverallAbsent),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (cleanRoundData) {
+        stuPayload.roundData = cleanRoundData;
+      }
+      ops.push((batch) => {
+        batch.set(doc(targetDb, 'classes', safeClassId, 'students', safeStuId), stuPayload);
+      });
+      studentsRestored += 1;
+    }
+  }
+
+  for (const inv of payload.teacherInvites || []) {
+    const safeInvId = sanitizeId(inv.id || `inv_${invitesRestored + 1}`);
+    ops.push((batch) => {
+      batch.set(doc(targetDb, 'teacherInvites', safeInvId), {
+        principalId: safePrincipalId,
+        email: sanitizeEmail(inv.email, 120),
+        teacherName: sanitizeText(inv.teacherName, 80) || 'Teacher',
+        assignedClassIds: sanitizeIdArray(inv.assignedClassIds, 20, 64),
+        active: Boolean(inv.active),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+    invitesRestored += 1;
+  }
+
+  await commitOpsInBatches(targetDb, ops);
+
+  // 4. Update routing pointer on primaryDb users/{uid} docs
+  const usersSnap = await getDocs(
+    query(collection(primaryDb, 'users'), where('principalId', '==', safePrincipalId), limit(100))
+  ).catch(() => null);
+  if (usersSnap && usersSnap.docs.length > 0) {
+    const routeOps: BatchOp[] = usersSnap.docs.map((d) => (batch) => {
+      batch.update(d.ref, { databaseId: safeDbId, updatedAt: serverTimestamp() });
+    });
+    await commitOpsInBatches(primaryDb, routeOps);
+  }
+  registerPrincipalDatabase(safePrincipalId, safeDbId);
+
+  return { databaseId: safeDbId, classesRestored, studentsRestored, invitesRestored };
+}
+
+export async function migrateAcademyBetweenDatabases(
+  principalId: string,
+  targetDatabaseId: string,
+  sourceDatabaseId?: string
+): Promise<{
+  fromDatabaseId: string;
+  toDatabaseId: string;
+  classesMoved: number;
+  studentsMoved: number;
+  invitesMoved: number;
+}> {
+  const safePrincipalId = sanitizeId(principalId);
+  const toDbId = normalizeDatabaseId(targetDatabaseId);
+  const payload = await buildAcademyBackupPayload(safePrincipalId, undefined, sourceDatabaseId);
+  const result = await restoreAcademyFromBackup(payload, safePrincipalId, toDbId);
+  return {
+    fromDatabaseId: payload.sourceDatabaseId,
+    toDatabaseId: result.databaseId,
+    classesMoved: result.classesRestored,
+    studentsMoved: result.studentsRestored,
+    invitesMoved: result.invitesRestored,
+  };
+}
+
+// One-click Website Owner helper: stamps principalId onto legacy unowned docs on primaryDb
+export async function migrateLegacyDocsToOwner(ownerUid: string): Promise<{
+  schoolConfigMigrated: boolean;
+  classesUpdated: number;
+  studentsUpdated: number;
+  invitesUpdated: number;
+  usersUpdated: number;
+}> {
+  const safeOwnerUid = sanitizeId(ownerUid);
+  let schoolConfigMigrated = false;
+  let classesUpdated = 0;
+  let studentsUpdated = 0;
+  let invitesUpdated = 0;
+  let usersUpdated = 0;
+
+  const ownerConfigRef = doc(primaryDb, 'schoolConfig', safeOwnerUid);
+  const ownerConfigSnap = await getDoc(ownerConfigRef);
+  if (!ownerConfigSnap.exists()) {
+    const mainSnap = await getDoc(doc(primaryDb, 'schoolConfig', 'main'));
+    if (mainSnap.exists()) {
+      await saveSchoolConfig(mainSnap.data() as Omit<SchoolConfig, 'updatedAt'>, safeOwnerUid, PRIMARY_DATABASE_ID);
+      schoolConfigMigrated = true;
+    }
+  } else if (!ownerConfigSnap.data()?.principalId) {
+    await updateDoc(ownerConfigRef, {
+      principalId: safeOwnerUid,
+      updatedAt: serverTimestamp(),
+    });
+    schoolConfigMigrated = true;
+  }
+
+  const classesSnap = await getDocs(query(collection(primaryDb, 'classes'), limit(100)));
+  for (const clsDoc of classesSnap.docs) {
+    const clsData = clsDoc.data() as SchoolClass;
+    const targetOwner = clsData.principalId || safeOwnerUid;
+    if (!clsData.principalId) {
+      await updateDoc(clsDoc.ref, {
+        principalId: targetOwner,
+        updatedAt: serverTimestamp(),
+      });
+      classesUpdated += 1;
+    }
+    const stuSnap = await getDocs(
+      query(collection(primaryDb, 'classes', clsDoc.id, 'students'), limit(300))
+    );
+    const unownedStudents = stuSnap.docs.filter((s) => !s.data()?.principalId);
+    if (unownedStudents.length > 0) {
+      await commitOpsInBatches(
+        primaryDb,
+        unownedStudents.map((s) => (batch) => {
+          batch.update(s.ref, { principalId: targetOwner, updatedAt: serverTimestamp() });
+        })
+      );
+      studentsUpdated += unownedStudents.length;
+    }
+  }
+
+  const invitesSnap = await getDocs(query(collection(primaryDb, 'teacherInvites'), limit(100)));
+  for (const invDoc of invitesSnap.docs) {
+    if (!invDoc.data()?.principalId) {
+      await updateDoc(invDoc.ref, {
+        principalId: safeOwnerUid,
+        updatedAt: serverTimestamp(),
+      });
+      invitesUpdated += 1;
+    }
+  }
+
+  const usersSnap = await getDocs(query(collection(primaryDb, 'users'), limit(200)));
+  for (const uDoc of usersSnap.docs) {
+    const uData = uDoc.data() as StaffUser;
+    if (!uData.principalId || !uData.databaseId) {
+      const assignedPrincipalId =
+        uData.role === 'teacher' ? safeOwnerUid : uData.uid || uDoc.id;
+      await updateDoc(uDoc.ref, {
+        principalId: uData.principalId || assignedPrincipalId,
+        databaseId: uData.databaseId || PRIMARY_DATABASE_ID,
+        updatedAt: serverTimestamp(),
+      });
+      usersUpdated += 1;
+    }
+  }
+
+  return {
+    schoolConfigMigrated,
+    classesUpdated,
+    studentsUpdated,
+    invitesUpdated,
+    usersUpdated,
+  };
 }
