@@ -119,15 +119,16 @@ export function computeClassResults(
             ? Math.ceil((maxMarks * passingPct) / 100)
             : Math.max(0, Number(sub.passMarks) || Math.ceil((maxMarks * passingPct) / 100));
 
-        const isAbsent = entry.isOverallAbsent || entry.absentSubjects.includes(sub.id);
+        const isNotHeld = maxMarks === 0;
+        const isAbsent = !isNotHeld && (entry.isOverallAbsent || entry.absentSubjects.includes(sub.id));
         const rawMark = Number(entry.marks[sub.id] ?? 0);
-        const obtainedMarks = isAbsent ? 0 : Math.min(maxMarks, Math.max(0, rawMark));
+        const obtainedMarks = isNotHeld || isAbsent ? 0 : Math.min(maxMarks, Math.max(0, rawMark));
 
         rMax += maxMarks;
         rObt += obtainedMarks;
 
         const subPct = maxMarks > 0 ? (obtainedMarks / maxMarks) * 100 : 0;
-        const subPassed = !isAbsent && obtainedMarks >= passMarks;
+        const subPassed = isNotHeld ? true : !isAbsent && obtainedMarks >= passMarks;
 
         if (!subPassed) {
           rFailed.push(sub.name);
@@ -141,7 +142,7 @@ export function computeClassResults(
           obtainedMarks,
           isAbsent,
           percentage: Number(subPct.toFixed(1)),
-          grade: isAbsent ? 'ABS' : calculateGrade(subPct, passingPct),
+          grade: isNotHeld ? '—' : isAbsent ? 'ABS' : calculateGrade(subPct, passingPct),
           passed: subPassed,
         };
       });
@@ -182,10 +183,12 @@ export function computeClassResults(
       let subObtSum = 0;
       let subAbsentAll = true;
       let anyAbsent = false;
+      let heldRounds = 0;
 
       roundResults.forEach((rr) => {
         const d = rr.subjectDetails[subIdx];
-        if (!d) return;
+        if (!d || d.maxMarks === 0) return;
+        heldRounds += 1;
         subMaxSum += d.maxMarks;
         subObtSum += d.obtainedMarks;
         if (d.isAbsent) anyAbsent = true;
@@ -195,15 +198,18 @@ export function computeClassResults(
       totalMax += subMaxSum;
       totalObtained += subObtSum;
 
+      const isSubNotHeld = heldRounds === 0 || subMaxSum === 0;
       const subPct = subMaxSum > 0 ? (subObtSum / subMaxSum) * 100 : 0;
       const passThreshold = Math.ceil((subMaxSum * passingPct) / 100);
-      const subPassed = !subAbsentAll && subObtSum >= passThreshold;
+      const subPassed = isSubNotHeld ? true : !subAbsentAll && subObtSum >= passThreshold;
 
-      if (subAbsentAll && roundResults.length > 0) {
-        absentSubjectsList.push(sub.name);
-        failedSubjects.push(`${sub.name} (ABS)`);
-      } else if (!subPassed) {
-        failedSubjects.push(anyAbsent ? `${sub.name} (ABS/Low)` : sub.name);
+      if (!isSubNotHeld) {
+        if (subAbsentAll && roundResults.length > 0) {
+          absentSubjectsList.push(sub.name);
+          failedSubjects.push(`${sub.name} (ABS)`);
+        } else if (!subPassed) {
+          failedSubjects.push(anyAbsent ? `${sub.name} (ABS/Low)` : sub.name);
+        }
       }
 
       return {
@@ -212,9 +218,9 @@ export function computeClassResults(
         maxMarks: subMaxSum,
         passMarks: passThreshold,
         obtainedMarks: subObtSum,
-        isAbsent: subAbsentAll,
+        isAbsent: !isSubNotHeld && subAbsentAll,
         percentage: Number(subPct.toFixed(1)),
-        grade: subAbsentAll ? 'ABS' : calculateGrade(subPct, passingPct),
+        grade: isSubNotHeld ? '—' : subAbsentAll ? 'ABS' : calculateGrade(subPct, passingPct),
         passed: subPassed,
       };
     });

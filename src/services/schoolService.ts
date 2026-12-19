@@ -38,6 +38,17 @@ import type {
   TeacherInvite,
   UserRole,
 } from '../types/school';
+import {
+  sanitizeEmail,
+  sanitizeIdArray,
+  sanitizeInt,
+  sanitizeLogoUrl,
+  sanitizeMarksMap,
+  sanitizeRoundData,
+  sanitizeRounds,
+  sanitizeSubjects,
+  sanitizeText,
+} from '../utils/sanitize';
 
 export function timestampToMillis(val: unknown): number | null {
   if (!val) return null;
@@ -236,19 +247,19 @@ export async function saveSchoolConfig(config: Omit<SchoolConfig, 'updatedAt'>):
   const ref = doc(db, 'schoolConfig', 'main');
   try {
     await setDoc(ref, {
-      schoolName: config.schoolName.trim().slice(0, 120) || 'School Name',
-      subtitle: config.subtitle.trim().slice(0, 160),
-      address: config.address.trim().slice(0, 240),
-      contact: (config.contact || '').trim().slice(0, 100),
-      reportTitle: config.reportTitle.trim().slice(0, 120) || 'Result Card',
-      examSession: config.examSession.trim().slice(0, 80),
-      logoDataUrl: config.logoDataUrl.slice(0, 80000),
-      passingPercentage: Math.min(90, Math.max(1, Number(config.passingPercentage) || 33)),
+      schoolName: sanitizeText(config.schoolName, 120) || 'School Name',
+      subtitle: sanitizeText(config.subtitle, 160),
+      address: sanitizeText(config.address, 240),
+      contact: sanitizeText(config.contact || '', 100),
+      reportTitle: sanitizeText(config.reportTitle, 120) || 'Result Card',
+      examSession: sanitizeText(config.examSession, 80),
+      logoDataUrl: sanitizeLogoUrl(config.logoDataUrl, 80000),
+      passingPercentage: sanitizeInt(config.passingPercentage, 1, 90, 33),
       globalResultsLocked: Boolean(config.globalResultsLocked),
       principalSignatureLabel:
-        config.principalSignatureLabel.trim().slice(0, 60) || 'Principal Signature',
+        sanitizeText(config.principalSignatureLabel, 60) || 'Principal Signature',
       teacherSignatureLabel:
-        config.teacherSignatureLabel.trim().slice(0, 60) || 'Class Teacher Signature',
+        sanitizeText(config.teacherSignatureLabel, 60) || 'Class Teacher Signature',
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -356,21 +367,27 @@ export async function fetchClassesForUser(user: StaffUser): Promise<SchoolClass[
 export async function createClass(
   classData: Omit<SchoolClass, 'id' | 'classKey' | 'createdAt' | 'updatedAt'>
 ): Promise<SchoolClass> {
-  const slug = sanitizeId(`class_${classData.name}_${classData.section || Date.now()}`).toLowerCase();
+  const cleanName = sanitizeText(classData.name, 60) || 'Class';
+  const cleanSection = sanitizeText(classData.section, 30);
+  const slug = sanitizeId(`class_${cleanName}_${cleanSection || Date.now()}`).toLowerCase();
   const classId = `${slug}_${Date.now().toString(36)}`.slice(0, 64);
   const ref = doc(db, 'classes', classId);
+  const cleanSubjects = sanitizeSubjects(classData.subjects, 15);
+  const cleanRounds = sanitizeRounds(
+    classData.rounds && classData.rounds.length > 0
+      ? classData.rounds
+      : [{ id: 'round_1', label: 'Round 1', month: 'July' }],
+    12
+  );
   const payload = {
     classKey: classId,
-    name: classData.name.trim().slice(0, 60),
-    section: classData.section.trim().slice(0, 30),
-    examTitle: classData.examTitle.trim().slice(0, 100),
-    passingPercentage: Math.min(90, Math.max(1, Number(classData.passingPercentage) || 33)),
+    name: cleanName,
+    section: cleanSection,
+    examTitle: sanitizeText(classData.examTitle, 100) || 'Monthly Report',
+    passingPercentage: sanitizeInt(classData.passingPercentage, 1, 90, 33),
     resultsLocked: Boolean(classData.resultsLocked),
-    subjects: classData.subjects.slice(0, 15),
-    rounds: (classData.rounds && classData.rounds.length > 0
-      ? classData.rounds
-      : [{ id: 'round_1', label: 'Round 1', month: 'July' }]
-    ).slice(0, 12),
+    subjects: cleanSubjects.length > 0 ? cleanSubjects : DEFAULT_ACADEMY_SUBJECTS,
+    rounds: cleanRounds.length > 0 ? cleanRounds : [{ id: 'round_1', label: 'Round 1', month: 'July' }],
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -393,14 +410,37 @@ export async function updateClass(
     >
   >
 ): Promise<void> {
-  const ref = doc(db, 'classes', classId);
+  const safeClassId = sanitizeId(classId);
+  const ref = doc(db, 'classes', safeClassId);
+  const sanitized: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof updates.name === 'string') {
+    sanitized.name = sanitizeText(updates.name, 60) || 'Class';
+  }
+  if (typeof updates.section === 'string') {
+    sanitized.section = sanitizeText(updates.section, 30);
+  }
+  if (typeof updates.examTitle === 'string') {
+    sanitized.examTitle = sanitizeText(updates.examTitle, 100) || 'Monthly Report';
+  }
+  if (updates.passingPercentage !== undefined) {
+    sanitized.passingPercentage = sanitizeInt(updates.passingPercentage, 1, 90, 33);
+  }
+  if (typeof updates.resultsLocked === 'boolean') {
+    sanitized.resultsLocked = updates.resultsLocked;
+  }
+  if (updates.subjects !== undefined) {
+    const cleanSubs = sanitizeSubjects(updates.subjects, 15);
+    if (cleanSubs.length > 0) sanitized.subjects = cleanSubs;
+  }
+  if (updates.rounds !== undefined) {
+    sanitized.rounds = sanitizeRounds(updates.rounds, 12);
+  }
   try {
-    await updateDoc(ref, {
-      ...updates,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(ref, sanitized);
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `classes/${classId}`);
+    handleFirestoreError(error, OperationType.UPDATE, `classes/${safeClassId}`);
   }
 }
 
@@ -433,25 +473,27 @@ export async function addStudent(
   classId: string,
   student: Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'>
 ): Promise<StudentRecord> {
+  const safeClassId = sanitizeId(classId);
   const studentId = `stu_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  const ref = doc(db, 'classes', classId, 'students', studentId);
+  const ref = doc(db, 'classes', safeClassId, 'students', studentId);
+  const cleanRoundData = sanitizeRoundData(student.roundData, 12);
   const payload: Record<string, unknown> = {
-    classId,
-    rollNo: student.rollNo.trim().slice(0, 30),
-    name: student.name.trim().slice(0, 80),
-    fatherName: student.fatherName.trim().slice(0, 80),
-    totalDays: Math.min(366, Math.max(0, Number(student.totalDays) || 0)),
-    presentDays: Math.min(366, Math.max(0, Number(student.presentDays) || 0)),
-    lateDays: Math.min(366, Math.max(0, Number(student.lateDays) || 0)),
-    remarks: student.remarks.trim().slice(0, 300),
-    marks: student.marks,
-    absentSubjects: student.absentSubjects.slice(0, 15),
+    classId: safeClassId,
+    rollNo: sanitizeText(student.rollNo, 30) || '—',
+    name: sanitizeText(student.name, 80) || 'Student',
+    fatherName: sanitizeText(student.fatherName, 80),
+    totalDays: sanitizeInt(student.totalDays, 0, 366, 0),
+    presentDays: sanitizeInt(student.presentDays, 0, 366, 0),
+    lateDays: sanitizeInt(student.lateDays, 0, 366, 0),
+    remarks: sanitizeText(student.remarks, 300),
+    marks: sanitizeMarksMap(student.marks, 15, 1000),
+    absentSubjects: sanitizeIdArray(student.absentSubjects, 15, 60),
     isOverallAbsent: Boolean(student.isOverallAbsent),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
-  if (student.roundData) {
-    payload.roundData = student.roundData;
+  if (cleanRoundData) {
+    payload.roundData = cleanRoundData;
   }
 
   try {
@@ -459,7 +501,7 @@ export async function addStudent(
     const snap = await getDoc(ref);
     return { id: snap.id, ...(snap.data() as Omit<StudentRecord, 'id'>) };
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `classes/${classId}/students/${studentId}`);
+    handleFirestoreError(error, OperationType.CREATE, `classes/${safeClassId}/students/${studentId}`);
   }
 }
 
@@ -468,36 +510,57 @@ export async function addStudentsBatch(
   studentsList: Array<Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'>>
 ): Promise<StudentRecord[]> {
   if (studentsList.length === 0) return [];
+  const safeClassId = sanitizeId(classId);
   const batch = writeBatch(db);
   const createdLocal: StudentRecord[] = [];
   const stamp = Date.now().toString(36);
 
   studentsList.slice(0, 120).forEach((student, idx) => {
     const studentId = `stu_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`;
-    const ref = doc(db, 'classes', classId, 'students', studentId);
+    const ref = doc(db, 'classes', safeClassId, 'students', studentId);
+    const cleanRoundData = sanitizeRoundData(student.roundData, 12);
+    const cleanRoll = sanitizeText(student.rollNo, 30) || String(idx + 1);
+    const cleanName = sanitizeText(student.name, 80) || 'Student';
+    const cleanFather = sanitizeText(student.fatherName, 80);
+    const cleanRemarks = sanitizeText(student.remarks, 300);
+    const cleanMarks = sanitizeMarksMap(student.marks, 15, 1000);
+    const cleanAbsent = sanitizeIdArray(student.absentSubjects, 15, 60);
+    const totalDays = sanitizeInt(student.totalDays, 0, 366, 0);
+    const presentDays = sanitizeInt(student.presentDays, 0, 366, 0);
+    const lateDays = sanitizeInt(student.lateDays, 0, 366, 0);
     const payload: Record<string, unknown> = {
-      classId,
-      rollNo: student.rollNo.trim().slice(0, 30),
-      name: student.name.trim().slice(0, 80),
-      fatherName: student.fatherName.trim().slice(0, 80),
-      totalDays: Math.min(366, Math.max(0, Number(student.totalDays) || 0)),
-      presentDays: Math.min(366, Math.max(0, Number(student.presentDays) || 0)),
-      lateDays: Math.min(366, Math.max(0, Number(student.lateDays) || 0)),
-      remarks: student.remarks.trim().slice(0, 300),
-      marks: student.marks,
-      absentSubjects: student.absentSubjects.slice(0, 15),
+      classId: safeClassId,
+      rollNo: cleanRoll,
+      name: cleanName,
+      fatherName: cleanFather,
+      totalDays,
+      presentDays,
+      lateDays,
+      remarks: cleanRemarks,
+      marks: cleanMarks,
+      absentSubjects: cleanAbsent,
       isOverallAbsent: Boolean(student.isOverallAbsent),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    if (student.roundData) {
-      payload.roundData = student.roundData;
+    if (cleanRoundData) {
+      payload.roundData = cleanRoundData;
     }
     batch.set(ref, payload);
     createdLocal.push({
-      ...student,
       id: studentId,
-      classId,
+      classId: safeClassId,
+      rollNo: cleanRoll,
+      name: cleanName,
+      fatherName: cleanFather,
+      totalDays,
+      presentDays,
+      lateDays,
+      remarks: cleanRemarks,
+      marks: cleanMarks,
+      absentSubjects: cleanAbsent,
+      isOverallAbsent: Boolean(student.isOverallAbsent),
+      ...(cleanRoundData ? { roundData: cleanRoundData } : {}),
     });
   });
 
@@ -505,7 +568,91 @@ export async function addStudentsBatch(
     await batch.commit();
     return createdLocal;
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `classes/${classId}/students`);
+    handleFirestoreError(error, OperationType.CREATE, `classes/${safeClassId}/students`);
+  }
+}
+
+export async function upsertStudentsForScanBatch(
+  classId: string,
+  items: Array<{
+    existingId?: string;
+    student: Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'>;
+  }>
+): Promise<StudentRecord[]> {
+  if (items.length === 0) return [];
+  const safeClassId = sanitizeId(classId);
+  const batch = writeBatch(db);
+  const stamp = Date.now().toString(36);
+  const resultList: StudentRecord[] = [];
+
+  items.slice(0, 150).forEach((entry, idx) => {
+    const s = entry.student;
+    const isUpdate = Boolean(entry.existingId);
+    const studentId = entry.existingId
+      ? sanitizeId(entry.existingId)
+      : `stu_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`;
+    const ref = doc(db, 'classes', safeClassId, 'students', studentId);
+
+    const cleanRoll = sanitizeText(s.rollNo, 30) || String(idx + 1);
+    const cleanName = sanitizeText(s.name, 80) || 'Student';
+    const cleanFather = sanitizeText(s.fatherName, 80);
+    const cleanRemarks = sanitizeText(s.remarks, 300);
+    const cleanMarks = sanitizeMarksMap(s.marks, 15, 1000);
+    const cleanAbsent = sanitizeIdArray(s.absentSubjects, 15, 60);
+    const cleanRoundData = sanitizeRoundData(s.roundData, 12);
+    const totalDays = sanitizeInt(s.totalDays, 0, 366, 0);
+    const presentDays = sanitizeInt(s.presentDays, 0, 366, 0);
+    const lateDays = sanitizeInt(s.lateDays, 0, 366, 0);
+
+    const payload: Record<string, unknown> = {
+      rollNo: cleanRoll,
+      name: cleanName,
+      fatherName: cleanFather,
+      totalDays,
+      presentDays,
+      lateDays,
+      remarks: cleanRemarks,
+      marks: cleanMarks,
+      absentSubjects: cleanAbsent,
+      isOverallAbsent: Boolean(s.isOverallAbsent),
+      updatedAt: serverTimestamp(),
+    };
+    if (cleanRoundData) {
+      payload.roundData = cleanRoundData;
+    }
+
+    if (isUpdate) {
+      batch.update(ref, payload);
+    } else {
+      batch.set(ref, {
+        classId: safeClassId,
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    resultList.push({
+      id: studentId,
+      classId: safeClassId,
+      rollNo: cleanRoll,
+      name: cleanName,
+      fatherName: cleanFather,
+      totalDays,
+      presentDays,
+      lateDays,
+      remarks: cleanRemarks,
+      marks: cleanMarks,
+      absentSubjects: cleanAbsent,
+      isOverallAbsent: Boolean(s.isOverallAbsent),
+      ...(cleanRoundData ? { roundData: cleanRoundData } : {}),
+    });
+  });
+
+  try {
+    await batch.commit();
+    return resultList;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `classes/${safeClassId}/students`);
   }
 }
 
@@ -514,31 +661,33 @@ export async function saveStudentsBatch(
   students: StudentRecord[]
 ): Promise<void> {
   if (students.length === 0) return;
+  const safeClassId = sanitizeId(classId);
   try {
     const batch = writeBatch(db);
     for (const s of students) {
-      const ref = doc(db, 'classes', classId, 'students', s.id);
+      const ref = doc(db, 'classes', safeClassId, 'students', sanitizeId(s.id));
+      const cleanRoundData = sanitizeRoundData(s.roundData, 12);
       const updatePayload: Record<string, unknown> = {
-        rollNo: s.rollNo.trim().slice(0, 30) || '—',
-        name: s.name.trim().slice(0, 80) || 'Student',
-        fatherName: s.fatherName.trim().slice(0, 80),
-        totalDays: Math.min(366, Math.max(0, Number(s.totalDays) || 0)),
-        presentDays: Math.min(366, Math.max(0, Number(s.presentDays) || 0)),
-        lateDays: Math.min(366, Math.max(0, Number(s.lateDays) || 0)),
-        remarks: s.remarks.trim().slice(0, 300),
-        marks: s.marks,
-        absentSubjects: s.absentSubjects.slice(0, 15),
+        rollNo: sanitizeText(s.rollNo, 30) || '—',
+        name: sanitizeText(s.name, 80) || 'Student',
+        fatherName: sanitizeText(s.fatherName, 80),
+        totalDays: sanitizeInt(s.totalDays, 0, 366, 0),
+        presentDays: sanitizeInt(s.presentDays, 0, 366, 0),
+        lateDays: sanitizeInt(s.lateDays, 0, 366, 0),
+        remarks: sanitizeText(s.remarks, 300),
+        marks: sanitizeMarksMap(s.marks, 15, 1000),
+        absentSubjects: sanitizeIdArray(s.absentSubjects, 15, 60),
         isOverallAbsent: Boolean(s.isOverallAbsent),
         updatedAt: serverTimestamp(),
       };
-      if (s.roundData) {
-        updatePayload.roundData = s.roundData;
+      if (cleanRoundData) {
+        updatePayload.roundData = cleanRoundData;
       }
       batch.update(ref, updatePayload);
     }
     await batch.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `classes/${classId}/students`);
+    handleFirestoreError(error, OperationType.WRITE, `classes/${safeClassId}/students`);
   }
 }
 
@@ -567,9 +716,9 @@ export async function createTeacherInvite(
   const inviteId = `inv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const ref = doc(db, 'teacherInvites', inviteId);
   const payload = {
-    email: email.toLowerCase().trim().slice(0, 120),
-    teacherName: teacherName.trim().slice(0, 80),
-    assignedClassIds: assignedClassIds.slice(0, 20),
+    email: sanitizeEmail(email, 120),
+    teacherName: sanitizeText(teacherName, 80) || 'Teacher',
+    assignedClassIds: sanitizeIdArray(assignedClassIds, 20, 64),
     active: true,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -588,14 +737,21 @@ export async function updateTeacherInvite(
   inviteId: string,
   updates: Partial<Pick<TeacherInvite, 'email' | 'teacherName' | 'assignedClassIds' | 'active'>>
 ): Promise<void> {
-  const ref = doc(db, 'teacherInvites', inviteId);
+  const safeInviteId = sanitizeId(inviteId);
+  const ref = doc(db, 'teacherInvites', safeInviteId);
+  const sanitized: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof updates.email === 'string') sanitized.email = sanitizeEmail(updates.email, 120);
+  if (typeof updates.teacherName === 'string')
+    sanitized.teacherName = sanitizeText(updates.teacherName, 80) || 'Teacher';
+  if (Array.isArray(updates.assignedClassIds))
+    sanitized.assignedClassIds = sanitizeIdArray(updates.assignedClassIds, 20, 64);
+  if (typeof updates.active === 'boolean') sanitized.active = updates.active;
   try {
-    await updateDoc(ref, {
-      ...updates,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(ref, sanitized);
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `teacherInvites/${inviteId}`);
+    handleFirestoreError(error, OperationType.UPDATE, `teacherInvites/${safeInviteId}`);
   }
 }
 
@@ -660,10 +816,10 @@ export async function provisionStaffAccountWithExpiry(params: {
   assignedClassIds: string[];
   validityDays: number;
 }): Promise<StaffUser> {
-  const cleanEmail = params.email.toLowerCase().trim().slice(0, 120);
-  const cleanName = params.displayName.trim().slice(0, 80) || cleanEmail.split('@')[0];
-  const cleanAcademy = (params.academyName || '').trim().slice(0, 120);
-  const validityDays = Math.min(3650, Math.max(0, Math.floor(params.validityDays || 0)));
+  const cleanEmail = sanitizeEmail(params.email, 120);
+  const cleanName = sanitizeText(params.displayName, 80) || cleanEmail.split('@')[0];
+  const cleanAcademy = sanitizeText(params.academyName || '', 120);
+  const validityDays = sanitizeInt(params.validityDays, 0, 3650, 0);
   const expiresAt = computeExpiresAtFromDays(validityDays);
 
   const creatorAuth = getSecondaryCreatorAuth();
@@ -690,7 +846,8 @@ export async function provisionStaffAccountWithExpiry(params: {
     email: cleanEmail,
     displayName: cleanName,
     role: params.role,
-    assignedClassIds: params.role === 'principal' ? [] : params.assignedClassIds.slice(0, 20),
+    assignedClassIds:
+      params.role === 'principal' ? [] : sanitizeIdArray(params.assignedClassIds, 20, 64),
     accountActive: true,
     validityDays,
     expiresAt,
@@ -721,18 +878,33 @@ export async function updateStaffAccountAccess(
     expiresAt?: Timestamp | null;
   }
 ): Promise<void> {
-  const ref = doc(db, 'users', uid);
+  const safeUid = sanitizeId(uid);
+  const ref = doc(db, 'users', safeUid);
   const sanitized: Record<string, unknown> = {
-    ...updates,
     updatedAt: serverTimestamp(),
   };
   if (typeof updates.academyName === 'string') {
-    sanitized.academyName = updates.academyName.trim().slice(0, 120);
+    sanitized.academyName = sanitizeText(updates.academyName, 120);
+  }
+  if (updates.role === 'principal' || updates.role === 'teacher' || updates.role === 'pending') {
+    sanitized.role = updates.role;
+  }
+  if (Array.isArray(updates.assignedClassIds)) {
+    sanitized.assignedClassIds = sanitizeIdArray(updates.assignedClassIds, 20, 64);
+  }
+  if (typeof updates.accountActive === 'boolean') {
+    sanitized.accountActive = updates.accountActive;
+  }
+  if (updates.validityDays !== undefined) {
+    sanitized.validityDays = sanitizeInt(updates.validityDays, 0, 3650, 0);
+  }
+  if (updates.expiresAt !== undefined) {
+    sanitized.expiresAt = updates.expiresAt;
   }
   try {
     await updateDoc(ref, sanitized);
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+    handleFirestoreError(error, OperationType.UPDATE, `users/${safeUid}`);
   }
 }
 

@@ -114,6 +114,7 @@ service cloud.firestore {
         data.reportTitle is string && data.reportTitle.size() >= 1 && data.reportTitle.size() <= 120 &&
         data.examSession is string && data.examSession.size() <= 80 &&
         data.logoDataUrl is string && data.logoDataUrl.size() <= 80000 &&
+        (data.logoDataUrl == '' || data.logoDataUrl.matches('^(/assets/|https://|data:image/(png|jpeg|webp);base64,).*')) &&
         data.passingPercentage is number && data.passingPercentage >= 1 && data.passingPercentage <= 90 &&
         data.globalResultsLocked is bool &&
         data.principalSignatureLabel is string && data.principalSignatureLabel.size() >= 1 && data.principalSignatureLabel.size() <= 60 &&

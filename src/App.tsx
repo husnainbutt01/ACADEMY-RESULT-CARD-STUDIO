@@ -1,6 +1,7 @@
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import {
   ArrowLeft,
+  CheckCircle2,
   Download,
   Lock,
   LogOut,
@@ -15,12 +16,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { AccountActivitiesPanel } from './components/AccountActivitiesPanel';
 import { AccountSettingsPanel } from './components/AccountSettingsPanel';
+import { AIRegisterScanner } from './components/AIRegisterScanner';
 import { AnalyticsLists } from './components/AnalyticsLists';
 import { AuthGate } from './components/AuthGate';
 import { ClassMarksheet } from './components/ClassMarksheet';
 import { DashboardHome, type DashboardCardAction } from './components/DashboardHome';
 import { HiddenAdminPanel } from './components/HiddenAdminPanel';
-import { Method2ComingSoon } from './components/Method2ComingSoon';
 import { PrincipalPanel } from './components/PrincipalPanel';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAStatus';
 import { QuickClassModal } from './components/QuickClassModal';
@@ -50,6 +51,7 @@ import {
   syncStaffUser,
   updateClass,
   updateTeacherInvite,
+  upsertStudentsForScanBatch,
 } from './services/schoolService';
 import type {
   ActivityCategory,
@@ -89,6 +91,7 @@ import {
   savePendingOps,
 } from './utils/offlineStore';
 import { downloadClassBulkPdf, downloadSingleStudentPdf } from './utils/pdfExport';
+import { sanitizeLogoUrl } from './utils/sanitize';
 
 type WorkspaceTab =
   | 'dashboard'
@@ -170,8 +173,16 @@ export default function App() {
     target: 'all' | string;
   } | null>(null);
   const [showQuickClassModal, setShowQuickClassModal] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
   const logoTapRef = useRef(0);
   const logoTapTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    window.setTimeout(() => {
+      setToastMsg((curr) => (curr === msg ? null : curr));
+    }, 4000);
+  }, []);
 
   // Secret triggers for Hidden Admin Panel: #admin, #admin-panel, or /admin
   useEffect(() => {
@@ -486,7 +497,7 @@ export default function App() {
       uid: 'offline_local_user',
       email: 'offline@local.device',
       displayName: 'Offline Staff',
-      role: 'principal',
+      role: 'teacher',
       assignedClassIds: [],
     };
     setStaffUser(fallbackUser);
@@ -523,23 +534,58 @@ export default function App() {
 
   const canUseCloud = isOnline && !offlineModeActive && Boolean(auth.currentUser);
 
-  // Handlers with offline-first persistence
+  const assertPrincipalAccess = (actionLabel: string): boolean => {
+    if (isPrincipal) return true;
+    showToast(`Access denied: Sirf Principal ${actionLabel} kar sakte hain.`);
+    return false;
+  };
+
+  const assertCanMutateClass = (classId: string, allowLocked = false): boolean => {
+    if (isPrincipal) return true;
+    if (!staffUser || staffUser.role !== 'teacher') {
+      showToast('Access denied: Is action ke liye permission nahi hai.');
+      return false;
+    }
+    if (!staffUser.assignedClassIds.includes(classId)) {
+      showToast('Access denied: Ye class aap ko assigned nahi hai.');
+      return false;
+    }
+    if (!allowLocked) {
+      const targetCls = classes.find((c) => c.id === classId);
+      if (schoolConfig.globalResultsLocked) {
+        showToast('Locked: Master Lock ON hai — editing band hai.');
+        return false;
+      }
+      if (targetCls?.resultsLocked) {
+        showToast(`Locked: Class ${targetCls.name} locked hai.`);
+        return false;
+      }
+    }
+    return true;
+  };
+
+  // Handlers with offline-first persistence + role/lock enforcement
   const handleSaveSchoolConfig = async (cfg: Omit<SchoolConfig, 'updatedAt'>) => {
-    const nextCfg: SchoolConfig = { ...cfg };
+    if (!assertPrincipalAccess('school settings update')) return;
+    const safeCfg: Omit<SchoolConfig, 'updatedAt'> = {
+      ...cfg,
+      logoDataUrl: sanitizeLogoUrl(cfg.logoDataUrl, 80000),
+    };
+    const nextCfg: SchoolConfig = { ...safeCfg };
     setSchoolConfig(nextCfg);
     cacheSchoolConfig(nextCfg);
 
     if (canUseCloud) {
-      await saveSchoolConfig(cfg);
+      await saveSchoolConfig(safeCfg);
       markLastSyncedNow();
-      logAction('settings', 'Updated School Settings', `Updated branding for ${cfg.schoolName}`);
+      logAction('settings', 'Updated School Settings', `Updated branding for ${safeCfg.schoolName}`);
     } else {
-      const q = enqueuePendingOp('saveConfig', cfg);
+      const q = enqueuePendingOp('saveConfig', safeCfg);
       setPendingCount(q.length);
       logAction(
         'settings',
         'Updated School Settings',
-        `Saved offline for ${cfg.schoolName}`,
+        `Saved offline for ${safeCfg.schoolName}`,
         true
       );
     }
@@ -547,7 +593,11 @@ export default function App() {
 
   const handleCreateClass = async (
     cls: Omit<SchoolClass, 'id' | 'classKey' | 'createdAt' | 'updatedAt'>
-  ) => {
+  ): Promise<SchoolClass> => {
+    if (!isPrincipal) {
+      showToast('Access denied: Sirf Principal new class bana sakte hain.');
+      throw new Error('Unauthorized: Only Principal can create classes.');
+    }
     if (canUseCloud) {
       const created = await createClass(cls);
       const next = sortSchoolClasses([...classes, created]);
@@ -561,6 +611,7 @@ export default function App() {
       setActiveClassId(created.id);
       markLastSyncedNow();
       logAction('class', 'Created New Class', `Class ${created.name} ${created.section || ''}`);
+      return created;
     } else {
       const localId = `class_local_${Date.now().toString(36)}`;
       const localClass: SchoolClass = {
@@ -583,6 +634,7 @@ export default function App() {
         `Class ${localClass.name} device cache mein save hui.`,
         true
       );
+      return localClass;
     }
   };
 
@@ -595,40 +647,51 @@ export default function App() {
       >
     >
   ) => {
+    if (!assertCanMutateClass(classId)) return;
+
+    // Teachers may only modify subjects and rounds on unlocked assigned classes
+    const safeUpdates = isPrincipal
+      ? updates
+      : {
+          ...(updates.subjects !== undefined ? { subjects: updates.subjects } : {}),
+          ...(updates.rounds !== undefined ? { rounds: updates.rounds } : {}),
+        };
+    if (Object.keys(safeUpdates).length === 0) return;
+
     const targetCls = classes.find((c) => c.id === classId);
     const next = sortSchoolClasses(
-      classes.map((c) => (c.id === classId ? { ...c, ...updates } : c))
+      classes.map((c) => (c.id === classId ? { ...c, ...safeUpdates } : c))
     );
     setClasses(next);
     cacheClasses(next);
 
     if (canUseCloud) {
-      await updateClass(classId, updates);
+      await updateClass(classId, safeUpdates);
       markLastSyncedNow();
     } else {
-      const q = enqueuePendingOp('updateClass', { classId, updates });
+      const q = enqueuePendingOp('updateClass', { classId, updates: safeUpdates });
       setPendingCount(q.length);
     }
 
-    if (typeof updates.resultsLocked === 'boolean') {
+    if (typeof safeUpdates.resultsLocked === 'boolean') {
       logAction(
         'result',
-        updates.resultsLocked ? 'Result Locked (Band)' : 'Result Unlocked (Open)',
+        safeUpdates.resultsLocked ? 'Result Locked (Band)' : 'Result Unlocked (Open)',
         `Class ${targetCls?.name || classId}`,
         !canUseCloud
       );
-    } else if (updates.rounds) {
+    } else if (safeUpdates.rounds) {
       logAction(
         'class',
         'Updated Assessment Rounds',
-        `Class ${targetCls?.name || classId} · ${updates.rounds.length} rounds`,
+        `Class ${targetCls?.name || classId} · ${safeUpdates.rounds.length} rounds`,
         !canUseCloud
       );
-    } else if (updates.subjects) {
+    } else if (safeUpdates.subjects) {
       logAction(
         'class',
         'Updated Subjects',
-        `Class ${targetCls?.name || classId} · ${updates.subjects.length} subjects`,
+        `Class ${targetCls?.name || classId} · ${safeUpdates.subjects.length} subjects`,
         !canUseCloud
       );
     }
@@ -645,6 +708,7 @@ export default function App() {
   };
 
   const handleDeleteClass = async (classId: string) => {
+    if (!assertPrincipalAccess('class delete')) return;
     const targetCls = classes.find((c) => c.id === classId);
     const remaining = classes.filter((c) => c.id !== classId);
     setClasses(remaining);
@@ -672,7 +736,7 @@ export default function App() {
   const handleAddStudent = async (
     studentData: Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'>
   ) => {
-    if (!activeClassId) return;
+    if (!activeClassId || !assertCanMutateClass(activeClassId)) return;
     const clsName = activeClass?.name || activeClassId;
 
     if (canUseCloud) {
@@ -713,7 +777,7 @@ export default function App() {
   const handleAddStudentsBatch = async (
     studentsList: Array<Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'>>
   ) => {
-    if (!activeClassId || studentsList.length === 0) return;
+    if (!activeClassId || studentsList.length === 0 || !assertCanMutateClass(activeClassId)) return;
     const clsName = activeClass?.name || activeClassId;
 
     if (canUseCloud) {
@@ -755,7 +819,7 @@ export default function App() {
   };
 
   const handleSaveStudents = async (updatedSubset: StudentRecord[]) => {
-    if (!activeClassId) return;
+    if (!activeClassId || !assertCanMutateClass(activeClassId)) return;
     const updatedMap = new Map(updatedSubset.map((s) => [s.id, s]));
     setStudentsByClass((prev) => {
       const nextList = (prev[activeClassId] || [])
@@ -784,8 +848,77 @@ export default function App() {
     );
   };
 
+  const handleSaveScannedBatch = async (
+    classId: string,
+    roundLabel: string,
+    items: Array<{
+      existingId?: string;
+      student: Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'>;
+    }>
+  ) => {
+    if (items.length === 0) return;
+    if (!assertCanMutateClass(classId)) {
+      throw new Error('Unauthorized or class is locked.');
+    }
+    const targetCls = classes.find((c) => c.id === classId);
+    const clsName = targetCls?.name || classId;
+
+    if (canUseCloud) {
+      const saved = await upsertStudentsForScanBatch(classId, items);
+      setStudentsByClass((prev) => {
+        const existingList = prev[classId] || [];
+        const byId = new Map(existingList.map((s) => [s.id, s]));
+        for (const row of saved) {
+          byId.set(row.id, row);
+        }
+        const merged = Array.from(byId.values()).sort((a, b) =>
+          a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
+        );
+        cacheStudentsForClass(classId, merged);
+        return { ...prev, [classId]: merged };
+      });
+      markLastSyncedNow();
+    } else {
+      const stamp = Date.now().toString(36);
+      const localRows: StudentRecord[] = items.map((entry, idx) => ({
+        ...entry.student,
+        id: entry.existingId || `stu_local_${stamp}_${idx}`,
+        classId,
+      }));
+      setStudentsByClass((prev) => {
+        const existingList = prev[classId] || [];
+        const byId = new Map(existingList.map((s) => [s.id, s]));
+        for (const row of localRows) {
+          byId.set(row.id, row);
+        }
+        const merged = Array.from(byId.values()).sort((a, b) =>
+          a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
+        );
+        cacheStudentsForClass(classId, merged);
+        return { ...prev, [classId]: merged };
+      });
+      const existingToSave = localRows.filter((r) => items.some((i) => i.existingId === r.id));
+      const newToAdd = items.filter((i) => !i.existingId);
+      if (existingToSave.length > 0) {
+        enqueuePendingOp('saveStudents', { classId, students: existingToSave });
+      }
+      for (const n of newToAdd) {
+        enqueuePendingOp('addStudent', { classId, student: n.student });
+      }
+      setPendingCount(loadPendingOps().length);
+    }
+
+    logAction(
+      'marks',
+      'AI Register Scan Saved',
+      `${items.length} students saved to Class ${clsName} (${roundLabel})`,
+      !canUseCloud
+    );
+    showToast(`${items.length} students saved to Class ${clsName} (${roundLabel})!`);
+  };
+
   const handleDeleteStudent = async (studentId: string) => {
-    if (!activeClassId) return;
+    if (!activeClassId || !assertCanMutateClass(activeClassId)) return;
     const stu = (studentsByClass[activeClassId] || []).find((s) => s.id === studentId);
     setStudentsByClass((prev) => {
       const nextList = (prev[activeClassId] || []).filter((s) => s.id !== studentId);
@@ -814,6 +947,7 @@ export default function App() {
     teacherName: string,
     assignedClassIds: string[]
   ) => {
+    if (!assertPrincipalAccess('teacher invite create')) return;
     const created = await createTeacherInvite(email, teacherName, assignedClassIds);
     const next = [...teacherInvites, created];
     setTeacherInvites(next);
@@ -825,6 +959,7 @@ export default function App() {
     inviteId: string,
     updates: Partial<Pick<TeacherInvite, 'email' | 'teacherName' | 'assignedClassIds' | 'active'>>
   ) => {
+    if (!assertPrincipalAccess('teacher invite update')) return;
     await updateTeacherInvite(inviteId, updates);
     const next = teacherInvites.map((inv) => (inv.id === inviteId ? { ...inv, ...updates } : inv));
     setTeacherInvites(next);
@@ -833,6 +968,7 @@ export default function App() {
   };
 
   const handleDeleteInvite = async (inviteId: string) => {
+    if (!assertPrincipalAccess('teacher invite delete')) return;
     const target = teacherInvites.find((i) => i.id === inviteId);
     await deleteTeacherInvite(inviteId);
     const next = teacherInvites.filter((inv) => inv.id !== inviteId);
@@ -948,7 +1084,7 @@ export default function App() {
             className="flex items-center gap-2.5 text-left min-w-0 shrink-0"
           >
             <img
-              src={schoolConfig.logoDataUrl || DEFAULT_CREST_PATH}
+              src={sanitizeLogoUrl(schoolConfig.logoDataUrl) || DEFAULT_CREST_PATH}
               alt="Logo"
               referrerPolicy="no-referrer"
               className="w-8 h-8 object-contain rounded-lg border border-slate-200 bg-white p-0.5 shrink-0"
@@ -1325,9 +1461,19 @@ export default function App() {
             onBackToDashboard={() => setActiveTab('dashboard')}
           />
         ) : activeTab === 'method2' ? (
-          <Method2ComingSoon
+          <AIRegisterScanner
+            schoolConfig={schoolConfig}
+            classes={classes}
+            studentsByClass={studentsByClass}
+            isPrincipal={isPrincipal}
             onBackToDashboard={() => setActiveTab('dashboard')}
-            onOpenMethod1={() => setActiveTab('select-class')}
+            onCreateClass={handleCreateClass}
+            onUpdateClassMeta={(cid, updates) => handleUpdateClass(cid, updates)}
+            onSaveScannedBatch={handleSaveScannedBatch}
+            onRedirectToSaved={(cid) => {
+              setActiveClassId(cid);
+              setActiveTab('saved');
+            }}
           />
         ) : activeTab === 'saved' ? (
           <SavedResultsPanel
@@ -1406,7 +1552,9 @@ export default function App() {
               initialSectionTab={principalInitialTab}
               onBackToDashboard={() => setActiveTab('dashboard')}
               onSaveSchoolConfig={handleSaveSchoolConfig}
-              onCreateClass={handleCreateClass}
+              onCreateClass={async (cls) => {
+                await handleCreateClass(cls);
+              }}
               onUpdateClass={handleUpdateClass}
               onDeleteClass={handleDeleteClass}
               onCreateInvite={handleCreateInvite}
@@ -1503,13 +1651,26 @@ export default function App() {
         onSyncNow={canUseCloud ? syncPendingOps : undefined}
       />
 
+      {/* Success Toast Notification */}
+      {toastMsg && (
+        <div
+          role="status"
+          className="no-print fixed bottom-6 right-6 z-50 flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-slate-900 text-white text-xs sm:text-sm font-bold shadow-xl border border-emerald-500/40"
+        >
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{toastMsg}</span>
+        </div>
+      )}
+
       {/* Quick Class Creation Modal */}
       {showQuickClassModal && isPrincipal && (
         <QuickClassModal
           existingClasses={classes}
           currentClass={activeClass}
           onClose={() => setShowQuickClassModal(false)}
-          onCreateClass={handleCreateClass}
+          onCreateClass={async (cls) => {
+            await handleCreateClass(cls);
+          }}
         />
       )}
 

@@ -2,6 +2,7 @@ import {
   ClipboardCheck,
   ClipboardList,
   FileText,
+  ScanLine,
   Settings,
   UserCog,
 } from 'lucide-react';
@@ -75,7 +76,7 @@ export function DashboardHome({
           </div>
         </button>
 
-        {/* Card 2: Generate Result — Method 2 (Coming Soon) (Lime -> Green) */}
+        {/* Card 2: Generate Result - AI Register Scanner (Lime -> Green) */}
         <button
           type="button"
           onClick={() => onNavigate('method2')}
@@ -89,14 +90,14 @@ export function DashboardHome({
             className="pointer-events-none absolute -right-12 -top-12 w-48 h-48 rounded-full bg-white/10 group-hover:scale-110 transition-transform duration-300"
           />
           <div className="relative z-10 w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-sm flex items-center justify-center shadow-inner">
-            <FileText className="w-7 h-7 text-white" strokeWidth={2.2} />
+            <ScanLine className="w-7 h-7 text-white" strokeWidth={2.2} />
           </div>
           <div className="relative z-10 mt-6">
             <h2 className="text-2xl sm:text-[26px] font-extrabold tracking-tight leading-tight">
-              Generate Result
+              Generate Result - AI Register Scanner
             </h2>
             <p className="text-sm sm:text-[15px] text-white/90 font-medium mt-1">
-              Method 2 (Coming Soon)
+              Scan Register Photo &amp; Auto-Extract Marks
             </p>
           </div>
         </button>
