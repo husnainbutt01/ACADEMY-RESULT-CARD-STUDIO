@@ -1,8 +1,8 @@
 import { jsPDF } from 'jspdf';
 import { DEFAULT_CREST_PATH } from '../firebase';
 import type { ComputedStudentResult, SchoolClass, SchoolConfig } from '../types/school';
-import { formatGradeScaleDisplay, getFailStatusLabel } from './calculations';
-import { resolveCardTheme, resolveResultStyle } from './cardThemes';
+import { resolveCardTheme } from './cardThemes';
+import { buildPersonalReportData, formatReportNumber } from './personalReportRows';
 
 interface LoadedPdfImage {
   dataUrl: string;
@@ -107,748 +107,269 @@ export async function preloadCardAssets(schoolConfig: SchoolConfig): Promise<Car
   return { logo, teacherSig, schoolStamp, principalSig };
 }
 
-function drawStudentCardOnPage(
+function drawPersonalReportLandscapePage(
   doc: jsPDF,
   schoolConfig: SchoolConfig,
   schoolClass: SchoolClass,
-  res: ComputedStudentResult,
-  assets: CardAssets
+  res: ComputedStudentResult
 ) {
-  const pageW = 210;
-  const pageH = 297;
-  const margin = 10;
-  const contentW = pageW - margin * 2;
-  const isMultiRound = res.roundResults.length > 1;
-  const theme = resolveCardTheme(schoolConfig.cardTheme);
-  const style = resolveResultStyle(schoolConfig.resultStyle);
-  const passingPct = Number.isFinite(schoolClass.passingPercentage)
-    ? schoolClass.passingPercentage
-    : Number.isFinite(schoolConfig.passingPercentage)
-      ? schoolConfig.passingPercentage
-      : 33;
-  const failStatusText = getFailStatusLabel(schoolConfig.failStatusLabel);
-  const overallDisplayStatus =
-    res.displayStatusLabel || (res.statusLabel === 'FAIL' ? failStatusText : res.statusLabel);
-  const compactSubFail = failStatusText.length > 7 ? failStatusText.slice(0, 6) : failStatusText;
-
-  // Outer institutional frame with selected theme colors
-  doc.setDrawColor(...theme.pdfPrimary);
-  doc.setLineWidth(0.8);
-  doc.rect(margin, margin, contentW, pageH - margin * 2);
-
-  doc.setDrawColor(...theme.pdfInnerBorder);
-  doc.setLineWidth(0.3);
-  doc.rect(margin + 1.6, margin + 1.6, contentW - 3.2, pageH - margin * 2 - 3.2);
-
-  // Top accent strip
-  doc.setFillColor(...theme.pdfPrimary);
-  doc.rect(margin + 1.6, margin + 1.6, contentW - 3.2, 2.2, 'F');
-
-  // Subtle diagonal school watermark for Transcript style (drawn behind content)
-  if (style === 'transcript') {
-    doc.setTextColor(235, 238, 242);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(34);
-    doc.text(schoolConfig.schoolName.toUpperCase().slice(0, 26), pageW / 2, pageH / 2 + 12, {
-      align: 'center',
-      angle: 32,
-    });
-  }
-
-  let y = margin + 8;
-
-  // School Logo
-  if (assets.logo) {
-    drawFittedImage(doc, assets.logo, margin + 5, y - 1, 20, 20, false);
-  }
-
-  // Right status stamp badge for Transcript style
-  if (style === 'transcript') {
-    const badgeColor: [number, number, number] =
-      res.statusLabel === 'PASS'
-        ? [4, 120, 87]
-        : res.statusLabel === 'ABSENT'
-          ? [217, 119, 6]
-          : [185, 28, 28];
-    doc.setFillColor(...badgeColor);
-    doc.roundedRect(pageW - margin - 26, y + 3, 20, 7, 1, 1, 'F');
-    doc.setTextColor(255, 255, 255);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.5);
-    doc.text(overallDisplayStatus.slice(0, 12), pageW - margin - 16, y + 7.6, { align: 'center' });
-  }
-
-  const headerCenterX = pageW / 2 + (assets.logo ? (style === 'transcript' ? 0 : 5) : 0);
-  doc.setTextColor(...theme.pdfAccentText);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(15.5);
-  doc.text(schoolConfig.schoolName.toUpperCase(), headerCenterX, y + 3.8, { align: 'center' });
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.setTextColor(71, 85, 105);
-  if (schoolConfig.subtitle) {
-    doc.text(schoolConfig.subtitle, headerCenterX, y + 8.8, { align: 'center' });
-  }
-
-  const fullAddressLine = [
-    schoolConfig.address,
-    schoolConfig.contact ? `Phone: ${schoolConfig.contact}` : '',
-  ]
-    .filter(Boolean)
-    .join(' · ');
-
-  if (fullAddressLine) {
-    const addrLines = doc.splitTextToSize(fullAddressLine, contentW - 52);
-    doc.setFontSize(7.5);
-    doc.text(addrLines, headerCenterX, y + 13.4, { align: 'center' });
-  }
-
-  y += 22;
-
-  // Report Banner
-  doc.setFillColor(...theme.pdfPrimary);
-  doc.rect(margin + 4, y, contentW - 8, 8.2, 'F');
-  doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.2);
-  const roundBadge =
-    !isMultiRound && res.roundResults[0]
-      ? `${res.roundResults[0].round.label} (${res.roundResults[0].round.month})`
-      : `${res.roundResults.length} Rounds Combined`;
-  const headingPrefix =
-    style === 'transcript' ? 'OFFICIAL ACADEMIC TRANSCRIPT' : schoolConfig.reportTitle.toUpperCase();
-  const sessionSuffix = schoolConfig.examSession ? ` (${schoolConfig.examSession})` : '';
-  const bannerTitle = `${headingPrefix} · ${schoolClass.examTitle} · ${roundBadge}${sessionSuffix}`;
-  doc.text(bannerTitle.slice(0, 96), pageW / 2, y + 5.5, { align: 'center' });
-
-  y += 12;
-
-  // Student Info Grid
   const s = res.student;
-  doc.setTextColor(15, 23, 42);
-  doc.setDrawColor(...theme.pdfTableBorder);
-  doc.setLineWidth(0.25);
-  doc.rect(margin + 4, y, contentW - 8, 22);
+  const report = buildPersonalReportData(schoolClass, res);
+  const pageW = 297;
+  const marginX = 8;
+  const startY = 12;
+  const totalW = pageW - marginX * 2; // 281mm
 
-  const col1X = margin + 7;
-  const col2X = margin + 72;
-  const col3X = margin + 138;
+  // Reset pure crisp B&W register palette
+  doc.setDrawColor(0, 0, 0);
+  doc.setTextColor(0, 0, 0);
 
-  doc.setFontSize(8.5);
+  let y = startY;
+
+  // 1. Header Band (School Name + Subtitle + Address/Contact)
+  const headerH = 22;
+  doc.setLineWidth(0.6);
+  doc.rect(marginX, y, totalW, headerH);
   doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...theme.pdfAccentText);
-  doc.text('Student Name:', col1X, y + 5.5);
-  doc.setTextColor(15, 23, 42);
-  doc.text(s.name, col1X + 23, y + 5.5);
+  doc.setFontSize(18);
+  doc.text(schoolConfig.schoolName || 'School Name', pageW / 2, y + 8.5, { align: 'center' });
 
-  doc.setTextColor(...theme.pdfAccentText);
-  doc.text('Father Name:', col2X, y + 5.5);
   doc.setFont('helvetica', 'normal');
-  doc.setTextColor(15, 23, 42);
-  doc.text(s.fatherName || '—', col2X + 21, y + 5.5);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...theme.pdfAccentText);
-  doc.text('Roll No:', col3X, y + 5.5);
-  doc.setTextColor(15, 23, 42);
-  doc.text(s.rollNo, col3X + 14, y + 5.5);
-
-  doc.setTextColor(...theme.pdfAccentText);
-  doc.text('Class:', col1X, y + 12.2);
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(15, 23, 42);
-  doc.text(
-    `${schoolClass.name}${schoolClass.section ? ` (${schoolClass.section})` : ''}`,
-    col1X + 12,
-    y + 12.2
-  );
-
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...theme.pdfAccentText);
-  doc.text('Position:', col2X, y + 12.2);
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(15, 23, 42);
-  doc.text(res.positionLabel, col2X + 15, y + 12.2);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...theme.pdfAccentText);
-  doc.text('Result:', col3X, y + 12.2);
-  doc.setTextColor(
-    res.statusLabel === 'PASS' ? 22 : res.statusLabel === 'ABSENT' ? 180 : 185,
-    res.statusLabel === 'PASS' ? 163 : res.statusLabel === 'ABSENT' ? 83 : 28,
-    res.statusLabel === 'PASS' ? 74 : res.statusLabel === 'ABSENT' ? 9 : 28
-  );
-  doc.text(overallDisplayStatus.slice(0, 16), col3X + 13, y + 12.2);
-
-  doc.setTextColor(51, 65, 85);
-  doc.setFont('helvetica', 'bold');
-  doc.text('Attendance:', col1X, y + 18.8);
-  doc.setFont('helvetica', 'normal');
-  doc.text(
-    `Total Days: ${res.combinedTotalDays}   |   Present: ${res.combinedPresentDays} (${res.attendancePercentage}%)   |   Late Coming: ${res.combinedLateDays}`,
-    col1X + 20,
-    y + 18.8
-  );
-
-  y += 26;
-
-  const tableX = margin + 4;
-  const tableW = contentW - 8;
-
-  // Multi-round breakdown matrix
-  if (isMultiRound) {
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.8);
-    doc.setTextColor(...theme.pdfAccentText);
-    doc.text('ROUND-WISE MONTHLY MARKS BREAKDOWN', tableX, y + 3);
-    y += 4.8;
-
-    const rColW = 30;
-    const totColW = 20;
-    const pctColW = 13;
-    const subCount = res.subjectDetails.length;
-    const subColW = (tableW - rColW - totColW - pctColW) / Math.max(1, subCount);
-
-    doc.setFillColor(...theme.pdfHeaderBg);
-    doc.setDrawColor(...theme.pdfTableBorder);
-    doc.rect(tableX, y, tableW, 7.2, 'FD');
-    doc.setTextColor(...theme.pdfHeaderText);
-    doc.setFontSize(6.5);
-    doc.text('Round (Month)', tableX + 1.5, y + 4.8);
-
-    res.subjectDetails.forEach((sd, i) => {
-      const sx = tableX + rColW + i * subColW + subColW / 2;
-      doc.text(sd.subjectName.slice(0, 9), sx, y + 4.8, { align: 'center' });
-    });
-    doc.text('Total', tableX + rColW + subCount * subColW + totColW / 2, y + 4.8, {
-      align: 'center',
-    });
-    doc.text('%', tableX + tableW - pctColW / 2, y + 4.8, { align: 'center' });
-    y += 7.2;
-
-    doc.setFont('helvetica', 'normal');
-    res.roundResults.forEach((rr, rIdx) => {
-      if (rIdx % 2 === 1) {
-        doc.setFillColor(...theme.pdfZebraBg);
-        doc.rect(tableX, y, tableW, 6.2, 'F');
-      }
-      doc.setDrawColor(...theme.pdfTableBorder);
-      doc.rect(tableX, y, tableW, 6.2);
-      doc.setTextColor(15, 23, 42);
-      doc.text(`${rr.round.label} (${rr.round.month})`.slice(0, 18), tableX + 1.5, y + 4.3);
-      rr.subjectDetails.forEach((sd, i) => {
-        const sx = tableX + rColW + i * subColW + subColW / 2;
-        doc.text(sd.isAbsent ? 'ABS' : `${sd.obtainedMarks}/${sd.maxMarks}`, sx, y + 4.3, {
-          align: 'center',
-        });
-      });
-      doc.setFont('helvetica', 'bold');
-      doc.text(
-        rr.isOverallAbsent ? 'ABS' : `${rr.totalObtained}/${rr.totalMax}`,
-        tableX + rColW + subCount * subColW + totColW / 2,
-        y + 4.3,
-        { align: 'center' }
-      );
-      doc.setFont('helvetica', 'normal');
-      doc.text(`${rr.percentage}%`, tableX + tableW - pctColW / 2, y + 4.3, { align: 'center' });
-      y += 6.2;
-    });
-
-    y += 4;
+  doc.setFontSize(9.5);
+  if (schoolConfig.subtitle) {
+    doc.text(schoolConfig.subtitle, pageW / 2, y + 13.8, { align: 'center' });
   }
-
-  const rowH = isMultiRound ? 6.2 : 7.5;
-  const latestRemarks =
-    [...res.roundResults]
-      .reverse()
-      .find((rr) => rr.remarks.trim().length > 0)?.remarks || s.remarks;
-
-  if (style === 'compact') {
-    // COMPACT SUMMARY WITH VISUAL SCORE BARS & GRADE KEY
-    const colWidths = [56, 26, 68, 16, tableW - 166];
-    const headers = ['Subject', 'Marks', 'Performance Bar', 'Grade', 'Status'];
-
-    doc.setFillColor(...theme.pdfHeaderBg);
-    doc.setDrawColor(...theme.pdfTableBorder);
-    doc.rect(tableX, y, tableW, 7.5, 'FD');
-    doc.setTextColor(...theme.pdfHeaderText);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-
-    let cx = tableX;
-    headers.forEach((h, i) => {
-      const center = i === 1 || i === 3 || i === 4;
-      doc.text(h, center ? cx + colWidths[i] / 2 : cx + 2.5, y + 5.1, {
-        align: center ? 'center' : 'left',
-      });
-      cx += colWidths[i];
-    });
-    y += 7.5;
-
-    res.subjectDetails.forEach((sub, idx) => {
-      if (idx % 2 === 1) {
-        doc.setFillColor(...theme.pdfZebraBg);
-        doc.rect(tableX, y, tableW, rowH, 'F');
-      }
-      doc.setDrawColor(...theme.pdfTableBorder);
-      doc.rect(tableX, y, tableW, rowH);
-
-      let rx = tableX;
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8);
-      doc.setTextColor(15, 23, 42);
-      doc.text(sub.subjectName.slice(0, 28), rx + 2.5, y + rowH * 0.67);
-      rx += colWidths[0];
-
-      doc.setFont('helvetica', 'normal');
-      doc.text(
-        sub.isAbsent ? 'ABS' : `${sub.obtainedMarks} / ${sub.maxMarks}`,
-        rx + colWidths[1] / 2,
-        y + rowH * 0.67,
-        { align: 'center' }
-      );
-      rx += colWidths[1];
-
-      // Progress Bar
-      const barTrackX = rx + 2.5;
-      const barTrackW = colWidths[2] - 18;
-      const barTrackH = 2.6;
-      const barTrackY = y + (rowH - barTrackH) / 2;
-      doc.setFillColor(226, 232, 240);
-      doc.rect(barTrackX, barTrackY, barTrackW, barTrackH, 'F');
-      const pct = Math.max(0, Math.min(100, sub.isAbsent ? 0 : sub.percentage));
-      if (pct > 0) {
-        if (sub.passed) doc.setFillColor(...theme.pdfBarFill);
-        else doc.setFillColor(220, 38, 38);
-        doc.rect(barTrackX, barTrackY, (barTrackW * pct) / 100, barTrackH, 'F');
-      }
-      doc.setFontSize(7);
-      doc.setTextColor(51, 65, 85);
-      doc.text(sub.isAbsent ? '—' : `${sub.percentage}%`, rx + colWidths[2] - 2.5, y + rowH * 0.67, {
-        align: 'right',
-      });
-      rx += colWidths[2];
-
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8);
-      doc.setTextColor(15, 23, 42);
-      doc.text(sub.grade, rx + colWidths[3] / 2, y + rowH * 0.67, { align: 'center' });
-      rx += colWidths[3];
-
-      if (sub.isAbsent) doc.setTextColor(180, 83, 9);
-      else if (sub.passed) doc.setTextColor(22, 163, 74);
-      else doc.setTextColor(185, 28, 28);
-      doc.setFontSize(7.2);
-      doc.text(sub.isAbsent ? 'ABS' : sub.passed ? 'PASS' : compactSubFail, rx + colWidths[4] / 2, y + rowH * 0.67, {
-        align: 'center',
-      });
-
-      y += rowH;
-    });
-
-    // Grand Total Row
-    doc.setFillColor(...theme.pdfTotalBg);
-    doc.setDrawColor(...theme.pdfPrimary);
-    doc.rect(tableX, y, tableW, 8, 'FD');
-    doc.setTextColor(...theme.pdfAccentText);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.3);
-    doc.text('GRAND TOTAL', tableX + 2.5, y + 5.4);
-    doc.text(
-      res.statusLabel === 'ABSENT' ? 'ABS' : `${res.totalObtained} / ${res.totalMax}`,
-      tableX + colWidths[0] + colWidths[1] / 2,
-      y + 5.4,
-      { align: 'center' }
-    );
-    doc.text(
-      `Overall: ${res.percentage}%  ·  Position: ${res.positionLabel}`,
-      tableX + colWidths[0] + colWidths[1] + 2.5,
-      y + 5.4
-    );
-    doc.text(res.grade, tableX + colWidths[0] + colWidths[1] + colWidths[2] + colWidths[3] / 2, y + 5.4, {
-      align: 'center',
-    });
-    doc.text(overallDisplayStatus.slice(0, 12), tableX + tableW - colWidths[4] / 2, y + 5.4, { align: 'center' });
-
-    y += 12;
-
-    // Side-by-side Remarks & Grade Key
-    const remW = tableW * 0.6 - 1.5;
-    const keyW = tableW - remW - 3;
-
-    doc.setFillColor(...theme.pdfKpiBg);
-    doc.setDrawColor(...theme.pdfTableBorder);
-    doc.rect(tableX, y, remW, 20, 'FD');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.5);
-    doc.setTextColor(...theme.pdfAccentText);
-    doc.text('TEACHER REMARKS', tableX + 3, y + 5);
-    doc.setFont('helvetica', 'normal');
+  const contactDisplay = schoolConfig.contact ? `Contact No:${schoolConfig.contact}` : '';
+  const addressLine = [schoolConfig.address?.trim(), contactDisplay].filter(Boolean).join('. ');
+  if (addressLine) {
     doc.setFontSize(8.2);
-    doc.setTextColor(15, 23, 42);
-    doc.text(
-      doc.splitTextToSize(latestRemarks.trim() || 'No additional remarks recorded.', remW - 6),
-      tableX + 3,
-      y + 10
-    );
-
-    const keyX = tableX + remW + 3;
-    doc.setDrawColor(...theme.pdfTableBorder);
-    doc.rect(keyX, y, keyW, 20);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.5);
-    doc.setTextColor(...theme.pdfAccentText);
-    doc.text('GRADING SCALE', keyX + 3, y + 5);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6.8);
-    doc.setTextColor(51, 65, 85);
-    const scaleItems = formatGradeScaleDisplay(
-      schoolConfig.gradingScale,
-      passingPct,
-      schoolConfig.failGradeLabel
-    );
-    const scaleLines = doc.splitTextToSize(
-      scaleItems.map((item) => `${item.grade} ${item.range}`).join('   |   '),
-      keyW - 6
-    );
-    doc.text(scaleLines.slice(0, 3), keyX + 3, y + 10);
-  } else if (style === 'transcript') {
-    // ACADEMIC TRANSCRIPT STYLE (Code | Subject | Max | Pass | Obt | Grade | Result)
-    const colWidths = [18, 66, 18, 18, 22, 16, tableW - 158];
-    const headers = ['CODE', 'SUBJECT TITLE', 'MAX', 'PASS', 'OBTAINED', 'GRADE', 'RESULT'];
-
-    doc.setFillColor(...theme.pdfHeaderBg);
-    doc.setDrawColor(...theme.pdfTableBorder);
-    doc.rect(tableX, y, tableW, 7.6, 'FD');
-    doc.setTextColor(...theme.pdfHeaderText);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.3);
-
-    let cx = tableX;
-    headers.forEach((h, i) => {
-      const center = i !== 1;
-      doc.text(h, center ? cx + colWidths[i] / 2 : cx + 2.5, y + 5.1, {
-        align: center ? 'center' : 'left',
-      });
-      cx += colWidths[i];
-    });
-    y += 7.6;
-
-    res.subjectDetails.forEach((sub, idx) => {
-      if (idx % 2 === 1) {
-        doc.setFillColor(...theme.pdfZebraBg);
-        doc.rect(tableX, y, tableW, rowH, 'F');
-      }
-      doc.setDrawColor(...theme.pdfTableBorder);
-      doc.rect(tableX, y, tableW, rowH);
-
-      const code = `SUB-${String(idx + 1).padStart(2, '0')}`;
-      const passMark = Math.ceil((sub.maxMarks * passingPct) / 100);
-      const cells = [
-        code,
-        sub.subjectName,
-        String(sub.maxMarks),
-        String(passMark),
-        sub.isAbsent ? 'ABS' : String(sub.obtainedMarks),
-        sub.grade,
-        sub.isAbsent ? 'ABSENT' : sub.passed ? 'PASS' : failStatusText.slice(0, 12),
-      ];
-
-      let rx = tableX;
-      cells.forEach((val, i) => {
-        if (i === 6) {
-          doc.setFont('helvetica', 'bold');
-          if (sub.isAbsent) doc.setTextColor(180, 83, 9);
-          else if (sub.passed) doc.setTextColor(22, 163, 74);
-          else doc.setTextColor(185, 28, 28);
-        } else if (i === 0) {
-          doc.setFont('helvetica', 'normal');
-          doc.setTextColor(100, 116, 139);
-        } else {
-          doc.setFont('helvetica', i === 1 || i === 4 ? 'bold' : 'normal');
-          doc.setTextColor(15, 23, 42);
-        }
-        doc.setFontSize(i === 0 ? 7 : 8);
-        const center = i !== 1;
-        doc.text(val, center ? rx + colWidths[i] / 2 : rx + 2.5, y + rowH * 0.67, {
-          align: center ? 'center' : 'left',
-        });
-        rx += colWidths[i];
-      });
-      y += rowH;
-    });
-
-    // Aggregate Total Row
-    doc.setFillColor(...theme.pdfTotalBg);
-    doc.setDrawColor(...theme.pdfPrimary);
-    doc.rect(tableX, y, tableW, 8, 'FD');
-    doc.setTextColor(...theme.pdfAccentText);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.2);
-    doc.text('AGGREGATE TOTAL', tableX + colWidths[0] + 2.5, y + 5.4);
-    doc.text(
-      String(res.totalMax),
-      tableX + colWidths[0] + colWidths[1] + colWidths[2] / 2,
-      y + 5.4,
-      { align: 'center' }
-    );
-    doc.text(
-      String(Math.ceil((res.totalMax * passingPct) / 100)),
-      tableX + colWidths[0] + colWidths[1] + colWidths[2] + colWidths[3] / 2,
-      y + 5.4,
-      { align: 'center' }
-    );
-    doc.text(
-      res.statusLabel === 'ABSENT' ? 'ABS' : String(res.totalObtained),
-      tableX + colWidths[0] + colWidths[1] + colWidths[2] + colWidths[3] + colWidths[4] / 2,
-      y + 5.4,
-      { align: 'center' }
-    );
-    doc.text(
-      res.grade,
-      tableX +
-        colWidths[0] +
-        colWidths[1] +
-        colWidths[2] +
-        colWidths[3] +
-        colWidths[4] +
-        colWidths[5] / 2,
-      y + 5.4,
-      { align: 'center' }
-    );
-    doc.text(overallDisplayStatus.slice(0, 12), tableX + tableW - colWidths[6] / 2, y + 5.4, { align: 'center' });
-
-    y += 12;
-
-    // Official Summary Strip
-    doc.setFillColor(...theme.pdfKpiBg);
-    doc.setDrawColor(...theme.pdfTableBorder);
-    doc.rect(tableX, y, tableW, 11, 'FD');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.2);
-    doc.setTextColor(...theme.pdfAccentText);
-    doc.text(
-      `PERCENTAGE: ${res.percentage}%     |     GRADE: ${res.grade}     |     POSITION: ${res.positionLabel}`,
-      tableX + 4,
-      y + 7
-    );
-    const pillColor: [number, number, number] =
-      res.statusLabel === 'PASS'
-        ? [4, 120, 87]
-        : res.statusLabel === 'ABSENT'
-          ? [217, 119, 6]
-          : [185, 28, 28];
-    doc.setFillColor(...pillColor);
-    doc.roundedRect(tableX + tableW - 44, y + 2, 41, 7, 1, 1, 'F');
-    doc.setTextColor(255, 255, 255);
-    doc.setFontSize(7.2);
-    doc.text(`OFFICIAL: ${overallDisplayStatus}`.slice(0, 24), tableX + tableW - 23.5, y + 6.7, { align: 'center' });
-
-    y += 15;
-
-    // Formal Evaluation Remarks
-    doc.setDrawColor(...theme.pdfTableBorder);
-    doc.rect(tableX, y, tableW, 15);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.5);
-    doc.setTextColor(...theme.pdfAccentText);
-    doc.text('EVALUATION REMARKS & CONDUCT', tableX + 3, y + 4.8);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.2);
-    doc.setTextColor(15, 23, 42);
-    doc.text(
-      doc.splitTextToSize(
-        latestRemarks.trim() || 'Satisfactory academic performance and conduct.',
-        tableW - 6
-      ),
-      tableX + 3,
-      y + 9.8
-    );
-  } else {
-    // STANDARD SHEET (Default)
-    const colWidths = [10, 68, 24, 26, 22, 18, tableW - 168];
-    const headers = ['#', 'Subject', 'Max', 'Obtained', '%', 'Grade', 'Status'];
-
-    doc.setFillColor(...theme.pdfHeaderBg);
-    doc.setDrawColor(...theme.pdfTableBorder);
-    doc.rect(tableX, y, tableW, 7.5, 'FD');
-    doc.setTextColor(...theme.pdfHeaderText);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-
-    let cx = tableX;
-    headers.forEach((h, i) => {
-      const align = i >= 2 ? 'center' : 'left';
-      const tx = align === 'center' ? cx + colWidths[i] / 2 : cx + 2.5;
-      doc.text(h, tx, y + 5.2, { align });
-      cx += colWidths[i];
-    });
-    y += 7.5;
-
-    res.subjectDetails.forEach((sub, idx) => {
-      if (idx % 2 === 1) {
-        doc.setFillColor(...theme.pdfZebraBg);
-        doc.rect(tableX, y, tableW, rowH, 'F');
-      }
-      doc.setDrawColor(...theme.pdfTableBorder);
-      doc.rect(tableX, y, tableW, rowH);
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8);
-
-      let rx = tableX;
-      const cells = [
-        String(idx + 1),
-        sub.subjectName,
-        String(sub.maxMarks),
-        sub.isAbsent ? 'ABS' : String(sub.obtainedMarks),
-        sub.isAbsent ? '—' : `${sub.percentage}%`,
-        sub.grade,
-        sub.isAbsent ? 'ABSENT' : sub.passed ? 'PASS' : failStatusText.slice(0, 12),
-      ];
-
-      cells.forEach((val, i) => {
-        if (i === 6) {
-          doc.setFont('helvetica', 'bold');
-          if (sub.isAbsent) doc.setTextColor(180, 83, 9);
-          else if (sub.passed) doc.setTextColor(22, 163, 74);
-          else doc.setTextColor(185, 28, 28);
-        } else {
-          doc.setFont('helvetica', i === 1 ? 'bold' : 'normal');
-          doc.setTextColor(15, 23, 42);
-        }
-
-        const align = i >= 2 ? 'center' : 'left';
-        const tx = align === 'center' ? rx + colWidths[i] / 2 : rx + 2.5;
-        doc.text(val, tx, y + rowH * 0.68, { align });
-        rx += colWidths[i];
-      });
-
-      y += rowH;
-    });
-
-    // Grand Total Row
-    doc.setFillColor(...theme.pdfTotalBg);
-    doc.setDrawColor(...theme.pdfPrimary);
-    doc.rect(tableX, y, tableW, 8, 'FD');
-    doc.setTextColor(...theme.pdfAccentText);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
-    doc.text('GRAND TOTAL', tableX + colWidths[0] + 2.5, y + 5.5);
-    doc.text(String(res.totalMax), tableX + colWidths[0] + colWidths[1] + colWidths[2] / 2, y + 5.5, {
-      align: 'center',
-    });
-    doc.text(
-      res.statusLabel === 'ABSENT' ? 'ABS' : String(res.totalObtained),
-      tableX + colWidths[0] + colWidths[1] + colWidths[2] + colWidths[3] / 2,
-      y + 5.5,
-      { align: 'center' }
-    );
-    doc.text(
-      `${res.percentage}%`,
-      tableX + colWidths[0] + colWidths[1] + colWidths[2] + colWidths[3] + colWidths[4] / 2,
-      y + 5.5,
-      { align: 'center' }
-    );
-    doc.text(
-      res.grade,
-      tableX +
-        colWidths[0] +
-        colWidths[1] +
-        colWidths[2] +
-        colWidths[3] +
-        colWidths[4] +
-        colWidths[5] / 2,
-      y + 5.5,
-      { align: 'center' }
-    );
-    doc.text(
-      overallDisplayStatus.slice(0, 12),
-      tableX +
-        colWidths[0] +
-        colWidths[1] +
-        colWidths[2] +
-        colWidths[3] +
-        colWidths[4] +
-        colWidths[5] +
-        colWidths[6] / 2,
-      y + 5.5,
-      { align: 'center' }
-    );
-
-    y += 12;
-
-    // Summary KPI Strip
-    const boxW = (tableW - 9) / 4;
-    const summaryItems = [
-      { label: 'TOTAL MARKS', value: `${res.totalObtained} / ${res.totalMax}` },
-      { label: 'PERCENTAGE', value: `${res.percentage}%` },
-      { label: 'OVERALL GRADE', value: res.grade },
-      { label: 'CLASS POSITION', value: res.positionLabel },
-    ];
-
-    summaryItems.forEach((item, idx) => {
-      const bx = tableX + idx * (boxW + 3);
-      doc.setFillColor(...theme.pdfKpiBg);
-      doc.setDrawColor(...theme.pdfTableBorder);
-      doc.rect(bx, y, boxW, 13, 'FD');
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(6.5);
-      doc.setTextColor(...theme.pdfAccentText);
-      doc.text(item.label, bx + boxW / 2, y + 4.3, { align: 'center' });
-      doc.setFontSize(10);
-      doc.setTextColor(15, 23, 42);
-      doc.text(item.value, bx + boxW / 2, y + 10.2, { align: 'center' });
-    });
-
-    y += 16;
-
-    // Teacher Remarks Box
-    doc.setDrawColor(...theme.pdfTableBorder);
-    doc.rect(tableX, y, tableW, 16);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-    doc.setTextColor(...theme.pdfAccentText);
-    doc.text('Teacher Remarks:', tableX + 3, y + 5);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.5);
-    doc.setTextColor(15, 23, 42);
-    const remarkLines = doc.splitTextToSize(
-      latestRemarks.trim() || 'No additional remarks recorded.',
-      tableW - 8
-    );
-    doc.text(remarkLines, tableX + 3, y + 10);
+    doc.text(addressLine.slice(0, 140), pageW / 2, y + 18.8, { align: 'center' });
   }
+  y += headerH;
 
-  // Digital Signatures & Official School Stamp pinned near bottom
-  const sigY = pageH - margin - 16;
-  doc.setDrawColor(...theme.pdfPrimary);
-  doc.setLineWidth(0.32);
-
-  // Left: Class Teacher Signature
-  drawFittedImage(doc, assets.teacherSig, tableX + 10, sigY - 15, 44, 14, true);
-  doc.line(tableX + 6, sigY, tableX + 58, sigY);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.8);
-  doc.setTextColor(...theme.pdfAccentText);
-  doc.text(schoolConfig.teacherSignatureLabel || 'Class Teacher Signature', tableX + 32, sigY + 4.5, {
-    align: 'center',
-  });
-
-  // Center: Official School Stamp
-  drawFittedImage(doc, assets.schoolStamp, pageW / 2 - 14, sigY - 19, 28, 18, true);
-  doc.line(pageW / 2 - 22, sigY, pageW / 2 + 22, sigY);
-  doc.text('Issue Date / School Stamp', pageW / 2, sigY + 4.5, { align: 'center' });
-
-  // Right: Principal Signature
-  drawFittedImage(doc, assets.principalSig, tableX + tableW - 54, sigY - 15, 44, 14, true);
-  doc.line(tableX + tableW - 58, sigY, tableX + tableW - 6, sigY);
+  // 2. Title Band
+  const titleH = 10.5;
+  doc.setLineWidth(0.4);
+  doc.rect(marginX, y, totalW, titleH);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(14.5);
   doc.text(
-    schoolConfig.principalSignatureLabel || 'Principal Signature',
-    tableX + tableW - 32,
-    sigY + 4.5,
+    schoolConfig.reportTitle?.trim() || 'Monthly Student Personal Report',
+    pageW / 2,
+    y + 7.2,
     { align: 'center' }
   );
+  y += titleH;
+
+  // 3. Remarks Strip
+  const remH = 6.2;
+  doc.rect(marginX, y, totalW, remH);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.text('Remarks:', marginX + 2, y + 4.3);
+  if (report.topRemarks) {
+    doc.setFont('helvetica', 'normal');
+    doc.text(report.topRemarks.slice(0, 120), marginX + 18, y + 4.3);
+  }
+  y += remH;
+
+  // 4. Student Bio Block
+  const bioH = 12;
+  doc.setLineWidth(0.55);
+  doc.rect(marginX, y, totalW, bioH);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.8);
+  doc.text('Name:', marginX + 2, y + 4.8);
+  doc.text(s.name || '', marginX + 18, y + 4.8);
+  doc.text('Father Name :', marginX + 100, y + 4.8);
+  doc.text(s.fatherName || '', marginX + 126, y + 4.8);
+  const classDisplay = `${schoolClass.name}${schoolClass.section ? ` (${schoolClass.section})` : ''}`;
+  doc.text('Class:', marginX + 2, y + 9.8);
+  doc.text(classDisplay, marginX + 18, y + 9.8);
+  if (s.rollNo) {
+    doc.text(`Roll No: ${s.rollNo}`, marginX + 100, y + 9.8);
+  }
+  y += bioH;
+
+  // 5. Attendance & Remarks Dotted Bar
+  const attH = 7;
+  const att = report.attendanceLine;
+  doc.setLineWidth(0.35);
+  doc.rect(marginX, y, totalW, attH);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.2);
+  const attText = `${att.roundLabel}: Total Days: ${att.totalDays || '.........'}   Total Presents: ${
+    att.totalPresents || '.........'
+  }   Late coming: ${att.lateComing || '.........'}   Remarks: ${
+    att.remarks || '..................................................'
+  }`;
+  doc.text(attText.slice(0, 165), marginX + 16, y + 4.7);
+  y += attH;
+
+  // 6. Spacer Strip
+  const spacerH = 4;
+  doc.setLineWidth(0.55);
+  doc.rect(marginX, y, totalW, spacerH);
+  y += spacerH;
+
+  // 7. Main Multi-Month Subject Register Table
+  const monthW = 24;
+  const grandTotalW = 28;
+  const subCount = Math.max(1, report.subjectColumns.length);
+  const subBlockW = (totalW - monthW - grandTotalW) / subCount;
+  const halfSubW = subBlockW / 2;
+  const halfGrandW = grandTotalW / 2;
+
+  const hdr1H = 7.5;
+  const hdr2H = 6.2;
+  const rowH = 6.5;
+  const totalRowH = 7.5;
+
+  // Header Row A (Subjects + Grand Total)
+  doc.setLineWidth(0.4);
+  doc.rect(marginX, y, monthW, hdr1H);
+
+  let cx = marginX + monthW;
+  report.subjectColumns.forEach((col) => {
+    doc.setFillColor(255, 255, 255);
+    doc.rect(cx, y, subBlockW, hdr1H, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(subCount > 10 ? 6.8 : 7.8);
+    doc.text(col.name.slice(0, 18), cx + subBlockW / 2, y + 4.9, { align: 'center' });
+    cx += subBlockW;
+  });
+
+  doc.setFillColor(184, 189, 196);
+  doc.rect(cx, y, grandTotalW, hdr1H, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.2);
+  doc.text('Grand Total', cx + grandTotalW / 2, y + 4.9, { align: 'center' });
+  y += hdr1H;
+
+  // Header Row B (Month | Max. NO | Obt NO)
+  doc.setFillColor(255, 255, 255);
+  doc.rect(marginX, y, monthW, hdr2H, 'FD');
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.4);
+  doc.text('Month', marginX + monthW / 2, y + 4.2, { align: 'center' });
+
+  cx = marginX + monthW;
+  report.subjectColumns.forEach(() => {
+    doc.setFillColor(255, 255, 255);
+    doc.rect(cx, y, halfSubW, hdr2H, 'FD');
+    doc.setFontSize(subCount > 10 ? 6.0 : 6.7);
+    doc.text('Max. NO', cx + halfSubW / 2, y + 4.2, { align: 'center' });
+
+    doc.setFillColor(201, 205, 210);
+    doc.rect(cx + halfSubW, y, halfSubW, hdr2H, 'FD');
+    doc.text('Obt NO', cx + halfSubW + halfSubW / 2, y + 4.2, { align: 'center' });
+    cx += subBlockW;
+  });
+
+  doc.setFillColor(201, 205, 210);
+  doc.rect(cx, y, halfGrandW, hdr2H, 'FD');
+  doc.setFontSize(6.8);
+  doc.text('Max. NO', cx + halfGrandW / 2, y + 4.2, { align: 'center' });
+
+  doc.setFillColor(184, 189, 196);
+  doc.rect(cx + halfGrandW, y, halfGrandW, hdr2H, 'FD');
+  doc.text('Obt NO', cx + halfGrandW + halfGrandW / 2, y + 4.2, { align: 'center' });
+  y += hdr2H;
+
+  // Data Rows (11 rows: June–Dec + 4 blank rows)
+  doc.setFont('helvetica', 'normal');
+  report.rows.forEach((row) => {
+    doc.setFillColor(255, 255, 255);
+    doc.rect(marginX, y, monthW, rowH, 'FD');
+    doc.setFontSize(8.0);
+    if (row.monthLabel) {
+      doc.text(row.monthLabel, marginX + 1.8, y + 4.4);
+    }
+
+    let rx = marginX + monthW;
+    row.cells.forEach((cell) => {
+      doc.setFillColor(255, 255, 255);
+      doc.rect(rx, y, halfSubW, rowH, 'FD');
+      doc.setFontSize(subCount > 10 ? 7.0 : 8.0);
+      if (cell.maxText) {
+        doc.text(cell.maxText, rx + halfSubW / 2, y + 4.4, { align: 'center' });
+      }
+
+      doc.setFillColor(255, 255, 255);
+      doc.rect(rx + halfSubW, y, halfSubW, rowH, 'FD');
+      if (cell.obtText) {
+        if (cell.isAbsent) {
+          doc.setTextColor(185, 28, 28);
+          doc.setFont('helvetica', 'bold');
+        }
+        doc.text(cell.obtText, rx + halfSubW + halfSubW / 2, y + 4.4, { align: 'center' });
+        if (cell.isAbsent) {
+          doc.setTextColor(0, 0, 0);
+          doc.setFont('helvetica', 'normal');
+        }
+      }
+      rx += subBlockW;
+    });
+
+    doc.setFillColor(201, 205, 210);
+    doc.rect(rx, y, halfGrandW, rowH, 'FD');
+    doc.setFontSize(8.0);
+    doc.text(formatReportNumber(row.grandMax), rx + halfGrandW / 2, y + 4.4, { align: 'center' });
+
+    doc.setFillColor(184, 189, 196);
+    doc.rect(rx + halfGrandW, y, halfGrandW, rowH, 'FD');
+    doc.text(formatReportNumber(row.grandObt), rx + halfGrandW + halfGrandW / 2, y + 4.4, {
+      align: 'center',
+    });
+    y += rowH;
+  });
+
+  // Bottom Total Row
+  doc.setLineWidth(0.55);
+  doc.setFillColor(201, 205, 210);
+  doc.rect(marginX, y, monthW, totalRowH, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.text('Total', marginX + 1.8, y + 5.1);
+
+  let tx = marginX + monthW;
+  report.subjectColumns.forEach((col) => {
+    doc.setFillColor(201, 205, 210);
+    doc.rect(tx, y, halfSubW, totalRowH, 'FD');
+    doc.setFontSize(subCount > 10 ? 7.2 : 8.2);
+    doc.text(formatReportNumber(col.totalMax), tx + halfSubW / 2, y + 5.1, { align: 'center' });
+
+    doc.setFillColor(201, 205, 210);
+    doc.rect(tx + halfSubW, y, halfSubW, totalRowH, 'FD');
+    doc.text(formatReportNumber(col.totalObt), tx + halfSubW + halfSubW / 2, y + 5.1, {
+      align: 'center',
+    });
+    tx += subBlockW;
+  });
+
+  // Solid Black Grand Total Cells (White Bold Text)
+  doc.setFillColor(0, 0, 0);
+  doc.setDrawColor(0, 0, 0);
+  doc.rect(tx, y, halfGrandW, totalRowH, 'FD');
+  doc.rect(tx + halfGrandW, y, halfGrandW, totalRowH, 'FD');
+  doc.setDrawColor(255, 255, 255);
+  doc.setLineWidth(0.25);
+  doc.line(tx + halfGrandW, y, tx + halfGrandW, y + totalRowH);
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(8.5);
+  doc.text(formatReportNumber(report.grandTotalMax), tx + halfGrandW / 2, y + 5.1, {
+    align: 'center',
+  });
+  doc.text(formatReportNumber(report.grandTotalObt), tx + halfGrandW + halfGrandW / 2, y + 5.1, {
+    align: 'center',
+  });
+  doc.setTextColor(0, 0, 0);
+  doc.setDrawColor(0, 0, 0);
+
+  // Outer crisp 2px-equivalent border frame around entire card
+  const fullH = y + totalRowH - startY;
+  doc.setLineWidth(0.65);
+  doc.rect(marginX, startY, totalW, fullH);
 }
 
 export async function downloadSingleStudentPdf(
@@ -857,9 +378,8 @@ export async function downloadSingleStudentPdf(
   result: ComputedStudentResult,
   autoPrint = false
 ): Promise<void> {
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-  const assets = await preloadCardAssets(schoolConfig);
-  drawStudentCardOnPage(doc, schoolConfig, schoolClass, result, assets);
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  drawPersonalReportLandscapePage(doc, schoolConfig, schoolClass, result);
   if (autoPrint) {
     doc.autoPrint();
   }
@@ -874,18 +394,14 @@ export async function downloadClassBulkPdf(
   autoPrint = false
 ): Promise<void> {
   if (results.length === 0) return;
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-  const assets = await preloadCardAssets(schoolConfig);
-
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   results.forEach((res, idx) => {
-    if (idx > 0) doc.addPage('a4', 'portrait');
-    drawStudentCardOnPage(doc, schoolConfig, schoolClass, res, assets);
+    if (idx > 0) doc.addPage('a4', 'landscape');
+    drawPersonalReportLandscapePage(doc, schoolConfig, schoolClass, res);
   });
-
   if (autoPrint) {
     doc.autoPrint();
   }
-
   const safeClass = schoolClass.name.replace(/[^a-zA-Z0-9_-]/g, '_');
   doc.save(`Class_${safeClass}_All_Result_Cards.pdf`);
 }

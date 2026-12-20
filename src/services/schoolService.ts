@@ -529,10 +529,7 @@ export async function saveSchoolConfig(
       config.cardTheme === 'modern-blue' || config.cardTheme === 'formal-green'
         ? config.cardTheme
         : 'classic',
-    resultStyle:
-      config.resultStyle === 'compact' || config.resultStyle === 'transcript'
-        ? config.resultStyle
-        : 'standard',
+    resultStyle: 'standard',
     updatedAt: serverTimestamp(),
   };
 

@@ -399,10 +399,27 @@
   }
 }
 
-/* A4 Print Rules */
+/* A4 Print Rules — margin: 0 removes browser website title, URL link, date & page headers/footers */
 @page {
   size: A4 portrait;
-  margin: 10mm;
+  margin: 0mm;
+  @top-left { content: none; }
+  @top-center { content: none; }
+  @top-right { content: none; }
+  @bottom-left { content: none; }
+  @bottom-center { content: none; }
+  @bottom-right { content: none; }
+}
+
+@page register-landscape {
+  size: A4 landscape;
+  margin: 0mm;
+  @top-left { content: none; }
+  @top-center { content: none; }
+  @top-right { content: none; }
+  @bottom-left { content: none; }
+  @bottom-center { content: none; }
+  @bottom-right { content: none; }
 }
 
 .print-portal {
@@ -433,7 +450,25 @@
     width: 100% !important;
     max-width: 100% !important;
     margin: 0 !important;
-    padding: 0 !important;
+    padding: 10mm !important;
+    box-sizing: border-box !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    border: none !important;
+    box-shadow: none !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .a4-landscape-sheet {
+    page: register-landscape;
+    width: 297mm !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 8mm 10mm !important;
+    box-sizing: border-box !important;
+    background: #ffffff !important;
+    color: #000000 !important;
     border: none !important;
     box-shadow: none !important;
     break-inside: avoid;

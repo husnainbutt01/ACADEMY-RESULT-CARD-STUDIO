@@ -1,16 +1,13 @@
 import {
-  Check,
   ChevronLeft,
   ChevronRight,
   Download,
   FileStack,
-  Palette,
   Printer,
   ScrollText,
   User,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { DEFAULT_CREST_PATH } from '../firebase';
 import type {
   CardTheme,
   ComputedStudentResult,
@@ -21,17 +18,10 @@ import type {
 } from '../types/school';
 import {
   computeClassResults,
-  formatGradeScaleDisplay,
   getClassRounds,
-  getFailStatusLabel,
 } from '../utils/calculations';
-import {
-  CARD_THEME_LIST,
-  RESULT_STYLE_LIST,
-  resolveCardTheme,
-  resolveResultStyle,
-} from '../utils/cardThemes';
 import { downloadClassBulkPdf, downloadSingleStudentPdf } from '../utils/pdfExport';
+import { buildPersonalReportData, formatReportNumber } from '../utils/personalReportRows';
 
 interface ResultCardPreviewProps {
   schoolConfig: SchoolConfig;
@@ -44,13 +34,68 @@ interface ResultCardPreviewProps {
   onOpenCertificate?: (studentId: string) => void;
 }
 
+function FragmentSubHeaders() {
+  return (
+    <>
+      <th className="border-r border-black py-0.5 px-0.5 text-center font-medium bg-white">
+        Max. NO
+      </th>
+      <th className="border-r-[1.5px] border-black py-0.5 px-0.5 text-center font-medium bg-[#c9cdd2]">
+        Obt NO
+      </th>
+    </>
+  );
+}
+
+function FragmentSubCells({
+  maxText,
+  obtText,
+  isAbsent,
+}: {
+  maxText: string;
+  obtText: string;
+  isAbsent: boolean;
+}) {
+  return (
+    <>
+      <td className="border-r border-black px-1 py-0.5 text-center font-mono-num bg-white">
+        {maxText}
+      </td>
+      <td
+        className={`border-r-[1.5px] border-black px-1 py-0.5 text-center font-mono-num bg-white ${
+          isAbsent ? 'font-bold text-red-700' : ''
+        }`}
+      >
+        {obtText}
+      </td>
+    </>
+  );
+}
+
+function FragmentTotalCells({
+  totalMax,
+  totalObt,
+}: {
+  totalMax: number;
+  totalObt: number;
+}) {
+  return (
+    <>
+      <td className="border-r border-black px-1 py-0.5 text-center font-mono-num font-bold bg-[#c9cdd2]">
+        {formatReportNumber(totalMax)}
+      </td>
+      <td className="border-r-[1.5px] border-black px-1 py-0.5 text-center font-mono-num font-bold bg-[#c9cdd2]">
+        {formatReportNumber(totalObt)}
+      </td>
+    </>
+  );
+}
+
 export function SingleResultCardSheet({
   schoolConfig,
   schoolClass,
   result,
   pageBreak,
-  overrideTheme,
-  overrideStyle,
 }: {
   schoolConfig: SchoolConfig;
   schoolClass: SchoolClass;
@@ -60,682 +105,192 @@ export function SingleResultCardSheet({
   overrideStyle?: ResultStyle;
 }) {
   const s = result.student;
-  const logoSrc = schoolConfig.logoDataUrl || DEFAULT_CREST_PATH;
-  const theme = resolveCardTheme(overrideTheme ?? schoolConfig.cardTheme);
-  const style = resolveResultStyle(overrideStyle ?? schoolConfig.resultStyle);
-  const isMultiRound = result.roundResults.length > 1;
-  const latestRemarks =
-    [...result.roundResults]
-      .reverse()
-      .find((rr) => rr.remarks.trim().length > 0)?.remarks || s.remarks;
+  const report = buildPersonalReportData(schoolClass, result);
+  const contactDisplay = schoolConfig.contact ? `Contact No:${schoolConfig.contact}` : '';
+  const addressLine = [schoolConfig.address?.trim(), contactDisplay].filter(Boolean).join('. ');
+  const reportHeading = schoolConfig.reportTitle?.trim() || 'Monthly Student Personal Report';
+  const classDisplay = `${schoolClass.name}${schoolClass.section ? ` (${schoolClass.section})` : ''}`;
+  const att = report.attendanceLine;
 
-  const passingPct = Number.isFinite(schoolClass.passingPercentage)
-    ? schoolClass.passingPercentage
-    : Number.isFinite(schoolConfig.passingPercentage)
-      ? schoolConfig.passingPercentage
-      : 33;
-  const failStatusText = getFailStatusLabel(schoolConfig.failStatusLabel);
-  const overallDisplayStatus =
-    result.displayStatusLabel ||
-    (result.statusLabel === 'FAIL' ? failStatusText : result.statusLabel);
-  const compactSubFail = failStatusText.length > 7 ? failStatusText.slice(0, 6) : failStatusText;
-  const dynamicGradingScale = formatGradeScaleDisplay(
-    schoolConfig.gradingScale,
-    passingPct,
-    schoolConfig.failGradeLabel
-  );
+    return (
+      <div
+        className={`paper-surface a4-landscape-sheet bg-white mx-auto w-full max-w-[297mm] p-3 sm:p-5 text-black shadow-sm overflow-x-auto print:overflow-visible ${
+          pageBreak ? 'a4-page-break mb-8 print:mb-0' : ''
+        }`}
+      >
+        <div className="min-w-[780px] print:min-w-0 border-[2px] border-black bg-white text-black font-sans">
+          {/* 1. Centered School Header */}
+          <div className="border-b border-black px-4 pt-2.5 pb-1.5 text-center leading-tight">
+            <h2 className="text-[22px] sm:text-[26px] font-bold tracking-tight text-black">
+              {schoolConfig.schoolName}
+            </h2>
+            {schoolConfig.subtitle && (
+              <p className="text-[11px] sm:text-[12px] text-black mt-0.5 font-medium">
+                {schoolConfig.subtitle}
+              </p>
+            )}
+            {addressLine && (
+              <p className="text-[10px] sm:text-[11px] text-black mt-0.5">{addressLine}</p>
+            )}
+          </div>
 
-  const statusTextColor =
-    result.statusLabel === 'PASS'
-      ? 'text-emerald-700'
-      : result.statusLabel === 'ABSENT'
-        ? 'text-amber-700'
-        : 'text-red-700';
+          {/* 2. Monthly Student Personal Report Title Band */}
+          <div className="border-b border-black px-4 py-1 text-center">
+            <p className="text-[18px] sm:text-[22px] font-medium tracking-normal text-black leading-tight">
+              {reportHeading}
+            </p>
+          </div>
 
-  const statusBadgeClasses =
-    result.statusLabel === 'PASS'
-      ? 'bg-emerald-700 text-white border-emerald-800'
-      : result.statusLabel === 'ABSENT'
-        ? 'bg-amber-600 text-white border-amber-700'
-        : 'bg-red-700 text-white border-red-800';
+          {/* 3. Remarks Strip */}
+          <div className="border-b border-black px-2 py-0.5 text-[11px] sm:text-[12px] text-black min-h-[22px] flex items-center gap-2">
+            <span className="font-bold shrink-0">Remarks:</span>
+            <span className="font-medium truncate">{report.topRemarks}</span>
+          </div>
 
-  return (
-    <div
-      className={`paper-surface a4-card-sheet bg-white border border-slate-200 mx-auto w-full max-w-[210mm] p-4 sm:p-6 text-slate-900 shadow-sm ${
-        pageBreak ? 'a4-page-break mb-8 print:mb-0' : ''
-      }`}
-    >
-      {/* Institutional Double Frame */}
-      <div className={`relative border-[3px] ${theme.outerBorder} p-1 overflow-hidden`}>
-        <div className={`relative border ${theme.innerBorder} overflow-hidden`}>
-          {/* Top Accent Strip */}
-          <div className={`h-2 w-full ${theme.topAccentBar}`} />
-
-          {/* Subtle Diagonal School Watermark for Academic Transcript Style */}
-          {style === 'transcript' && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none select-none absolute inset-0 flex items-center justify-center overflow-hidden z-0"
-            >
-              <span className="-rotate-[28deg] text-4xl sm:text-5xl font-black uppercase tracking-[0.22em] text-slate-900 opacity-[0.045] text-center whitespace-nowrap px-4">
-                {schoolConfig.schoolName}
-              </span>
-            </div>
-          )}
-
-          <div className="relative z-10 p-4 sm:p-5 space-y-3.5">
-            {/* School Header — 100% School Branded */}
-            <div className={`flex items-center gap-4 border-b ${theme.tableBorder} pb-3`}>
-              <img
-                src={logoSrc}
-                alt="School Logo"
-                referrerPolicy="no-referrer"
-                className={`w-16 h-16 sm:w-20 sm:h-20 object-contain shrink-0 border ${theme.tableBorder} rounded bg-white p-1`}
-              />
-              <div className="flex-1 text-center">
-                <h2
-                  className={`text-xl sm:text-2xl font-extrabold tracking-tight uppercase leading-tight ${theme.headingText}`}
-                >
-                  {schoolConfig.schoolName}
-                </h2>
-                {schoolConfig.subtitle && (
-                  <p className="text-xs sm:text-sm font-medium text-slate-600 mt-0.5">
-                    {schoolConfig.subtitle}
-                  </p>
-                )}
-                {(schoolConfig.address || schoolConfig.contact) && (
-                  <p className="text-[11px] text-slate-600 mt-1">
-                    {schoolConfig.address}
-                    {schoolConfig.address && schoolConfig.contact ? ' · ' : ''}
-                    {schoolConfig.contact ? `Phone: ${schoolConfig.contact}` : ''}
-                  </p>
-                )}
+          {/* 4. Student Bio Block */}
+          <div className="border-b-[2px] border-black px-2 py-1 text-[12px] sm:text-[13px] text-black leading-snug">
+            <div className="flex flex-wrap items-baseline gap-x-24 gap-y-0.5">
+              <div>
+                <span className="font-bold">Name:</span>
+                <span className="font-bold ml-4">{s.name}</span>
               </div>
-              {style === 'transcript' ? (
-                <div className="hidden sm:flex flex-col items-center justify-center shrink-0 w-20 text-center">
-                  <span
-                    className={`px-2.5 py-1 text-[10px] font-black tracking-widest uppercase border rounded ${statusBadgeClasses}`}
-                  >
-                    {overallDisplayStatus}
-                  </span>
-                  <span className="text-[9px] font-mono-num text-slate-500 mt-1">
-                    {schoolConfig.examSession || 'OFFICIAL'}
-                  </span>
+              <div>
+                <span className="font-bold">Father Name :</span>
+                <span className="font-bold ml-2">{s.fatherName || ''}</span>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-baseline gap-x-16 mt-0.5">
+              <div>
+                <span className="font-bold">Class:</span>
+                <span className="font-bold ml-4">{classDisplay}</span>
+              </div>
+              {s.rollNo && (
+                <div>
+                  <span className="font-bold">Roll No:</span>
+                  <span className="font-bold ml-2 font-mono-num">{s.rollNo}</span>
                 </div>
-              ) : (
-                <div className="hidden sm:block w-16 shrink-0" />
               )}
             </div>
-
-            {/* Report Title Banner */}
-            <div className={`${theme.bannerBg} ${theme.bannerText} py-1.5 px-4 text-center rounded-[2px]`}>
-              <p className="text-xs sm:text-sm font-bold tracking-wide uppercase">
-                {style === 'transcript'
-                  ? `Official Academic Transcript · ${schoolClass.examTitle}`
-                  : `${schoolConfig.reportTitle} · ${schoolClass.examTitle}`}
-                {!isMultiRound && result.roundResults[0]
-                  ? ` · ${result.roundResults[0].round.label} (${result.roundResults[0].round.month})`
-                  : ` · ${result.roundResults.length} Rounds Combined`}
-                {schoolConfig.examSession ? ` (${schoolConfig.examSession})` : ''}
-              </p>
-            </div>
-
-            {/* Student Bio & Attendance Grid */}
-            <div className={`border ${theme.tableBorder} grid grid-cols-2 sm:grid-cols-3 text-xs sm:text-sm bg-white/90`}>
-              <div className={`p-2 border-b border-r ${theme.tableBorder}`}>
-                <span className="text-slate-500 text-[10px] uppercase tracking-wide block">
-                  Student Name
-                </span>
-                <span className={`font-bold ${theme.headingText}`}>{s.name}</span>
-              </div>
-              <div className={`p-2 border-b sm:border-r ${theme.tableBorder}`}>
-                <span className="text-slate-500 text-[10px] uppercase tracking-wide block">
-                  Father Name
-                </span>
-                <span className="font-semibold text-slate-900">{s.fatherName || '—'}</span>
-              </div>
-              <div className={`p-2 border-b border-r sm:border-r-0 ${theme.tableBorder}`}>
-                <span className="text-slate-500 text-[10px] uppercase tracking-wide block">
-                  Roll Number
-                </span>
-                <span className={`font-mono-num font-bold ${theme.headingText}`}>{s.rollNo}</span>
-              </div>
-              <div className={`p-2 border-b sm:border-b-0 border-r ${theme.tableBorder}`}>
-                <span className="text-slate-500 text-[10px] uppercase tracking-wide block">
-                  Class & Section
-                </span>
-                <span className="font-semibold text-slate-900">
-                  {schoolClass.name} {schoolClass.section ? `(${schoolClass.section})` : ''}
-                </span>
-              </div>
-              <div className={`p-2 border-r ${theme.tableBorder}`}>
-                <span className="text-slate-500 text-[10px] uppercase tracking-wide block">
-                  Attendance
-                </span>
-                <span className="font-mono-num font-semibold text-slate-900 text-xs">
-                  {result.combinedPresentDays}/{result.combinedTotalDays} Days ({result.attendancePercentage}%) · Late:{' '}
-                  {result.combinedLateDays}
-                </span>
-              </div>
-              <div className="p-2">
-                <span className="text-slate-500 text-[10px] uppercase tracking-wide block">
-                  Class Position & Result
-                </span>
-                <span className="font-mono-num font-bold text-xs sm:text-sm">
-                  {result.positionLabel} ·{' '}
-                  <span className={statusTextColor}>{overallDisplayStatus}</span>
-                </span>
-              </div>
-            </div>
-
-            {/* Multi-Round Monthly Breakdown Matrix */}
-            {isMultiRound && (
-              <div className="space-y-1">
-                <p className={`text-[11px] font-bold uppercase tracking-wide ${theme.headingText}`}>
-                  Round-Wise Monthly Marks Breakdown
-                </p>
-                <div className="overflow-x-auto">
-                  <table className={`w-full text-left border-collapse border ${theme.tableBorder} text-[11px]`}>
-                    <thead>
-                      <tr className={`${theme.tableHeaderBg} ${theme.tableHeaderText} border-b ${theme.tableBorder} font-bold`}>
-                        <th className={`py-1.5 px-2 border-r ${theme.tableBorder}`}>Round / Month</th>
-                        {result.subjectDetails.map((sub) => (
-                          <th
-                            key={sub.subjectId}
-                            className={`py-1.5 px-1.5 border-r ${theme.tableBorder} text-center`}
-                          >
-                            {sub.subjectName}
-                            <div className="text-[9px] font-normal opacity-80">Obt / Max</div>
-                          </th>
-                        ))}
-                        <th className={`py-1.5 px-2 border-r ${theme.tableBorder} text-center`}>Total</th>
-                        <th className="py-1.5 px-2 text-center">%</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {result.roundResults.map((rr, rIdx) => (
-                        <tr
-                          key={rr.round.id}
-                          className={`border-b ${theme.tableBorder} ${rIdx % 2 === 1 ? theme.zebraRow : 'bg-white/90'}`}
-                        >
-                          <td className={`py-1 px-2 border-r ${theme.tableBorder} font-semibold whitespace-nowrap`}>
-                            {rr.round.label} ({rr.round.month})
-                          </td>
-                          {rr.subjectDetails.map((sd) => (
-                            <td
-                              key={sd.subjectId}
-                              className={`py-1 px-1.5 border-r ${theme.tableBorder} text-center font-mono-num`}
-                            >
-                              {sd.isAbsent ? (
-                                <span className="text-amber-700 font-semibold">ABS</span>
-                              ) : (
-                                <span>
-                                  <strong>{sd.obtainedMarks}</strong>/{sd.maxMarks}
-                                </span>
-                              )}
-                            </td>
-                          ))}
-                          <td className={`py-1 px-2 border-r ${theme.tableBorder} text-center font-mono-num font-bold`}>
-                            {rr.isOverallAbsent ? 'ABS' : `${rr.totalObtained}/${rr.totalMax}`}
-                          </td>
-                          <td className="py-1 px-2 text-center font-mono-num">{rr.percentage}%</td>
-                        </tr>
-                      ))}
-                      <tr className={`${theme.totalRowBg} font-bold border-t-2 ${theme.outerBorder}`}>
-                        <td className={`py-1.5 px-2 border-r ${theme.tableBorder}`}>Combined Total</td>
-                        {result.subjectDetails.map((sd) => (
-                          <td
-                            key={sd.subjectId}
-                            className={`py-1.5 px-1.5 border-r ${theme.tableBorder} text-center font-mono-num`}
-                          >
-                            {sd.obtainedMarks}/{sd.maxMarks}
-                          </td>
-                        ))}
-                        <td className={`py-1.5 px-2 border-r ${theme.tableBorder} text-center font-mono-num`}>
-                          {result.totalObtained}/{result.totalMax}
-                        </td>
-                        <td className="py-1.5 px-2 text-center font-mono-num">{result.percentage}%</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-
-            {/* STYLE 1: STANDARD SHEET */}
-            {style === 'standard' && (
-              <>
-                <div className="overflow-x-auto">
-                  <table className={`w-full text-left border-collapse border ${theme.tableBorder} text-xs`}>
-                    <thead>
-                      <tr className={`${theme.tableHeaderBg} ${theme.tableHeaderText} border-b ${theme.tableBorder} font-bold`}>
-                        <th className={`py-1.5 px-2.5 border-r ${theme.tableBorder} w-9`}>#</th>
-                        <th className={`py-1.5 px-2.5 border-r ${theme.tableBorder}`}>Subject</th>
-                        <th className={`py-1.5 px-2.5 border-r ${theme.tableBorder} text-center`}>Max Marks</th>
-                        <th className={`py-1.5 px-2.5 border-r ${theme.tableBorder} text-center`}>Obtained</th>
-                        <th className={`py-1.5 px-2.5 border-r ${theme.tableBorder} text-center`}>%</th>
-                        <th className={`py-1.5 px-2.5 border-r ${theme.tableBorder} text-center`}>Grade</th>
-                        <th className="py-1.5 px-2.5 text-center">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {result.subjectDetails.map((sub, idx) => (
-                        <tr
-                          key={sub.subjectId}
-                          className={`border-b ${theme.tableBorder} ${idx % 2 === 1 ? theme.zebraRow : 'bg-white'}`}
-                        >
-                          <td className={`py-1.5 px-2.5 border-r ${theme.tableBorder} font-mono-num text-slate-500`}>
-                            {idx + 1}
-                          </td>
-                          <td className={`py-1.5 px-2.5 border-r ${theme.tableBorder} font-semibold text-slate-900`}>
-                            {sub.subjectName}
-                          </td>
-                          <td className={`py-1.5 px-2.5 border-r ${theme.tableBorder} text-center font-mono-num`}>
-                            {sub.maxMarks}
-                          </td>
-                          <td className={`py-1.5 px-2.5 border-r ${theme.tableBorder} text-center font-mono-num font-bold`}>
-                            {sub.isAbsent ? 'ABS' : sub.obtainedMarks}
-                          </td>
-                          <td className={`py-1.5 px-2.5 border-r ${theme.tableBorder} text-center font-mono-num`}>
-                            {sub.isAbsent ? '—' : `${sub.percentage}%`}
-                          </td>
-                          <td className={`py-1.5 px-2.5 border-r ${theme.tableBorder} text-center font-mono-num font-semibold`}>
-                            {sub.grade}
-                          </td>
-                          <td className="py-1.5 px-2.5 text-center font-bold text-[11px]">
-                            <span
-                              className={
-                                sub.isAbsent
-                                  ? 'text-amber-700'
-                                  : sub.passed
-                                    ? 'text-emerald-700'
-                                    : 'text-red-700'
-                              }
-                            >
-                              {sub.isAbsent ? 'ABSENT' : sub.passed ? 'PASS' : failStatusText}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                      <tr className={`${theme.totalRowBg} border-t-2 ${theme.outerBorder} font-bold ${theme.headingText}`}>
-                        <td className={`py-1.5 px-2.5 border-r ${theme.tableBorder}`} colSpan={2}>
-                          Grand Total
-                        </td>
-                        <td className={`py-1.5 px-2.5 border-r ${theme.tableBorder} text-center font-mono-num`}>
-                          {result.totalMax}
-                        </td>
-                        <td className={`py-1.5 px-2.5 border-r ${theme.tableBorder} text-center font-mono-num`}>
-                          {result.statusLabel === 'ABSENT' ? 'ABS' : result.totalObtained}
-                        </td>
-                        <td className={`py-1.5 px-2.5 border-r ${theme.tableBorder} text-center font-mono-num`}>
-                          {result.percentage}%
-                        </td>
-                        <td className={`py-1.5 px-2.5 border-r ${theme.tableBorder} text-center font-mono-num`}>
-                          {result.grade}
-                        </td>
-                        <td className="py-1.5 px-2.5 text-center">
-                          <span className={statusTextColor}>{overallDisplayStatus}</span>
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Summary KPI Strip */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
-                  <div className={`border ${theme.kpiCardBorder} ${theme.kpiCardBg} p-2 rounded-[2px]`}>
-                    <span className={`text-[10px] uppercase tracking-wide block font-semibold ${theme.kpiLabelText}`}>
-                      Obtained / Max
-                    </span>
-                    <span className={`text-sm font-bold font-mono-num ${theme.kpiValueText}`}>
-                      {result.totalObtained} / {result.totalMax}
-                    </span>
-                  </div>
-                  <div className={`border ${theme.kpiCardBorder} ${theme.kpiCardBg} p-2 rounded-[2px]`}>
-                    <span className={`text-[10px] uppercase tracking-wide block font-semibold ${theme.kpiLabelText}`}>
-                      Percentage
-                    </span>
-                    <span className={`text-sm font-bold font-mono-num ${theme.kpiValueText}`}>
-                      {result.percentage}%
-                    </span>
-                  </div>
-                  <div className={`border ${theme.kpiCardBorder} ${theme.kpiCardBg} p-2 rounded-[2px]`}>
-                    <span className={`text-[10px] uppercase tracking-wide block font-semibold ${theme.kpiLabelText}`}>
-                      Grade
-                    </span>
-                    <span className={`text-sm font-bold font-mono-num ${theme.kpiValueText}`}>
-                      {result.grade}
-                    </span>
-                  </div>
-                  <div className={`border ${theme.kpiCardBorder} ${theme.kpiCardBg} p-2 rounded-[2px]`}>
-                    <span className={`text-[10px] uppercase tracking-wide block font-semibold ${theme.kpiLabelText}`}>
-                      Position in Class
-                    </span>
-                    <span className={`text-sm font-bold font-mono-num ${theme.kpiValueText}`}>
-                      {result.positionLabel}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Teacher Remarks */}
-                <div className={`border ${theme.tableBorder} p-2.5 min-h-[48px] bg-white`}>
-                  <span className={`text-xs font-bold block mb-0.5 ${theme.kpiLabelText}`}>
-                    Teacher Remarks:
-                  </span>
-                  <p className="text-xs text-slate-900">
-                    {latestRemarks.trim() || 'No additional remarks recorded.'}
-                  </p>
-                </div>
-              </>
-            )}
-
-            {/* STYLE 2: COMPACT SUMMARY (Visual Score Bars + Grade Key) */}
-            {style === 'compact' && (
-              <>
-                <div className="overflow-x-auto">
-                  <table className={`w-full text-left border-collapse border ${theme.tableBorder} text-xs`}>
-                    <thead>
-                      <tr className={`${theme.tableHeaderBg} ${theme.tableHeaderText} border-b ${theme.tableBorder} font-bold`}>
-                        <th className={`py-1.5 px-2.5 border-r ${theme.tableBorder}`}>Subject</th>
-                        <th className={`py-1.5 px-2.5 border-r ${theme.tableBorder} text-center w-28`}>
-                          Marks
-                        </th>
-                        <th className={`py-1.5 px-2.5 border-r ${theme.tableBorder}`}>
-                          Performance Bar
-                        </th>
-                        <th className={`py-1.5 px-2 border-r ${theme.tableBorder} text-center w-14`}>
-                          Grade
-                        </th>
-                        <th className="py-1.5 px-2 text-center w-16">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {result.subjectDetails.map((sub, idx) => {
-                        const pctClamped = Math.max(0, Math.min(100, sub.isAbsent ? 0 : sub.percentage));
-                        return (
-                          <tr
-                            key={sub.subjectId}
-                            className={`border-b ${theme.tableBorder} ${idx % 2 === 1 ? theme.zebraRow : 'bg-white'}`}
-                          >
-                            <td className={`py-1.5 px-2.5 border-r ${theme.tableBorder} font-semibold text-slate-900`}>
-                              {sub.subjectName}
-                            </td>
-                            <td className={`py-1.5 px-2.5 border-r ${theme.tableBorder} text-center font-mono-num`}>
-                              {sub.isAbsent ? (
-                                <span className="text-amber-700 font-bold">ABS</span>
-                              ) : (
-                                <span>
-                                  <strong>{sub.obtainedMarks}</strong> / {sub.maxMarks}
-                                </span>
-                              )}
-                            </td>
-                            <td className={`py-1.5 px-2.5 border-r ${theme.tableBorder}`}>
-                              <div className="flex items-center gap-2">
-                                <div className="flex-1 h-2.5 bg-slate-200 rounded-sm overflow-hidden">
-                                  <div
-                                    className={`h-full ${
-                                      sub.isAbsent
-                                        ? 'bg-amber-400'
-                                        : sub.passed
-                                          ? theme.barFill
-                                          : 'bg-red-600'
-                                    }`}
-                                    style={{ width: `${pctClamped}%` }}
-                                  />
-                                </div>
-                                <span className="font-mono-num text-[11px] font-bold w-11 text-right text-slate-700">
-                                  {sub.isAbsent ? '—' : `${sub.percentage}%`}
-                                </span>
-                              </div>
-                            </td>
-                            <td className={`py-1.5 px-2 border-r ${theme.tableBorder} text-center font-mono-num font-bold`}>
-                              {sub.grade}
-                            </td>
-                            <td className="py-1.5 px-2 text-center font-bold text-[10px]">
-                              <span
-                                className={
-                                  sub.isAbsent
-                                    ? 'text-amber-700'
-                                    : sub.passed
-                                      ? 'text-emerald-700'
-                                      : 'text-red-700'
-                                }
-                              >
-                                {sub.isAbsent ? 'ABS' : sub.passed ? 'PASS' : compactSubFail}
-                              </span>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                      <tr className={`${theme.totalRowBg} border-t-2 ${theme.outerBorder} font-bold ${theme.headingText}`}>
-                        <td className={`py-1.5 px-2.5 border-r ${theme.tableBorder}`}>Grand Total</td>
-                        <td className={`py-1.5 px-2.5 border-r ${theme.tableBorder} text-center font-mono-num`}>
-                          {result.statusLabel === 'ABSENT'
-                            ? 'ABS'
-                            : `${result.totalObtained} / ${result.totalMax}`}
-                        </td>
-                        <td className={`py-1.5 px-2.5 border-r ${theme.tableBorder} font-mono-num text-[11px]`}>
-                          Overall: {result.percentage}% · Position: {result.positionLabel}
-                        </td>
-                        <td className={`py-1.5 px-2 border-r ${theme.tableBorder} text-center font-mono-num`}>
-                          {result.grade}
-                        </td>
-                        <td className="py-1.5 px-2 text-center text-[11px]">
-                          <span className={statusTextColor}>{overallDisplayStatus}</span>
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Compact Side-by-Side Remarks & Grading Scale */}
-                <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
-                  <div className={`sm:col-span-3 border ${theme.tableBorder} ${theme.kpiCardBg} p-2.5 rounded-[2px]`}>
-                    <span className={`text-[10px] font-bold uppercase tracking-wide block mb-0.5 ${theme.kpiLabelText}`}>
-                      Teacher Remarks
-                    </span>
-                    <p className="text-xs text-slate-900">
-                      {latestRemarks.trim() || 'No additional remarks recorded.'}
-                    </p>
-                  </div>
-                  <div className={`sm:col-span-2 border ${theme.kpiCardBorder} bg-white p-2 rounded-[2px]`}>
-                    <span className={`text-[10px] font-bold uppercase tracking-wide block mb-1 ${theme.kpiLabelText}`}>
-                      Grading Scale
-                    </span>
-                    <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] font-mono-num text-slate-700">
-                      {dynamicGradingScale.map((g) => (
-                        <span key={`${g.grade}_${g.range}`}>
-                          <strong className={theme.headingText}>{g.grade}</strong> {g.range}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </>
-            )}
-
-            {/* STYLE 3: ACADEMIC TRANSCRIPT (Formal Board Style with Code + Pass Marks + Watermark) */}
-            {style === 'transcript' && (
-              <>
-                <div className="overflow-x-auto">
-                  <table className={`w-full text-left border-collapse border ${theme.tableBorder} text-xs bg-white/85`}>
-                    <thead>
-                      <tr className={`${theme.tableHeaderBg} ${theme.tableHeaderText} border-b ${theme.tableBorder} font-bold uppercase text-[10px] tracking-wide`}>
-                        <th className={`py-1.5 px-2 border-r ${theme.tableBorder} w-16 text-center`}>
-                          Code
-                        </th>
-                        <th className={`py-1.5 px-2.5 border-r ${theme.tableBorder}`}>
-                          Subject Title
-                        </th>
-                        <th className={`py-1.5 px-2 border-r ${theme.tableBorder} text-center w-16`}>
-                          Max
-                        </th>
-                        <th className={`py-1.5 px-2 border-r ${theme.tableBorder} text-center w-16`}>
-                          Pass
-                        </th>
-                        <th className={`py-1.5 px-2 border-r ${theme.tableBorder} text-center w-20`}>
-                          Obtained
-                        </th>
-                        <th className={`py-1.5 px-2 border-r ${theme.tableBorder} text-center w-14`}>
-                          Grade
-                        </th>
-                        <th className="py-1.5 px-2 text-center w-18">Result</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {result.subjectDetails.map((sub, idx) => {
-                        const code = `SUB-${String(idx + 1).padStart(2, '0')}`;
-                        const passMark = Math.ceil((sub.maxMarks * passingPct) / 100);
-                        return (
-                          <tr
-                            key={sub.subjectId}
-                            className={`border-b ${theme.tableBorder} ${idx % 2 === 1 ? theme.zebraRow : 'bg-white/75'}`}
-                          >
-                            <td className={`py-1.5 px-2 border-r ${theme.tableBorder} text-center font-mono-num text-[10px] text-slate-600`}>
-                              {code}
-                            </td>
-                            <td className={`py-1.5 px-2.5 border-r ${theme.tableBorder} font-semibold text-slate-900`}>
-                              {sub.subjectName}
-                            </td>
-                            <td className={`py-1.5 px-2 border-r ${theme.tableBorder} text-center font-mono-num`}>
-                              {sub.maxMarks}
-                            </td>
-                            <td className={`py-1.5 px-2 border-r ${theme.tableBorder} text-center font-mono-num text-slate-600`}>
-                              {passMark}
-                            </td>
-                            <td className={`py-1.5 px-2 border-r ${theme.tableBorder} text-center font-mono-num font-bold`}>
-                              {sub.isAbsent ? 'ABS' : sub.obtainedMarks}
-                            </td>
-                            <td className={`py-1.5 px-2 border-r ${theme.tableBorder} text-center font-mono-num font-semibold`}>
-                              {sub.grade}
-                            </td>
-                            <td className="py-1.5 px-2 text-center font-bold text-[10px]">
-                              <span
-                                className={
-                                  sub.isAbsent
-                                    ? 'text-amber-700'
-                                    : sub.passed
-                                      ? 'text-emerald-700'
-                                      : 'text-red-700'
-                                }
-                              >
-                                {sub.isAbsent ? 'ABSENT' : sub.passed ? 'PASS' : failStatusText}
-                              </span>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                      <tr className={`${theme.totalRowBg} border-t-2 ${theme.outerBorder} font-bold ${theme.headingText}`}>
-                        <td className={`py-1.5 px-2.5 border-r ${theme.tableBorder} uppercase text-[11px]`} colSpan={2}>
-                          Aggregate Total
-                        </td>
-                        <td className={`py-1.5 px-2 border-r ${theme.tableBorder} text-center font-mono-num`}>
-                          {result.totalMax}
-                        </td>
-                        <td className={`py-1.5 px-2 border-r ${theme.tableBorder} text-center font-mono-num text-slate-600`}>
-                          {Math.ceil((result.totalMax * passingPct) / 100)}
-                        </td>
-                        <td className={`py-1.5 px-2 border-r ${theme.tableBorder} text-center font-mono-num`}>
-                          {result.statusLabel === 'ABSENT' ? 'ABS' : result.totalObtained}
-                        </td>
-                        <td className={`py-1.5 px-2 border-r ${theme.tableBorder} text-center font-mono-num`}>
-                          {result.grade}
-                        </td>
-                        <td className="py-1.5 px-2 text-center">
-                          <span className={statusTextColor}>{overallDisplayStatus}</span>
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Official Transcript Summary Bar */}
-                <div className={`border ${theme.kpiCardBorder} ${theme.kpiCardBg} p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs`}>
-                  <div className="flex flex-wrap items-center gap-4 font-mono-num">
-                    <span>
-                      <strong className={theme.kpiLabelText}>PERCENTAGE:</strong>{' '}
-                      <strong className={theme.kpiValueText}>{result.percentage}%</strong>
-                    </span>
-                    <span>
-                      <strong className={theme.kpiLabelText}>GRADE:</strong>{' '}
-                      <strong className={theme.kpiValueText}>{result.grade}</strong>
-                    </span>
-                    <span>
-                      <strong className={theme.kpiLabelText}>POSITION:</strong>{' '}
-                      <strong className={theme.kpiValueText}>{result.positionLabel}</strong>
-                    </span>
-                  </div>
-                  <span
-                    className={`px-2.5 py-0.5 text-[10px] font-black uppercase tracking-widest rounded border ${statusBadgeClasses}`}
-                  >
-                    OFFICIAL RESULT: {overallDisplayStatus}
-                  </span>
-                </div>
-
-                {/* Formal Remarks */}
-                <div className={`border ${theme.tableBorder} p-2.5 min-h-[44px] bg-white/90`}>
-                  <span className={`text-[10px] font-bold uppercase tracking-wide block mb-0.5 ${theme.kpiLabelText}`}>
-                    Evaluation Remarks & Conduct
-                  </span>
-                  <p className="text-xs text-slate-900">
-                    {latestRemarks.trim() || 'Satisfactory academic performance and conduct.'}
-                  </p>
-                </div>
-              </>
-            )}
-
-            {/* Digital Signatures & School Stamp Row */}
-            <div className="grid grid-cols-3 gap-4 sm:gap-6 pt-3 pb-1 text-center text-xs font-semibold text-slate-800 items-end">
-              <div className="flex flex-col items-center">
-                <div className="h-12 w-full flex items-end justify-center pb-1">
-                  {schoolConfig.teacherSignatureDataUrl && (
-                    <img
-                      src={schoolConfig.teacherSignatureDataUrl}
-                      alt="Class Teacher Signature"
-                      className="max-h-11 max-w-[130px] object-contain mix-blend-multiply"
-                    />
-                  )}
-                </div>
-                <div className={`w-full border-t ${theme.sigBorder} pt-1.5 text-[11px] sm:text-xs ${theme.headingText}`}>
-                  {schoolConfig.teacherSignatureLabel || 'Class Teacher Signature'}
-                </div>
-              </div>
-
-              <div className="flex flex-col items-center">
-                <div className="h-14 w-full flex items-end justify-center pb-1">
-                  {schoolConfig.schoolStampDataUrl && (
-                    <img
-                      src={schoolConfig.schoolStampDataUrl}
-                      alt="Official School Stamp"
-                      className="max-h-14 max-w-[96px] object-contain mix-blend-multiply opacity-90"
-                    />
-                  )}
-                </div>
-                <div className={`w-full border-t ${theme.sigBorder} pt-1.5 text-[11px] sm:text-xs ${theme.headingText}`}>
-                  Issue Date / School Stamp
-                </div>
-              </div>
-
-              <div className="flex flex-col items-center">
-                <div className="h-12 w-full flex items-end justify-center pb-1">
-                  {schoolConfig.principalSignatureDataUrl && (
-                    <img
-                      src={schoolConfig.principalSignatureDataUrl}
-                      alt="Principal Signature"
-                      className="max-h-11 max-w-[130px] object-contain mix-blend-multiply"
-                    />
-                  )}
-                </div>
-                <div className={`w-full border-t ${theme.sigBorder} pt-1.5 text-[11px] sm:text-xs ${theme.headingText}`}>
-                  {schoolConfig.principalSignatureLabel || 'Principal Signature'}
-                </div>
-              </div>
-            </div>
           </div>
+
+          {/* 5. Round Attendance & Remarks Dotted Bar */}
+          <div className="border-b border-black px-3 py-1 text-[10.5px] sm:text-[11px] text-black flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+            <span>
+              <strong className="font-semibold">{att.roundLabel}: Total Days:</strong>{' '}
+              <span className="inline-block min-w-[44px] border-b border-dotted border-black text-center font-semibold">
+                {att.totalDays || '\u00A0'}
+              </span>
+            </span>
+            <span>
+              <strong className="font-semibold">Total Presents:</strong>{' '}
+              <span className="inline-block min-w-[44px] border-b border-dotted border-black text-center font-semibold">
+                {att.totalPresents || '\u00A0'}
+              </span>
+            </span>
+            <span>
+              <strong className="font-semibold">Late coming:</strong>{' '}
+              <span className="inline-block min-w-[44px] border-b border-dotted border-black text-center font-semibold">
+                {att.lateComing || '\u00A0'}
+              </span>
+            </span>
+            <span className="flex-1 min-w-[160px] flex items-baseline gap-1">
+              <strong className="font-semibold shrink-0">Remarks:</strong>
+              <span className="flex-1 border-b border-dotted border-black text-black px-1 truncate">
+                {att.remarks || '\u00A0'}
+              </span>
+            </span>
+          </div>
+
+          {/* 6. Spacer Strip matching template */}
+          <div className="h-[10px] border-b-[2px] border-black bg-white" />
+
+          {/* 7. Main Multi-Month Subject Register Table */}
+          <table className="w-full border-collapse table-fixed text-black text-[10.5px] sm:text-[11px]">
+            <thead>
+              {/* Row A: Subject Names & Grand Total */}
+              <tr className="border-b border-black">
+                <th className="w-[74px] border-r-[1.5px] border-black py-1 px-1 text-center font-semibold" />
+                {report.subjectColumns.map((col) => (
+                  <th
+                    key={col.id}
+                    colSpan={2}
+                    className="border-r-[1.5px] border-black py-1 px-0.5 text-center font-semibold text-black leading-tight break-words"
+                  >
+                    {col.name}
+                  </th>
+                ))}
+                <th
+                  colSpan={2}
+                  className="w-[96px] py-1 px-0.5 text-center font-bold text-black bg-[#b8bdc4]"
+                >
+                  Grand Total
+                </th>
+              </tr>
+
+              {/* Row B: Month | Max. NO | Obt NO */}
+              <tr className="border-b-[1.5px] border-black text-[9.5px] sm:text-[10px]">
+                <th className="border-r-[1.5px] border-black py-0.5 px-1 text-center font-medium">
+                  Month
+                </th>
+                {report.subjectColumns.map((col) => (
+                  <FragmentSubHeaders key={`${col.id}_hdr`} />
+                ))}
+                <th className="w-[48px] border-r border-black py-0.5 px-0.5 text-center font-medium bg-[#c9cdd2]">
+                  Max. NO
+                </th>
+                <th className="w-[48px] py-0.5 px-0.5 text-center font-medium bg-[#b8bdc4]">
+                  Obt NO
+                </th>
+              </tr>
+            </thead>
+
+            <tbody>
+              {report.rows.map((row, rowIdx) => (
+                <tr key={`${row.monthLabel || 'blank'}_${rowIdx}`} className="border-b border-black h-[22px]">
+                  <td className="border-r-[1.5px] border-black px-1.5 py-0.5 text-left font-medium whitespace-nowrap">
+                    {row.monthLabel}
+                  </td>
+                  {row.cells.map((cell, cIdx) => (
+                    <FragmentSubCells
+                      key={`${rowIdx}_${report.subjectColumns[cIdx].id}`}
+                      maxText={cell.maxText}
+                      obtText={cell.obtText}
+                      isAbsent={cell.isAbsent}
+                    />
+                  ))}
+                  <td className="border-r border-black px-1 py-0.5 text-center font-mono-num bg-[#c9cdd2]">
+                    {formatReportNumber(row.grandMax)}
+                  </td>
+                  <td className="px-1 py-0.5 text-center font-mono-num bg-[#b8bdc4]">
+                    {formatReportNumber(row.grandObt)}
+                  </td>
+                </tr>
+              ))}
+
+              {/* Bottom Total Row */}
+              <tr className="border-t-[2px] border-black h-[24px] font-bold bg-[#c9cdd2]">
+                <td className="border-r-[1.5px] border-black px-1.5 py-0.5 text-left font-bold text-black">
+                  Total
+                </td>
+                {report.subjectColumns.map((col) => (
+                  <FragmentTotalCells
+                    key={`${col.id}_tot`}
+                    totalMax={col.totalMax}
+                    totalObt={col.totalObt}
+                  />
+                ))}
+                <td className="border-r border-white/25 px-1 py-0.5 text-center font-mono-num font-bold bg-black text-white">
+                  {formatReportNumber(report.grandTotalMax)}
+                </td>
+                <td className="px-1 py-0.5 text-center font-mono-num font-bold bg-black text-white">
+                  {formatReportNumber(report.grandTotalObt)}
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
-    </div>
-  );
+    );
 }
 
 export function ResultCardPreview({
@@ -744,43 +299,14 @@ export function ResultCardPreview({
   students,
   selectedStudentId,
   onSelectStudentId,
-  isPrincipal = false,
-  onSaveSchoolConfig,
   onOpenCertificate,
 }: ResultCardPreviewProps) {
   const [viewMode, setViewMode] = useState<'single' | 'all'>('single');
   const [roundFilter, setRoundFilter] = useState<string>('all');
   const [exportingPdf, setExportingPdf] = useState(false);
   const [printNotice, setPrintNotice] = useState(false);
-  const [selectedTheme, setSelectedTheme] = useState<CardTheme>(
-    resolveCardTheme(schoolConfig.cardTheme).id
-  );
-  const [selectedStyle, setSelectedStyle] = useState<ResultStyle>(
-    resolveResultStyle(schoolConfig.resultStyle)
-  );
-  const [savingDesign, setSavingDesign] = useState(false);
-  const [savedDesignFlash, setSavedDesignFlash] = useState(false);
 
-  useEffect(() => {
-    setSelectedTheme(resolveCardTheme(schoolConfig.cardTheme).id);
-  }, [schoolConfig.cardTheme]);
-
-  useEffect(() => {
-    setSelectedStyle(resolveResultStyle(schoolConfig.resultStyle));
-  }, [schoolConfig.resultStyle]);
-
-  const effectiveConfig = useMemo<SchoolConfig>(
-    () => ({
-      ...schoolConfig,
-      cardTheme: selectedTheme,
-      resultStyle: selectedStyle,
-    }),
-    [schoolConfig, selectedTheme, selectedStyle]
-  );
-
-  const hasUnsavedDesign =
-    selectedTheme !== resolveCardTheme(schoolConfig.cardTheme).id ||
-    selectedStyle !== resolveResultStyle(schoolConfig.resultStyle);
+  const effectiveConfig = schoolConfig;
 
   const rounds = useMemo(() => getClassRounds(schoolClass), [schoolClass]);
 
@@ -826,22 +352,6 @@ export function ResultCardPreview({
     }
   }, [rounds, roundFilter]);
 
-  const handleSaveDesign = async () => {
-    if (!onSaveSchoolConfig) return;
-    setSavingDesign(true);
-    try {
-      const { updatedAt: _u, ...rest } = schoolConfig;
-      await onSaveSchoolConfig({
-        ...rest,
-        cardTheme: selectedTheme,
-        resultStyle: selectedStyle,
-      });
-      setSavedDesignFlash(true);
-      setTimeout(() => setSavedDesignFlash(false), 2000);
-    } finally {
-      setSavingDesign(false);
-    }
-  };
 
   const handleDownloadPdf = async (autoPrint = false) => {
     if (results.length === 0) return;
@@ -1014,75 +524,14 @@ export function ResultCardPreview({
           </div>
         </div>
 
-        {/* Quick Card Design Theme & Result Style Bar */}
-        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-3">
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-slate-500">
-            <Palette className="w-3.5 h-3.5 text-slate-400" />
-            Card Design:
-          </span>
-
-          <div className="flex items-center gap-2">
-            <label className="sr-only" htmlFor="card-theme-select">
-              Card Color Theme
-            </label>
-            <select
-              id="card-theme-select"
-              value={selectedTheme}
-              onChange={(e) => setSelectedTheme(e.target.value as CardTheme)}
-              className="px-2.5 py-1.5 text-xs font-bold border border-slate-200 rounded-lg bg-slate-50 text-slate-800 focus:outline-none focus:border-[#3d5af1]"
-            >
-              {CARD_THEME_LIST.map((t) => (
-                <option key={t.id} value={t.id}>
-                  Theme: {t.label}
-                </option>
-              ))}
-            </select>
-
-            <label className="sr-only" htmlFor="result-style-select">
-              Result Sheet Style
-            </label>
-            <select
-              id="result-style-select"
-              value={selectedStyle}
-              onChange={(e) => setSelectedStyle(e.target.value as ResultStyle)}
-              className="px-2.5 py-1.5 text-xs font-bold border border-slate-200 rounded-lg bg-slate-50 text-slate-800 focus:outline-none focus:border-[#3d5af1]"
-            >
-              {RESULT_STYLE_LIST.map((st) => (
-                <option key={st.id} value={st.id}>
-                  Style: {st.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {isPrincipal && onSaveSchoolConfig && hasUnsavedDesign && (
-            <button
-              type="button"
-              onClick={handleSaveDesign}
-              disabled={savingDesign}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors disabled:opacity-60"
-            >
-              <Check className="w-3.5 h-3.5" />
-              {savingDesign ? 'Saving...' : 'Save Design for School'}
-            </button>
-          )}
-
-          {savedDesignFlash && (
-            <span className="text-xs font-bold text-emerald-700">
-              Design saved!
-            </span>
-          )}
-        </div>
       </div>
 
-      {/* Rendered A4 Card(s) */}
+      {/* Rendered A4 Monthly Personal Report Card(s) */}
       {viewMode === 'single' && currentResult ? (
         <SingleResultCardSheet
           schoolConfig={effectiveConfig}
           schoolClass={schoolClass}
           result={currentResult}
-          overrideTheme={selectedTheme}
-          overrideStyle={selectedStyle}
         />
       ) : (
         <div>
@@ -1093,8 +542,6 @@ export function ResultCardPreview({
               schoolClass={schoolClass}
               result={r}
               pageBreak
-              overrideTheme={selectedTheme}
-              overrideStyle={selectedStyle}
             />
           ))}
         </div>

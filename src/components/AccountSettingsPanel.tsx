@@ -3,7 +3,6 @@ import {
   Check,
   Database,
   Download,
-  FileText,
   Lock,
   Palette,
   PenTool,
@@ -26,7 +25,6 @@ import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import type {
   CardTheme,
   GradeRule,
-  ResultStyle,
   SchoolClass,
   SchoolConfig,
   StaffUser,
@@ -42,9 +40,7 @@ import {
 } from '../utils/calculations';
 import {
   CARD_THEME_LIST,
-  RESULT_STYLE_LIST,
   resolveCardTheme,
-  resolveResultStyle,
 } from '../utils/cardThemes';
 import {
   IMAGE_PRESETS,
@@ -116,7 +112,7 @@ export function AccountSettingsPanel({
     teacherSignatureDataUrl: schoolConfig.teacherSignatureDataUrl || '',
     schoolStampDataUrl: schoolConfig.schoolStampDataUrl || '',
     cardTheme: resolveCardTheme(schoolConfig.cardTheme).id,
-    resultStyle: resolveResultStyle(schoolConfig.resultStyle),
+    resultStyle: 'standard',
   });
 
   const [saving, setSaving] = useState(false);
@@ -142,7 +138,7 @@ export function AccountSettingsPanel({
       teacherSignatureDataUrl: schoolConfig.teacherSignatureDataUrl || '',
       schoolStampDataUrl: schoolConfig.schoolStampDataUrl || '',
       cardTheme: resolveCardTheme(schoolConfig.cardTheme).id,
-      resultStyle: resolveResultStyle(schoolConfig.resultStyle),
+      resultStyle: 'standard',
     });
   }, [schoolConfig]);
 
@@ -552,7 +548,6 @@ export function AccountSettingsPanel({
       {/* Live Paper Header, Theme & Signatures Preview */}
       {(() => {
         const activeTheme = resolveCardTheme(form.cardTheme);
-        const activeStyle = resolveResultStyle(form.resultStyle);
         return (
           <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -561,7 +556,7 @@ export function AccountSettingsPanel({
                   Live Result Card Branding Preview
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Har result card sirf aap ke school ki identity ke sath print hoga ({activeTheme.label} · {RESULT_STYLE_LIST.find((s) => s.id === activeStyle)?.label}).
+                  Har result card sirf aap ke school ki identity ke sath Monthly Personal Report style mein print hoga.
                 </p>
               </div>
               {isPrincipal && (
@@ -739,45 +734,6 @@ export function AccountSettingsPanel({
                   </div>
                   <p className="text-sm font-extrabold text-slate-900">{theme.label}</p>
                   <p className="text-xs text-slate-500 mt-0.5">{theme.subtitle}</p>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Result Styles */}
-        <div className="space-y-2.5 pt-2">
-          <p className="text-xs font-bold uppercase tracking-wide text-slate-600">
-            2. Result Sheet Style / Layout
-          </p>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-            {RESULT_STYLE_LIST.map((st) => {
-              const selected = resolveResultStyle(form.resultStyle) === st.id;
-              return (
-                <button
-                  key={st.id}
-                  type="button"
-                  disabled={!isPrincipal}
-                  onClick={() =>
-                    setForm((prev) => ({ ...prev, resultStyle: st.id as ResultStyle }))
-                  }
-                  className={`text-left p-4 rounded-xl border-2 transition-all disabled:opacity-75 ${
-                    selected
-                      ? 'border-slate-900 bg-slate-50 shadow-sm'
-                      : 'border-slate-200 hover:border-slate-400 bg-white'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2 mb-2">
-                    <FileText className={`w-5 h-5 ${selected ? 'text-slate-900' : 'text-slate-400'}`} />
-                    {selected && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
-                        <Check className="w-3.5 h-3.5" />
-                        Active
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-sm font-extrabold text-slate-900">{st.label}</p>
-                  <p className="text-xs text-slate-500 mt-0.5">{st.subtitle}</p>
                 </button>
               );
             })}

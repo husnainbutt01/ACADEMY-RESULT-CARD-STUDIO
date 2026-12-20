@@ -10,10 +10,12 @@ import {
   RotateCw,
   Save,
   ScanLine,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { DEFAULT_ACADEMY_SUBJECTS, auth } from '../firebase';
@@ -165,12 +167,10 @@ async function compressImageForScan(file: File): Promise<{
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
   sizeKb: number;
 }> {
-  const outputMime: 'image/jpeg' | 'image/png' | 'image/webp' =
-    file.type === 'image/png'
-      ? 'image/png'
-      : file.type === 'image/webp'
-        ? 'image/webp'
-        : 'image/jpeg';
+  const prefersWebp = file.type === 'image/webp';
+  const outputMime: 'image/jpeg' | 'image/png' | 'image/webp' = prefersWebp
+    ? 'image/webp'
+    : 'image/jpeg';
 
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -179,7 +179,8 @@ async function compressImageForScan(file: File): Promise<{
       const img = new Image();
       img.onerror = () => reject(new Error('Invalid image file.'));
       img.onload = () => {
-        const maxDim = 2200;
+        // 1600px natural-tone crisp image preserves faint pen/pencil marks while keeping uploads super fast
+        const maxDim = 1600;
         const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.round(img.width * scale));
@@ -189,27 +190,22 @@ async function compressImageForScan(file: File): Promise<{
           reject(new Error('Canvas context unavailable.'));
           return;
         }
-        if (outputMime === 'image/jpeg') {
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const maxBytes = 4.6 * 1024 * 1024;
-        const attemptEncode = (mime: 'image/jpeg' | 'image/png' | 'image/webp', q?: number) => {
+        const maxBytes = 4.4 * 1024 * 1024;
+        const attemptEncode = (mime: 'image/jpeg' | 'image/png' | 'image/webp', q: number) => {
           const url = canvas.toDataURL(mime, q);
           const b64 = url.split(',')[1] || '';
           const bytes = Math.floor((b64.length * 3) / 4);
           return { dataUrl: url, base64: b64, mimeType: mime, bytes, sizeKb: Math.round(bytes / 1024) };
         };
 
-        let encoded = attemptEncode(outputMime, outputMime === 'image/png' ? undefined : 0.88);
+        let encoded = attemptEncode(outputMime, 0.88);
         if (encoded.bytes > maxBytes) {
-          // Fall back to JPEG compression to stay strictly within the 5 MB server limit
-          ctx.globalCompositeOperation = 'destination-over';
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.globalCompositeOperation = 'source-over';
-          for (const q of [0.8, 0.7, 0.58]) {
+          for (const q of [0.8, 0.7, 0.6]) {
             encoded = attemptEncode('image/jpeg', q);
             if (encoded.bytes <= maxBytes) break;
           }
@@ -575,31 +571,6 @@ export function AIRegisterScanner({
     }
   };
 
-  const missingDefaultSubjects = useMemo(() => {
-    const existingIds = new Set(baseSubjects.map((s) => s.id.toLowerCase()));
-    const existingNames = new Set(baseSubjects.map((s) => s.name.trim().toLowerCase()));
-    const sourceDefaults = selectedOption?.isBS ? DEFAULT_BS_SUBJECTS : DEFAULT_ACADEMY_SUBJECTS;
-    return sourceDefaults.filter(
-      (d) =>
-        !existingIds.has(d.id.toLowerCase()) && !existingNames.has(d.name.trim().toLowerCase())
-    );
-  }, [baseSubjects, selectedOption?.isBS]);
-
-  const handleLoadMissingDefaults = async () => {
-    if (missingDefaultSubjects.length === 0) return;
-    const merged = [...baseSubjects, ...missingDefaultSubjects].slice(0, 15);
-    if (selectedExistingClass) {
-      setUpdatingSubjects(true);
-      try {
-        await onUpdateClassMeta(selectedExistingClass.id, { subjects: merged });
-      } finally {
-        setUpdatingSubjects(false);
-      }
-    } else {
-      setPresetSubjects(merged);
-    }
-  };
-
   // Image Upload State
   const [isDragging, setIsDragging] = useState(false);
   const [imagePreview, setImagePreview] = useState<{
@@ -614,6 +585,7 @@ export function AIRegisterScanner({
 
   // Extraction & Preview State
   const [scanning, setScanning] = useState(false);
+  const [scanElapsedSec, setScanElapsedSec] = useState(0);
   const [rotating, setRotating] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [rows, setRows] = useState<EditableScanRow[]>([]);
@@ -624,8 +596,27 @@ export function AIRegisterScanner({
   const [detectedSheetType, setDetectedSheetType] = useState<
     'class_register' | 'single_student_card' | null
   >(null);
+  const [auditChecks, setAuditChecks] = useState<string[]>([]);
+  const [uncertainCells, setUncertainCells] = useState<string[]>([]);
+  const [scanMeta, setScanMeta] = useState<{
+    durationMs: number;
+    checkedRowTotals: number;
+    matchedRowTotals: number;
+  } | null>(null);
   const [syncPhotoSubjects, setSyncPhotoSubjects] = useState(true);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!scanning) {
+      setScanElapsedSec(0);
+      return;
+    }
+    const start = Date.now();
+    const timer = window.setInterval(() => {
+      setScanElapsedSec(Math.round((Date.now() - start) / 100) / 10);
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [scanning]);
 
   const resetScanState = (clearRows = false) => {
     if (clearRows) setRows([]);
@@ -634,6 +625,9 @@ export function AIRegisterScanner({
     setRoundMappings({});
     setActivePreviewTab('');
     setDetectedSheetType(null);
+    setAuditChecks([]);
+    setUncertainCells([]);
+    setScanMeta(null);
   };
 
   const activeTableSubjects = useMemo(
@@ -765,6 +759,13 @@ export function AIRegisterScanner({
       const data = (await resp.json()) as {
         error?: string;
         sheetType?: 'class_register' | 'single_student_card';
+        auditChecks?: string[];
+        uncertainCells?: string[];
+        meta?: {
+          durationMs: number;
+          checkedRowTotals: number;
+          matchedRowTotals: number;
+        };
         detectedSubjects?: Array<{ name: string; maxMarks: number }>;
         detectedRounds?: Array<{
           roundKey: string;
@@ -969,6 +970,9 @@ export function AIRegisterScanner({
       setDetectedSheetType(
         data.sheetType === 'single_student_card' ? 'single_student_card' : 'class_register'
       );
+      setAuditChecks(Array.isArray(data.auditChecks) ? data.auditChecks : []);
+      setUncertainCells(Array.isArray(data.uncertainCells) ? data.uncertainCells : []);
+      setScanMeta(data.meta || null);
       setSyncPhotoSubjects(true);
       setRows(mappedRows);
     } catch (err) {
@@ -1600,31 +1604,16 @@ export function AIRegisterScanner({
                   Total Marks: {totalSubjectsMarks}
                 </span>
               </p>
-              {!isLockedForUser && (
+              {!isLockedForUser && baseSubjects.length < 15 && (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {missingDefaultSubjects.length > 0 && baseSubjects.length < 15 && (
-                    <button
-                      type="button"
-                      disabled={updatingSubjects}
-                      onClick={handleLoadMissingDefaults}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg disabled:opacity-50"
-                    >
-                      <Sparkles className="w-3 h-3" />
-                      {updatingSubjects
-                        ? 'Adding...'
-                        : `Load +${missingDefaultSubjects.length} Missing Subjects`}
-                    </button>
-                  )}
-                  {baseSubjects.length < 15 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowAddSub((v) => !v)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg"
-                    >
-                      <Plus className="w-3 h-3" />
-                      Add Subject
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowAddSub((v) => !v)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-emerald-200 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg"
+                  >
+                    <Plus className="w-3 h-3" />
+                    Add Subject
+                  </button>
                 </div>
               )}
             </div>
@@ -1633,17 +1622,17 @@ export function AIRegisterScanner({
               {effectiveSubjects.map((sub, idx) => (
                 <span
                   key={sub.id}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200/80 text-emerald-900 text-xs font-semibold"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200/80 text-emerald-100 text-xs font-semibold"
                 >
-                  <span className="text-[10px] font-mono-num text-emerald-600">{idx + 1}.</span>
+                  <span className="text-[10px] font-mono-num text-emerald-400">{idx + 1}.</span>
                   {sub.name}
-                  <span className="font-mono-num text-emerald-700">/{sub.maxMarks}</span>
+                  <span className="font-mono-num text-emerald-300">/{sub.maxMarks}</span>
                   {!isLockedForUser && baseSubjects.length > 1 && (
                     <button
                       type="button"
                       disabled={updatingSubjects}
                       onClick={() => handleRemoveSubject(sub.id)}
-                      className="text-emerald-600 hover:text-red-600 ml-0.5"
+                      className="text-emerald-300 hover:text-rose-400 ml-0.5"
                       title={`Remove ${sub.name}`}
                     >
                       <X className="w-3 h-3" />
@@ -1798,9 +1787,10 @@ export function AIRegisterScanner({
                   <div>
                     <p className="text-sm font-bold text-slate-900 truncate">{imagePreview.name}</p>
                     <p className="text-xs text-slate-500">
-                      {imagePreview.mimeType.replace('image/', '').toUpperCase()} · {imagePreview.sizeKb} KB · Photo ke total marks khud read honge
+                      {imagePreview.mimeType.replace('image/', '').toUpperCase()} · {imagePreview.sizeKb} KB · Auto clarity &amp; fast AI verification
                     </p>
                   </div>
+
                   <div className="flex flex-wrap gap-2.5">
                     <button
                       type="button"
@@ -1814,7 +1804,7 @@ export function AIRegisterScanner({
                       {scanning ? (
                         <>
                           <Loader2 className="w-4 h-4 animate-spin" />
-                          Extracting Marks &amp; Totals...
+                          Scanning... {scanElapsedSec.toFixed(1)}s
                         </>
                       ) : (
                         <>
@@ -1896,37 +1886,73 @@ export function AIRegisterScanner({
           </div>
 
           {scanSubjects && scanSubjects.length > 0 && (
-            <div className="px-5 py-3 bg-emerald-50/80 border-b border-emerald-200/80 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-emerald-950">
-                <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white font-bold text-[11px]">
-                  {detectedSheetType === 'single_student_card'
-                    ? 'Single Student Card'
-                    : 'Class Register'}
-                </span>
-                <span className="font-bold">
-                  {activeTableSubjects.length} subjects · {detectedRounds.length} round
-                  {detectedRounds.length === 1 ? '' : 's'} detected
-                </span>
-                <span className="text-emerald-700">·</span>
-                <span className="font-mono-num font-bold">
-                  Per-round totals kept separate (no summing)
-                </span>
+            <div className="px-5 py-3 bg-emerald-50/80 border-b border-emerald-200/80 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-emerald-100">
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white font-bold text-[11px]">
+                    {detectedSheetType === 'single_student_card'
+                      ? 'Single Student Card'
+                      : 'Class Register'}
+                  </span>
+                  <span className="font-bold">
+                    {activeTableSubjects.length} subjects · {detectedRounds.length} round
+                    {detectedRounds.length === 1 ? '' : 's'} detected
+                  </span>
+                  {scanMeta && (
+                    <>
+                      <span className="text-emerald-400">·</span>
+                      <span className="inline-flex items-center gap-1 font-mono-num font-bold text-emerald-300">
+                        <Zap className="w-3 h-3" />
+                        {(scanMeta.durationMs / 1000).toFixed(1)}s
+                      </span>
+                    </>
+                  )}
+                  {scanMeta && scanMeta.checkedRowTotals > 0 && (
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                        scanMeta.matchedRowTotals === scanMeta.checkedRowTotals
+                          ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
+                          : 'bg-amber-500/20 text-amber-200 border border-amber-400/40'
+                      }`}
+                    >
+                      <ShieldCheck className="w-3 h-3" />
+                      Totals Checked: {scanMeta.matchedRowTotals}/{scanMeta.checkedRowTotals} matched
+                    </span>
+                  )}
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-100 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={syncPhotoSubjects}
+                    onChange={(e) => setSyncPhotoSubjects(e.target.checked)}
+                    className="w-4 h-4 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <span>
+                    {detectedRounds.length > 1
+                      ? 'Har round ke max marks ussi round mein save karein'
+                      : selectedRoundId === 'general' || activeRoundObj?.id === rounds[0]?.id
+                        ? 'Photo ke subjects & total marks Class mein update karein'
+                        : `Total marks "${activeRoundObj?.label || 'Round'}" mein save karein`}
+                  </span>
+                </label>
               </div>
-              <label className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-950 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={syncPhotoSubjects}
-                  onChange={(e) => setSyncPhotoSubjects(e.target.checked)}
-                  className="w-4 h-4 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
-                />
-                <span>
-                  {detectedRounds.length > 1
-                    ? 'Har round ke max marks ussi round mein save karein'
-                    : selectedRoundId === 'general' || activeRoundObj?.id === rounds[0]?.id
-                      ? 'Photo ke subjects & total marks Class mein update karein'
-                      : `Total marks "${activeRoundObj?.label || 'Round'}" mein save karein`}
-                </span>
-              </label>
+
+              {(auditChecks.length > 0 || uncertainCells.length > 0) && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-200 space-y-1">
+                  <div className="flex items-center gap-1.5 font-bold text-amber-300">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    Double-Check Suggested ({auditChecks.length + uncertainCells.length})
+                  </div>
+                  <ul className="list-disc list-inside space-y-0.5 text-[11px] text-amber-100/90">
+                    {auditChecks.map((msg, i) => (
+                      <li key={`audit_${i}`}>{msg}</li>
+                    ))}
+                    {uncertainCells.map((msg, i) => (
+                      <li key={`unc_${i}`}>Unclear digit: {msg}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           )}
 

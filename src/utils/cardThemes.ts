@@ -170,18 +170,8 @@ export interface ResultStyleMeta {
 export const RESULT_STYLE_LIST: ResultStyleMeta[] = [
   {
     id: 'standard',
-    label: 'Standard Sheet',
-    subtitle: 'Detailed marks table, KPI cards, remarks & signatures',
-  },
-  {
-    id: 'compact',
-    label: 'Compact Summary',
-    subtitle: 'Streamlined report with visual score bars & grade key',
-  },
-  {
-    id: 'transcript',
-    label: 'Academic Transcript',
-    subtitle: 'Board-style formal transcript with watermark & pass marks',
+    label: 'Monthly Personal Report',
+    subtitle: 'Landscape multi-month black-bordered register sheet (Max. NO / Obt NO)',
   },
 ];
 
@@ -191,7 +181,6 @@ export function resolveCardTheme(theme?: string): CardThemePalette {
   return CARD_THEMES.classic;
 }
 
-export function resolveResultStyle(style?: string): ResultStyle {
-  if (style === 'compact' || style === 'transcript') return style;
+export function resolveResultStyle(_style?: string): ResultStyle {
   return 'standard';
 }
