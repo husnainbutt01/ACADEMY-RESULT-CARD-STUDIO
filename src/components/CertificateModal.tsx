@@ -473,7 +473,7 @@ export function CertificateModal({
 
           {/* Right Live A4 Certificate Preview */}
           <div className="lg:col-span-8 print:col-span-12">
-            <div className="a4-card-sheet bg-white border border-slate-200 mx-auto w-full max-w-[210mm] p-4 sm:p-6 text-slate-900 shadow-lg print:shadow-none">
+            <div className="paper-surface a4-card-sheet bg-white border border-slate-200 mx-auto w-full max-w-[210mm] p-4 sm:p-6 text-slate-900 shadow-lg print:shadow-none">
               <div className={`relative border-[4px] ${theme.outerBorder} p-1.5 overflow-hidden`}>
                 <div className={`relative border ${theme.innerBorder} overflow-hidden min-h-[260mm] flex flex-col justify-between`}>
                   {/* Corner accents */}

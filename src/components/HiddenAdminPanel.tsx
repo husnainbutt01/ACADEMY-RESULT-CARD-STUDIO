@@ -19,6 +19,7 @@ import {
   Unlock,
   UserPlus,
 } from 'lucide-react';
+import { Timestamp } from 'firebase/firestore';
 import { useEffect, useMemo, useState } from 'react';
 import {
   BOOTSTRAPPED_PRINCIPAL_EMAIL,
@@ -62,6 +63,7 @@ import {
   verifyAdminPassword,
 } from '../utils/adminCrypto';
 import { AcademyBackupModal } from './AcademyBackupModal';
+import { AdminRecoveryVault } from './AdminRecoveryVault';
 
 interface HiddenAdminPanelProps {
   currentUser: StaffUser;
@@ -135,6 +137,10 @@ export function HiddenAdminPanel({
 
   // Delete inline confirm
   const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
+
+  // Set / Cut exact validity days inline editor
+  const [editingDaysUid, setEditingDaysUid] = useState<string | null>(null);
+  const [editingDaysValue, setEditingDaysValue] = useState<string>('5');
 
   // Change Admin Panel Password form
   const [showChangePw, setShowChangePw] = useState(false);
@@ -446,6 +452,42 @@ export function HiddenAdminPanel({
     }
   };
 
+  const handleSetExactDays = async (user: StaffUser, exactDays: number) => {
+    setPanelError(null);
+    const cleanDays = Math.max(0, Math.min(3650, Math.floor(Number(exactDays) || 0)));
+    try {
+      const nextExpiry =
+        cleanDays === 0
+          ? Timestamp.fromMillis(Date.now() - 60_000)
+          : computeExpiresAtFromDays(cleanDays);
+      await updateStaffAccountAccess(user.uid, {
+        accountActive: true,
+        validityDays: cleanDays,
+        expiresAt: nextExpiry,
+      });
+      setEditingDaysUid(null);
+      await loadUsers();
+      flashMsg(
+        cleanDays === 0
+          ? `${user.email} ki validity khatam (0 days — Expired) kar di gayi.`
+          : `${user.email} ki validity ab exactly ${cleanDays} day${cleanDays === 1 ? '' : 's'} set ho gayi.`
+      );
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Days update failed.');
+    }
+  };
+
+  const handleCutDays = async (user: StaffUser, cutDays: number) => {
+    const currentRemaining = getRemainingDays(user.expiresAt);
+    if (currentRemaining === null) {
+      setEditingDaysUid(user.uid);
+      setEditingDaysValue('5');
+      return;
+    }
+    const nextDays = Math.max(0, currentRemaining - cutDays);
+    await handleSetExactDays(user, nextDays);
+  };
+
   const handleToggleActive = async (user: StaffUser) => {
     setPanelError(null);
     const nextActive = isStaffAccountDeactivated(user);
@@ -461,11 +503,14 @@ export function HiddenAdminPanel({
   const handleDeleteUser = async (uid: string, email: string) => {
     setPanelError(null);
     try {
-      await deleteStaffUserRecord(uid);
+      const targetUser = users.find((u) => u.uid === uid);
+      await deleteStaffUserRecord(uid, {
+        academyName: targetUser?.academyName || targetUser?.displayName,
+      });
       setConfirmDeleteUid(null);
       if (selectedAcademyUser?.uid === uid) setSelectedAcademyUser(null);
       await loadUsers();
-      flashMsg(`${email} ka database record hata diya gaya.`);
+      flashMsg(`${email} ka record 15-day Recovery Vault mein archive ho kar hata diya gaya.`);
     } catch (err) {
       setPanelError(err instanceof Error ? err.message : 'Delete failed.');
     }
@@ -880,6 +925,21 @@ export function HiddenAdminPanel({
         )}
       </div>
 
+      {/* All Academies Backup & 15-Day Deleted-Data Recovery Vault */}
+      <AdminRecoveryVault
+        currentUser={currentUser}
+        allUsers={users}
+        schoolConfig={schoolConfig}
+        classes={classes}
+        studentsByClass={studentsByClass}
+        onDataRestored={async () => {
+          await loadUsers();
+          if (onLegacyMigrated) {
+            await onLegacyMigrated();
+          }
+        }}
+      />
+
       {/* Create New Account with Days Limit */}
       <form
         onSubmit={handleCreateAccount}
@@ -1251,6 +1311,54 @@ export function HiddenAdminPanel({
                     <td className="py-3 px-4 text-right">
                       {isRoot || isSelf ? (
                         <span className="text-[11px] text-slate-400">Protected</span>
+                      ) : editingDaysUid === u.uid ? (
+                        <div className="inline-flex flex-col items-end gap-1.5 bg-slate-50 border border-slate-200 rounded-xl p-2">
+                          <div className="flex items-center gap-1">
+                            <span className="text-[10px] font-bold text-slate-600">Set Days:</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={3650}
+                              value={editingDaysValue}
+                              onChange={(e) => setEditingDaysValue(e.target.value)}
+                              className="w-16 px-2 py-1 text-[11px] font-mono-num font-bold bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900"
+                              autoFocus
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleSetExactDays(u, Number(editingDaysValue))}
+                              className="px-2 py-1 text-[11px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg"
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingDaysUid(null)}
+                              className="px-2 py-1 text-[11px] font-bold text-slate-600 bg-slate-200 hover:bg-slate-300 rounded-lg"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            {[5, 15, 30].map((preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() => setEditingDaysValue(String(preset))}
+                                className="px-1.5 py-0.5 text-[10px] font-bold bg-white border border-slate-200 text-slate-700 rounded hover:bg-slate-100"
+                              >
+                                {preset}d
+                              </button>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={() => setEditingDaysValue('0')}
+                              className="px-1.5 py-0.5 text-[10px] font-bold bg-red-50 border border-red-200 text-red-700 rounded hover:bg-red-100"
+                            >
+                              0d (Expire)
+                            </button>
+                          </div>
+                        </div>
                       ) : (
                         <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                           <button
@@ -1266,6 +1374,27 @@ export function HiddenAdminPanel({
                             className="px-2 py-1 text-[11px] font-bold bg-indigo-50 text-[#3d5af1] rounded-lg hover:bg-indigo-100"
                           >
                             +30d
+                          </button>
+                          {remaining !== null && (
+                            <button
+                              type="button"
+                              onClick={() => handleCutDays(u, 7)}
+                              className="px-2 py-1 text-[11px] font-bold bg-rose-50 text-rose-700 rounded-lg hover:bg-rose-100"
+                              title="7 din kam karein"
+                            >
+                              -7d
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingDaysUid(u.uid);
+                              setEditingDaysValue(remaining !== null ? String(Math.min(remaining, 5)) : '5');
+                            }}
+                            className="px-2 py-1 text-[11px] font-bold bg-orange-50 text-orange-700 border border-orange-200 rounded-lg hover:bg-orange-100"
+                            title="Exact days set ya cut karein (e.g. 150 se 5)"
+                          >
+                            Set Days
                           </button>
                           <button
                             type="button"
@@ -1328,7 +1457,7 @@ export function HiddenAdminPanel({
           • <strong>Server-Side Expiry Lock:</strong> Har account ki expiry date Firebase server clock (`request.time`) se check hoti hai — koi bhi mobile date badal kar expire account use nahi kar sakta.
         </p>
         <p>
-          • <strong>Hidden Admin Lock:</strong> Admin Panel ka password salted PBKDF2-SHA256 hash ki shakal mein encrypted store hota hai aur sirf Principal ko access hai.
+          • <strong>Hidden Admin Lock:</strong> Admin Panel ka password salted PBKDF2-SHA256 hash ki shakal mein encrypted store hota hai aur sirf Website Owner ko access hai.
         </p>
       </div>
 

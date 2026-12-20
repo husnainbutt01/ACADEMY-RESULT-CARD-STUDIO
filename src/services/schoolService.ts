@@ -27,6 +27,7 @@ import {
   DEFAULT_SCHOOL_CONFIG,
   OperationType,
   PRIMARY_DATABASE_ID,
+  auth,
   getDatabaseIdForPrincipal,
   getDbById,
   getSecondaryCreatorAuth,
@@ -40,6 +41,8 @@ import {
 } from '../firebase';
 import type {
   AdminLockDoc,
+  DeletedBackupEntityType,
+  DeletedBackupRecord,
   SchoolClass,
   SchoolConfig,
   StaffUser,
@@ -47,7 +50,10 @@ import type {
   TeacherInvite,
   UserRole,
 } from '../types/school';
-import type { AcademyBackupPayload } from '../utils/backupCrypto';
+import type {
+  AcademyBackupPayload,
+  AllAcademiesBackupPayload,
+} from '../utils/backupCrypto';
 import {
   getFailGradeLabel,
   getFailStatusLabel,
@@ -856,23 +862,124 @@ export async function updateClass(
   }
 }
 
-export async function deleteClass(classId: string, principalId: string): Promise<void> {
+export interface DeleteArchiveContext {
+  academyName?: string;
+  className?: string;
+}
+
+export const DELETED_BACKUP_RETENTION_DAYS = 15;
+
+function stripFirestoreValuesForArchive(value: unknown): unknown {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Timestamp) {
+    return value.toDate().toISOString();
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => stripFirestoreValuesForArchive(item));
+  }
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    if (typeof obj.toMillis === 'function' && typeof obj.seconds === 'number') {
+      return new Date((obj.toMillis as () => number)()).toISOString();
+    }
+    const out: Record<string, unknown> = {};
+    Object.entries(obj).forEach(([k, v]) => {
+      if (v !== undefined) {
+        out[k] = stripFirestoreValuesForArchive(v);
+      }
+    });
+    return out;
+  }
+  return value;
+}
+
+function getBackupExpiryTimestamp(): Timestamp {
+  return Timestamp.fromMillis(Date.now() + DELETED_BACKUP_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+}
+
+function makeBackupDocId(entityType: DeletedBackupEntityType, entityId: string): string {
+  const safeSuffix = sanitizeId(entityId).slice(0, 32);
+  return `bk_${entityType}_${Date.now().toString(36)}_${safeSuffix}_${Math.random().toString(36).slice(2, 5)}`.slice(
+    0,
+    120
+  );
+}
+
+export async function deleteClass(
+  classId: string,
+  principalId: string,
+  context?: DeleteArchiveContext
+): Promise<void> {
   const safeClassId = sanitizeId(classId);
   const safePrincipalId = sanitizeId(principalId);
   try {
     await runWithQuotaFailover(
       { principalId: safePrincipalId, operation: `delete classes/${safeClassId}` },
-      async (targetDb) => {
-        const studentsSnap = await getDocs(
-          query(
-            collection(targetDb, 'classes', safeClassId, 'students'),
-            where('principalId', '==', safePrincipalId),
-            limit(300)
-          )
-        );
+      async (targetDb, activeDbId) => {
+        const classRef = doc(targetDb, 'classes', safeClassId);
+        const [classSnap, studentsSnap] = await Promise.all([
+          getDoc(classRef),
+          getDocs(
+            query(
+              collection(targetDb, 'classes', safeClassId, 'students'),
+              where('principalId', '==', safePrincipalId),
+              limit(300)
+            )
+          ),
+        ]);
+
+        // 1. Archive class + all its students in primaryDb/deletedBackups for 15 days
+        if (classSnap.exists() && auth.currentUser) {
+          const classData = classSnap.data() as Record<string, unknown>;
+          const backupId = makeBackupDocId('class', safeClassId);
+          const expiresAt = getBackupExpiryTimestamp();
+          const clsLabelName = sanitizeText(String(classData.name || safeClassId), 60);
+          const clsSection = sanitizeText(String(classData.section || ''), 30);
+          const archivePayload = stripFirestoreValuesForArchive({
+            ...classData,
+            id: safeClassId,
+          }) as Record<string, unknown>;
+          const label = `Class ${clsLabelName}${clsSection ? ` (${clsSection})` : ''} · ${studentsSnap.docs.length} students`.slice(
+            0,
+            160
+          );
+
+          const archiveOps: BatchOp[] = [
+            (b) =>
+              b.set(doc(primaryDb, 'deletedBackups', backupId), {
+                principalId: safePrincipalId,
+                databaseId: normalizeDatabaseId(activeDbId),
+                ...(context?.academyName ? { academyName: sanitizeText(context.academyName, 120) } : {}),
+                entityType: 'class',
+                entityId: safeClassId,
+                classId: safeClassId,
+                label,
+                itemCount: studentsSnap.docs.length,
+                deletedByUid: auth.currentUser!.uid,
+                deletedByEmail: sanitizeEmail(auth.currentUser!.email || 'unknown', 120),
+                deletedAt: serverTimestamp(),
+                expiresAt,
+                payload: archivePayload,
+              }),
+            ...studentsSnap.docs.map((stuDoc) => (b: ReturnType<typeof writeBatch>) => {
+              const stuData = stripFirestoreValuesForArchive(stuDoc.data()) as Record<string, unknown>;
+              b.set(doc(primaryDb, 'deletedBackups', backupId, 'students', stuDoc.id), {
+                principalId: safePrincipalId,
+                classId: safeClassId,
+                studentId: stuDoc.id,
+                deletedAt: serverTimestamp(),
+                expiresAt,
+                payload: stuData,
+              });
+            }),
+          ];
+          await commitOpsInBatches(primaryDb, archiveOps);
+        }
+
+        // 2. Delete original class & students
         const ops: BatchOp[] = [
           ...studentsSnap.docs.map((d) => (b: ReturnType<typeof writeBatch>) => b.delete(d.ref)),
-          (b) => b.delete(doc(targetDb, 'classes', safeClassId)),
+          (b) => b.delete(classRef),
         ];
         await commitOpsInBatches(targetDb, ops);
       }
@@ -1176,7 +1283,8 @@ export async function saveStudentsBatch(
 export async function deleteStudent(
   classId: string,
   studentId: string,
-  principalId?: string
+  principalId?: string,
+  context?: DeleteArchiveContext
 ): Promise<void> {
   const safeClassId = sanitizeId(classId);
   const safeStudentId = sanitizeId(studentId);
@@ -1184,8 +1292,33 @@ export async function deleteStudent(
   try {
     await runWithQuotaFailover(
       { principalId: tenantId, operation: `delete student ${safeStudentId}` },
-      async (targetDb) => {
-        await deleteDoc(doc(targetDb, 'classes', safeClassId, 'students', safeStudentId));
+      async (targetDb, activeDbId) => {
+        const stuRef = doc(targetDb, 'classes', safeClassId, 'students', safeStudentId);
+        const stuSnap = await getDoc(stuRef);
+        if (stuSnap.exists() && auth.currentUser) {
+          const stuData = stuSnap.data() as Record<string, unknown>;
+          const ownerPrincipalId = sanitizeId(String(stuData.principalId || tenantId));
+          const backupId = makeBackupDocId('student', safeStudentId);
+          const rollNo = sanitizeText(String(stuData.rollNo || '—'), 30);
+          const name = sanitizeText(String(stuData.name || 'Student'), 80);
+          const clsLabel = context?.className ? ` (${sanitizeText(context.className, 40)})` : '';
+          await setDoc(doc(primaryDb, 'deletedBackups', backupId), {
+            principalId: ownerPrincipalId,
+            databaseId: normalizeDatabaseId(activeDbId),
+            ...(context?.academyName ? { academyName: sanitizeText(context.academyName, 120) } : {}),
+            entityType: 'student',
+            entityId: safeStudentId,
+            classId: safeClassId,
+            label: `Roll ${rollNo} · ${name}${clsLabel}`.slice(0, 160),
+            itemCount: 1,
+            deletedByUid: auth.currentUser.uid,
+            deletedByEmail: sanitizeEmail(auth.currentUser.email || 'unknown', 120),
+            deletedAt: serverTimestamp(),
+            expiresAt: getBackupExpiryTimestamp(),
+            payload: stripFirestoreValuesForArchive({ ...stuData, id: safeStudentId }),
+          });
+        }
+        await deleteDoc(stuRef);
       }
     );
   } catch (error) {
@@ -1279,14 +1412,41 @@ export async function updateTeacherInvite(
   }
 }
 
-export async function deleteTeacherInvite(inviteId: string, principalId?: string): Promise<void> {
+export async function deleteTeacherInvite(
+  inviteId: string,
+  principalId?: string,
+  context?: DeleteArchiveContext
+): Promise<void> {
   const safeInviteId = sanitizeId(inviteId);
   const tenantId = resolveTenantPrincipalId(principalId);
   try {
     await runWithQuotaFailover(
       { principalId: tenantId, operation: `delete teacherInvites/${safeInviteId}` },
-      async (targetDb) => {
-        await deleteDoc(doc(targetDb, 'teacherInvites', safeInviteId));
+      async (targetDb, activeDbId) => {
+        const invRef = doc(targetDb, 'teacherInvites', safeInviteId);
+        const invSnap = await getDoc(invRef);
+        if (invSnap.exists() && auth.currentUser) {
+          const invData = invSnap.data() as Record<string, unknown>;
+          const ownerPrincipalId = sanitizeId(String(invData.principalId || tenantId));
+          const backupId = makeBackupDocId('invite', safeInviteId);
+          const tName = sanitizeText(String(invData.teacherName || 'Teacher'), 80);
+          const tEmail = sanitizeEmail(String(invData.email || ''), 120);
+          await setDoc(doc(primaryDb, 'deletedBackups', backupId), {
+            principalId: ownerPrincipalId,
+            databaseId: normalizeDatabaseId(activeDbId),
+            ...(context?.academyName ? { academyName: sanitizeText(context.academyName, 120) } : {}),
+            entityType: 'invite',
+            entityId: safeInviteId,
+            label: `Invite · ${tName} (${tEmail})`.slice(0, 160),
+            itemCount: 1,
+            deletedByUid: auth.currentUser.uid,
+            deletedByEmail: sanitizeEmail(auth.currentUser.email || 'unknown', 120),
+            deletedAt: serverTimestamp(),
+            expiresAt: getBackupExpiryTimestamp(),
+            payload: stripFirestoreValuesForArchive({ ...invData, id: safeInviteId }),
+          });
+        }
+        await deleteDoc(invRef);
       }
     );
   } catch (error) {
@@ -1505,10 +1665,41 @@ export async function updateStaffAccountAccess(
   }
 }
 
-export async function deleteStaffUserRecord(uid: string): Promise<void> {
+export async function deleteStaffUserRecord(
+  uid: string,
+  context?: DeleteArchiveContext
+): Promise<void> {
   const safeUid = sanitizeId(uid);
   try {
-    await deleteDoc(doc(primaryDb, 'users', safeUid));
+    const userRef = doc(primaryDb, 'users', safeUid);
+    const snap = await getDoc(userRef);
+    if (snap.exists() && auth.currentUser) {
+      const uData = snap.data() as Record<string, unknown>;
+      const ownerPrincipalId = sanitizeId(String(uData.principalId || safeUid));
+      const userDbId = normalizeDatabaseId(typeof uData.databaseId === 'string' ? uData.databaseId : undefined);
+      const academyName =
+        context?.academyName ||
+        (typeof uData.academyName === 'string' ? uData.academyName : undefined);
+      const backupId = makeBackupDocId('user', safeUid);
+      const uName = sanitizeText(String(uData.displayName || 'User'), 80);
+      const uEmail = sanitizeEmail(String(uData.email || ''), 120);
+      const uRole = String(uData.role || 'user');
+      await setDoc(doc(primaryDb, 'deletedBackups', backupId), {
+        principalId: ownerPrincipalId,
+        databaseId: userDbId,
+        ...(academyName ? { academyName: sanitizeText(academyName, 120) } : {}),
+        entityType: 'user',
+        entityId: safeUid,
+        label: `Account (${uRole}) · ${uName} (${uEmail})`.slice(0, 160),
+        itemCount: 1,
+        deletedByUid: auth.currentUser.uid,
+        deletedByEmail: sanitizeEmail(auth.currentUser.email || 'unknown', 120),
+        deletedAt: serverTimestamp(),
+        expiresAt: getBackupExpiryTimestamp(),
+        payload: stripFirestoreValuesForArchive({ ...uData, uid: safeUid }),
+      });
+    }
+    await deleteDoc(userRef);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `users/${safeUid}`);
   }
@@ -1804,3 +1995,323 @@ export async function migrateLegacyDocsToOwner(ownerUid: string): Promise<{
     usersUpdated,
   };
 }
+
+// --- 15-Day Deleted-Data Recovery Vault (Website Owner Admin Panel ONLY) ---
+
+export async function fetchDeletedBackups(): Promise<DeletedBackupRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(primaryDb, 'deletedBackups'), limit(200)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<DeletedBackupRecord, 'id'>) }))
+      .sort((a, b) => (timestampToMillis(b.deletedAt) || 0) - (timestampToMillis(a.deletedAt) || 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'deletedBackups');
+  }
+}
+
+export function getBackupRemainingText(expiresAt: unknown): {
+  expired: boolean;
+  label: string;
+} {
+  const expMs = timestampToMillis(expiresAt);
+  if (!expMs) return { expired: false, label: '15d' };
+  const diffMs = expMs - Date.now();
+  if (diffMs <= 0) return { expired: true, label: 'Expired' };
+  const totalHours = Math.ceil(diffMs / (1000 * 60 * 60));
+  const days = Math.floor(totalHours / 24);
+  const hours = totalHours % 24;
+  if (days >= 1) return { expired: false, label: `${days}d ${hours}h left` };
+  return { expired: false, label: `${Math.max(1, hours)}h left` };
+}
+
+export async function permanentlyDeleteBackup(backupId: string): Promise<void> {
+  const safeBackupId = sanitizeId(backupId);
+  try {
+    const subSnap = await getDocs(
+      query(collection(primaryDb, 'deletedBackups', safeBackupId, 'students'), limit(300))
+    );
+    const ops: BatchOp[] = [
+      ...subSnap.docs.map((d) => (b: ReturnType<typeof writeBatch>) => b.delete(d.ref)),
+      (b) => b.delete(doc(primaryDb, 'deletedBackups', safeBackupId)),
+    ];
+    await commitOpsInBatches(primaryDb, ops);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `deletedBackups/${safeBackupId}`);
+  }
+}
+
+export async function purgeExpiredDeletedBackups(
+  records: DeletedBackupRecord[]
+): Promise<number> {
+  const expired = records.filter((r) => getBackupRemainingText(r.expiresAt).expired);
+  for (const rec of expired) {
+    await permanentlyDeleteBackup(rec.id);
+  }
+  return expired.length;
+}
+
+export async function restoreDeletedBackup(record: DeletedBackupRecord): Promise<{
+  restoredCount: number;
+  message: string;
+}> {
+  const safePrincipalId = sanitizeId(record.principalId);
+  const safeDbId = normalizeDatabaseId(record.databaseId);
+  const targetDb = getDbById(safeDbId);
+  const p = record.payload || {};
+
+  if (record.entityType === 'student') {
+    const safeClassId = sanitizeId(record.classId || String(p.classId || ''));
+    const safeStudentId = sanitizeId(record.entityId);
+    const classSnap = await getDoc(doc(targetDb, 'classes', safeClassId));
+    if (!classSnap.exists()) {
+      throw new Error(
+        `Is student ki parent class "${safeClassId}" maujood nahi hai. Pehle deleted class restore karein.`
+      );
+    }
+    const cleanRoundData = sanitizeRoundData(
+      compactRoundDataForStorage({
+        marks: (p.marks as Record<string, number>) || {},
+        roundData: p.roundData as StudentRecord['roundData'],
+      } as StudentRecord),
+      12
+    );
+    const stuPayload: Record<string, unknown> = {
+      principalId: safePrincipalId,
+      classId: safeClassId,
+      rollNo: sanitizeText(String(p.rollNo || '—'), 30) || '—',
+      name: sanitizeText(String(p.name || 'Student'), 80) || 'Student',
+      fatherName: sanitizeText(String(p.fatherName || ''), 80),
+      totalDays: sanitizeInt(p.totalDays, 0, 366, 0),
+      presentDays: sanitizeInt(p.presentDays, 0, 366, 0),
+      lateDays: sanitizeInt(p.lateDays, 0, 366, 0),
+      remarks: sanitizeText(String(p.remarks || ''), 300),
+      marks: sanitizeMarksMap((p.marks as Record<string, number>) || {}, 15, 1000),
+      absentSubjects: sanitizeIdArray(p.absentSubjects as string[], 15, 60),
+      isOverallAbsent: Boolean(p.isOverallAbsent),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (cleanRoundData) stuPayload.roundData = cleanRoundData;
+    await setDoc(doc(targetDb, 'classes', safeClassId, 'students', safeStudentId), stuPayload);
+    await permanentlyDeleteBackup(record.id);
+    return { restoredCount: 1, message: `Student "${stuPayload.name}" wapas restore ho gaya!` };
+  }
+
+  if (record.entityType === 'class') {
+    const safeClassId = sanitizeId(record.entityId);
+    const subSnap = await getDocs(
+      query(collection(primaryDb, 'deletedBackups', record.id, 'students'), limit(300))
+    );
+    const cleanSubjects = sanitizeSubjects(p.subjects as SchoolClass['subjects'], 15);
+    const cleanRounds = sanitizeRounds(
+      Array.isArray(p.rounds) && p.rounds.length > 0
+        ? (p.rounds as SchoolClass['rounds'])
+        : [{ id: 'round_1', label: 'Round 1', month: 'July' }],
+      12
+    );
+    const ops: BatchOp[] = [
+      (batch) =>
+        batch.set(doc(targetDb, 'classes', safeClassId), {
+          principalId: safePrincipalId,
+          classKey: safeClassId,
+          name: sanitizeText(String(p.name || 'Class'), 60) || 'Class',
+          section: sanitizeText(String(p.section || ''), 30),
+          examTitle: sanitizeText(String(p.examTitle || 'Monthly Report'), 100) || 'Monthly Report',
+          passingPercentage: sanitizeInt(p.passingPercentage, 1, 90, 33),
+          resultsLocked: Boolean(p.resultsLocked),
+          subjects: cleanSubjects.length > 0 ? cleanSubjects : DEFAULT_ACADEMY_SUBJECTS,
+          rounds: cleanRounds,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+    ];
+
+    let stuCount = 0;
+    subSnap.docs.forEach((stuDoc) => {
+      const sd = (stuDoc.data()?.payload || {}) as Record<string, unknown>;
+      const safeStuId = sanitizeId(stuDoc.id);
+      const cleanRoundData = sanitizeRoundData(
+        compactRoundDataForStorage({
+          marks: (sd.marks as Record<string, number>) || {},
+          roundData: sd.roundData as StudentRecord['roundData'],
+        } as StudentRecord),
+        12
+      );
+      const stuPayload: Record<string, unknown> = {
+        principalId: safePrincipalId,
+        classId: safeClassId,
+        rollNo: sanitizeText(String(sd.rollNo || '—'), 30) || '—',
+        name: sanitizeText(String(sd.name || 'Student'), 80) || 'Student',
+        fatherName: sanitizeText(String(sd.fatherName || ''), 80),
+        totalDays: sanitizeInt(sd.totalDays, 0, 366, 0),
+        presentDays: sanitizeInt(sd.presentDays, 0, 366, 0),
+        lateDays: sanitizeInt(sd.lateDays, 0, 366, 0),
+        remarks: sanitizeText(String(sd.remarks || ''), 300),
+        marks: sanitizeMarksMap((sd.marks as Record<string, number>) || {}, 15, 1000),
+        absentSubjects: sanitizeIdArray(sd.absentSubjects as string[], 15, 60),
+        isOverallAbsent: Boolean(sd.isOverallAbsent),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (cleanRoundData) stuPayload.roundData = cleanRoundData;
+      ops.push((batch) => {
+        batch.set(doc(targetDb, 'classes', safeClassId, 'students', safeStuId), stuPayload);
+      });
+      stuCount += 1;
+    });
+
+    await commitOpsInBatches(targetDb, ops);
+    await permanentlyDeleteBackup(record.id);
+    return {
+      restoredCount: 1 + stuCount,
+      message: `Class "${String(p.name || safeClassId)}" (${stuCount} students ke sath) restore ho gayi!`,
+    };
+  }
+
+  if (record.entityType === 'invite') {
+    const safeInviteId = sanitizeId(record.entityId);
+    await setDoc(doc(targetDb, 'teacherInvites', safeInviteId), {
+      principalId: safePrincipalId,
+      email: sanitizeEmail(String(p.email || ''), 120),
+      teacherName: sanitizeText(String(p.teacherName || 'Teacher'), 80) || 'Teacher',
+      assignedClassIds: sanitizeIdArray(p.assignedClassIds as string[], 20, 64),
+      active: Boolean(p.active ?? true),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await permanentlyDeleteBackup(record.id);
+    return { restoredCount: 1, message: `Teacher invite "${String(p.email || safeInviteId)}" restore ho gaya!` };
+  }
+
+  // entityType === 'user'
+  const safeUid = sanitizeId(record.entityId);
+  const userPayload: Record<string, unknown> = {
+    uid: safeUid,
+    principalId: safePrincipalId,
+    databaseId: safeDbId,
+    email: sanitizeEmail(String(p.email || ''), 120),
+    displayName: sanitizeText(String(p.displayName || 'User'), 80) || 'User',
+    role:
+      p.role === 'principal' || p.role === 'teacher' || p.role === 'pending' ? p.role : 'pending',
+    assignedClassIds: sanitizeIdArray(p.assignedClassIds as string[], 20, 64),
+    accountActive: typeof p.accountActive === 'boolean' ? p.accountActive : true,
+    validityDays: sanitizeInt(p.validityDays, 0, 3650, 0),
+    expiresAt:
+      typeof p.expiresAt === 'string' && !Number.isNaN(Date.parse(p.expiresAt))
+        ? Timestamp.fromMillis(Date.parse(p.expiresAt))
+        : null,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof p.academyName === 'string' && p.academyName.trim()) {
+    userPayload.academyName = sanitizeText(p.academyName, 120);
+  }
+  await setDoc(doc(primaryDb, 'users', safeUid), userPayload);
+  await permanentlyDeleteBackup(record.id);
+  return {
+    restoredCount: 1,
+    message: `Account record "${String(p.email || safeUid)}" wapas restore ho gaya!`,
+  };
+}
+
+// --- All-Academies Combined Master Backup & Restore ---
+
+export async function buildAllAcademiesBackupPayload(
+  allUsers: StaffUser[],
+  ownerFallback?: {
+    uid: string;
+    schoolConfig: SchoolConfig;
+    classes: SchoolClass[];
+    studentsByClass: Record<string, StudentRecord[]>;
+  }
+): Promise<AllAcademiesBackupPayload> {
+  const uniquePrincipals = new Map<string, StaffUser>();
+  allUsers.forEach((u) => {
+    if (u.role === 'principal' && u.uid) {
+      uniquePrincipals.set(u.uid, u);
+    }
+  });
+  if (ownerFallback?.uid && !uniquePrincipals.has(ownerFallback.uid)) {
+    uniquePrincipals.set(ownerFallback.uid, {
+      uid: ownerFallback.uid,
+      principalId: ownerFallback.uid,
+      databaseId: PRIMARY_DATABASE_ID,
+      email: BOOTSTRAPPED_PRINCIPAL_EMAIL,
+      displayName: ownerFallback.schoolConfig.schoolName,
+      academyName: ownerFallback.schoolConfig.schoolName,
+      role: 'principal',
+      assignedClassIds: [],
+    });
+  }
+
+  const academies: AcademyBackupPayload[] = [];
+  for (const [pid, principal] of uniquePrincipals.entries()) {
+    try {
+      const payload = await buildAcademyBackupPayload(
+        pid,
+        principal.academyName || principal.displayName,
+        principal.databaseId
+      );
+      academies.push(payload);
+    } catch {
+      if (ownerFallback && pid === ownerFallback.uid) {
+        const { updatedAt: _u, ...cleanConfig } = ownerFallback.schoolConfig;
+        const cleanStudentsByClass: AcademyBackupPayload['studentsByClass'] = {};
+        Object.entries(ownerFallback.studentsByClass).forEach(([cid, list]) => {
+          cleanStudentsByClass[cid] = list.map(
+            ({ createdAt: _sc, updatedAt: _su, ...rest }) => rest
+          );
+        });
+        academies.push({
+          format: 'nl-academy-backup',
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          principalId: pid,
+          sourceDatabaseId: PRIMARY_DATABASE_ID,
+          academyName: cleanConfig.schoolName || 'Owner Academy',
+          schoolConfig: cleanConfig,
+          classes: ownerFallback.classes.map(
+            ({ createdAt: _c, updatedAt: _cu, ...rest }) => rest
+          ),
+          studentsByClass: cleanStudentsByClass,
+          teacherInvites: [],
+        });
+      }
+    }
+  }
+
+  return {
+    format: 'nl-all-academies-backup',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    academyCount: academies.length,
+    academies,
+  };
+}
+
+export async function restoreAllAcademiesFromBackup(
+  payload: AllAcademiesBackupPayload
+): Promise<{
+  academiesRestored: number;
+  classesRestored: number;
+  studentsRestored: number;
+  invitesRestored: number;
+}> {
+  let academiesRestored = 0;
+  let classesRestored = 0;
+  let studentsRestored = 0;
+  let invitesRestored = 0;
+
+  for (const ac of payload.academies) {
+    if (!ac.principalId) continue;
+    const targetDbId = normalizeDatabaseId(ac.sourceDatabaseId || PRIMARY_DATABASE_ID);
+    const res = await restoreAcademyFromBackup(ac, ac.principalId, targetDbId);
+    academiesRestored += 1;
+    classesRestored += res.classesRestored;
+    studentsRestored += res.studentsRestored;
+    invitesRestored += res.invitesRestored;
+  }
+
+  return { academiesRestored, classesRestored, studentsRestored, invitesRestored };
+}
+

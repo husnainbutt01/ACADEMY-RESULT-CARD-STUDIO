@@ -435,6 +435,126 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "DeletedBackup": {
+      "title": "DeletedBackup",
+      "description": "15-day immutable deleted record snapshot archived for Website Owner recovery in the Admin Panel.",
+      "type": "object",
+      "properties": {
+        "principalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "databaseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "academyName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "entityType": {
+          "type": "string",
+          "enum": ["student", "class", "invite", "user"]
+        },
+        "entityId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "classId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "itemCount": {
+          "type": "number"
+        },
+        "deletedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deletedByEmail": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "payload": {
+          "type": "object",
+          "description": "Snapshot map of the deleted document fields."
+        }
+      },
+      "required": [
+        "principalId",
+        "databaseId",
+        "entityType",
+        "entityId",
+        "label",
+        "itemCount",
+        "deletedByUid",
+        "deletedByEmail",
+        "deletedAt",
+        "expiresAt",
+        "payload"
+      ]
+    },
+    "DeletedBackupStudent": {
+      "title": "DeletedBackupStudent",
+      "description": "Archived student record stored inside a deleted class backup for 15-day full class restoration.",
+      "type": "object",
+      "properties": {
+        "principalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "classId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "payload": {
+          "type": "object",
+          "description": "Snapshot map of the deleted student document."
+        }
+      },
+      "required": ["principalId", "classId", "studentId", "deletedAt", "expiresAt", "payload"]
     }
   },
   "firestore": {
@@ -461,6 +581,14 @@
     "/securityConfig/{configId}": {
       "schema": { "$ref": "#/entities/AdminLock" },
       "description": "Website Owner only salted PBKDF2 hash protecting the single master Admin Panel."
+    },
+    "/deletedBackups/{backupId}": {
+      "schema": { "$ref": "#/entities/DeletedBackup" },
+      "description": "15-day deleted-data recycle vault readable and restorable strictly by the Website Owner Admin Panel."
+    },
+    "/deletedBackups/{backupId}/students/{studentId}": {
+      "schema": { "$ref": "#/entities/DeletedBackupStudent" },
+      "description": "Archived student snapshots attached to a deleted class backup (15-day retention)."
     }
   }
 }

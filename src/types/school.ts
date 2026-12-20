@@ -198,3 +198,21 @@ export interface ActivityItem {
   offline?: boolean;
 }
 
+export type DeletedBackupEntityType = 'student' | 'class' | 'invite' | 'user';
+
+export interface DeletedBackupRecord {
+  id: string;
+  principalId: string;
+  databaseId: string;
+  academyName?: string;
+  entityType: DeletedBackupEntityType;
+  entityId: string;
+  classId?: string;
+  label: string;
+  itemCount: number;
+  deletedByUid: string;
+  deletedByEmail: string;
+  deletedAt?: Timestamp;
+  expiresAt?: Timestamp;
+  payload: Record<string, unknown>;
+}

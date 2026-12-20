@@ -101,7 +101,7 @@ export function SingleResultCardSheet({
 
   return (
     <div
-      className={`a4-card-sheet bg-white border border-slate-200 mx-auto w-full max-w-[210mm] p-4 sm:p-6 text-slate-900 shadow-sm ${
+      className={`paper-surface a4-card-sheet bg-white border border-slate-200 mx-auto w-full max-w-[210mm] p-4 sm:p-6 text-slate-900 shadow-sm ${
         pageBreak ? 'a4-page-break mb-8 print:mb-0' : ''
       }`}
     >

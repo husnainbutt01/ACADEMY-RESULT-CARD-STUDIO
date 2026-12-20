@@ -1,11 +1,19 @@
 import {
+  AlertTriangle,
+  CalendarClock,
   ClipboardCheck,
   ClipboardList,
   FileText,
-  ScanLine,
   Settings,
-  UserCog,
+  ShieldCheck,
+  Users,
 } from 'lucide-react';
+import { isWebsiteOwnerEmail } from '../firebase';
+import {
+  getRemainingDays,
+  isStaffAccountDeactivated,
+  timestampToMillis,
+} from '../services/schoolService';
 import type { SchoolConfig, StaffUser } from '../types/school';
 
 export type DashboardCardAction =
@@ -32,185 +40,286 @@ export function DashboardHome({
   onNavigate,
 }: DashboardHomeProps) {
   const isPrincipal = staffUser.role === 'principal';
+  const isOwner = isWebsiteOwnerEmail(staffUser.email);
+  const deactivated = isStaffAccountDeactivated(staffUser);
+  const expMs = timestampToMillis(staffUser.expiresAt);
+  const remainingDays = isOwner ? null : getRemainingDays(staffUser.expiresAt);
+  const isUnlimited = isOwner || remainingDays === null;
+  const isExpired = deactivated || (!isUnlimited && remainingDays <= 0);
+  const isCritical = !isUnlimited && !isExpired && remainingDays <= 5;
+  const isWarning = !isUnlimited && !isExpired && remainingDays > 5 && remainingDays <= 15;
+
+  const formattedExpiryDate = expMs
+    ? new Date(expMs).toLocaleDateString('en-GB', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      })
+    : '';
+
+  const totalPlanDays =
+    typeof staffUser.validityDays === 'number' && staffUser.validityDays > 0
+      ? staffUser.validityDays
+      : null;
+  const progressPct =
+    !isUnlimited && totalPlanDays && remainingDays !== null
+      ? Math.max(0, Math.min(100, Math.round((remainingDays / totalPlanDays) * 100)))
+      : 100;
+
+  const validityTheme = isExpired
+    ? {
+        classes:
+          'border-rose-500/80 bg-gradient-to-r from-[#4a101d] via-[#2b0912] to-[#17060a] shadow-[0_0_26px_-6px_rgba(244,63,94,0.6)]',
+        iconBox: 'border-rose-400/35 bg-rose-500/20 text-rose-200 shadow-[0_0_18px_-4px_rgba(244,63,94,0.65)]',
+        badge: 'border-rose-400/40 bg-rose-500/15 text-rose-100',
+        bar: 'bg-gradient-to-r from-rose-500 to-red-400',
+        label: 'text-rose-300',
+        title: deactivated ? 'Account Deactivated' : 'Account Expired',
+        subtitle: deactivated
+          ? 'Aapka account Admin ne temporarily band kar diya hai.'
+          : 'Aapka account expire ho chuka hai — renew karne ke liye Admin se rabta karein.',
+        Icon: AlertTriangle,
+      }
+    : isUnlimited
+      ? {
+          classes:
+            'border-teal-400/75 bg-gradient-to-r from-[#0a363f] via-[#07242c] to-[#081720] shadow-[0_0_26px_-6px_rgba(45,212,191,0.48)]',
+          iconBox: 'border-teal-300/35 bg-teal-400/15 text-teal-100 shadow-[0_0_18px_-4px_rgba(45,212,191,0.6)]',
+          badge: 'border-teal-300/35 bg-teal-400/15 text-teal-50',
+          bar: 'bg-gradient-to-r from-emerald-400 to-cyan-400',
+          label: 'text-teal-300',
+          title: 'Unlimited / Lifetime Access',
+          subtitle: 'Aapke account par koi expiry date limit nahi hai.',
+          Icon: ShieldCheck,
+        }
+      : isCritical
+        ? {
+            classes:
+              'border-red-400/80 bg-gradient-to-r from-[#4b1218] via-[#2b0b10] to-[#1a0709] shadow-[0_0_26px_-6px_rgba(248,113,113,0.58)]',
+            iconBox: 'border-red-300/35 bg-red-500/20 text-red-100 shadow-[0_0_18px_-4px_rgba(248,113,113,0.65)]',
+            badge: 'border-red-300/40 bg-red-500/15 text-red-50',
+            bar: 'bg-gradient-to-r from-red-500 to-orange-400',
+            label: 'text-red-300',
+            title: `Valid Until ${formattedExpiryDate}`,
+            subtitle: 'Aakhri din hain — service band hone se pehle Admin se renew karwayein.',
+            Icon: AlertTriangle,
+          }
+        : isWarning
+          ? {
+              classes:
+                'border-amber-400/80 bg-gradient-to-r from-[#4c2e0c] via-[#2b1a07] to-[#191005] shadow-[0_0_26px_-6px_rgba(251,191,36,0.52)]',
+              iconBox: 'border-amber-300/35 bg-amber-400/20 text-amber-100 shadow-[0_0_18px_-4px_rgba(251,191,36,0.6)]',
+              badge: 'border-amber-300/40 bg-amber-400/15 text-amber-50',
+              bar: 'bg-gradient-to-r from-amber-400 to-orange-400',
+              label: 'text-amber-300',
+              title: `Valid Until ${formattedExpiryDate}`,
+              subtitle: 'Aapka account jald expire hone wala hai — renew karwa lein.',
+              Icon: CalendarClock,
+            }
+          : {
+              classes:
+                'border-emerald-400/75 bg-gradient-to-r from-[#0d3c25] via-[#09271a] to-[#081918] shadow-[0_0_26px_-6px_rgba(52,211,153,0.5)]',
+              iconBox: 'border-emerald-300/35 bg-emerald-400/15 text-emerald-100 shadow-[0_0_18px_-4px_rgba(52,211,153,0.6)]',
+              badge: 'border-emerald-300/35 bg-emerald-400/15 text-emerald-50',
+              bar: 'bg-gradient-to-r from-emerald-400 to-teal-300',
+              label: 'text-emerald-300',
+              title: `Valid Until ${formattedExpiryDate}`,
+              subtitle: 'Aapka account is date tak mukammal active rahega.',
+              Icon: CalendarClock,
+            };
+
+  const StatusIcon = validityTheme.Icon;
 
   return (
-    <div className="max-w-5xl mx-auto py-4 sm:py-8 px-1">
-      {/* Subtle heading line matching clean bright dashboard */}
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+    <div className="max-w-5xl mx-auto py-3 sm:py-6 px-1">
+      {/* Subtle dark header matching neon theme */}
+      <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
         <div>
-          <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
+          <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
             Dashboard
           </h1>
-          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+          <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
             {schoolConfig.schoolName} ·{' '}
             {isPrincipal ? 'Principal Control Panel' : 'Class Teacher Panel'}
           </p>
         </div>
       </div>
 
-      {/* Exact 2x3 Vibrant Gradient Card Grid matching user's dashboard screenshot */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5 sm:gap-6">
-        {/* Card 1: Generate Result — Method 1 (Blue -> Indigo) */}
+      {/* Dark Neon-Bordered Account Validity Date Box */}
+      <div
+        className={`relative overflow-hidden rounded-2xl border p-4 sm:p-5 mb-5 text-white transition-all duration-200 ${validityTheme.classes}`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div
+              className={`w-12 h-12 rounded-2xl border backdrop-blur-sm flex items-center justify-center shrink-0 ${validityTheme.iconBox}`}
+            >
+              <StatusIcon className="w-6 h-6" strokeWidth={2.2} />
+            </div>
+            <div className="min-w-0">
+              <p className={`text-[10px] font-bold uppercase tracking-widest ${validityTheme.label}`}>
+                Account Validity Date
+              </p>
+              <h2 className="text-lg sm:text-xl font-extrabold tracking-tight leading-tight text-white mt-0.5">
+                {validityTheme.title}
+              </h2>
+              <p className="text-xs text-white/65 mt-0.5">{validityTheme.subtitle}</p>
+            </div>
+          </div>
+
+          <div
+            className={`border rounded-xl px-4 py-2 text-center shrink-0 min-w-[92px] ${validityTheme.badge}`}
+          >
+            <p className="font-mono-num text-2xl sm:text-[28px] font-extrabold leading-none text-white">
+              {isUnlimited ? '∞' : isExpired ? 0 : remainingDays}
+            </p>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-white/75 mt-1">
+              {isUnlimited
+                ? 'Lifetime'
+                : isExpired
+                  ? 'Expired'
+                  : remainingDays === 1
+                    ? 'Day Left'
+                    : 'Days Left'}
+            </p>
+          </div>
+        </div>
+
+        {!isUnlimited && totalPlanDays && (
+          <div className="mt-3.5 space-y-1">
+            <div className="flex items-center justify-between text-[11px] font-medium text-white/70">
+              <span>Plan Duration: {totalPlanDays} Days</span>
+              <span className="font-mono-num">{progressPct}% remaining</span>
+            </div>
+            <div className="h-1.5 w-full bg-white/10 rounded-full overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${validityTheme.bar}`}
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Exact 2x3 Dark Neon-Bordered Glass Card Grid matching reference image */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
+        {/* Card 1: Generate Result — Method 1 (Electric Blue) */}
         <button
           type="button"
           onClick={() => onNavigate('method1')}
-          className="group relative overflow-hidden rounded-2xl p-6 sm:p-7 text-left text-white shadow-[0_10px_28px_-10px_rgba(61,90,241,0.55)] hover:shadow-[0_14px_34px_-10px_rgba(61,90,241,0.7)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 min-h-[172px] sm:min-h-[188px] flex flex-col justify-between"
-          style={{
-            background: 'linear-gradient(135deg, #4b8bff 0%, #3d5af1 54%, #4a1dff 100%)',
-          }}
+          className="group relative overflow-hidden rounded-2xl border border-[#4f8cff]/85 bg-gradient-to-br from-[#17284f] via-[#0e1a36] to-[#0a1224] p-6 text-left text-white shadow-[0_0_24px_-6px_rgba(79,140,255,0.55)] hover:shadow-[0_0_34px_-4px_rgba(79,140,255,0.8)] hover:border-[#6da1ff] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 min-h-[168px] flex flex-col justify-between"
         >
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -right-12 -top-12 w-48 h-48 rounded-full bg-white/10 group-hover:scale-110 transition-transform duration-300"
-          />
-          <div className="relative z-10 w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-sm flex items-center justify-center shadow-inner">
-            <FileText className="w-7 h-7 text-white" strokeWidth={2.2} />
+          <div className="w-13 h-13 rounded-2xl border border-blue-300/25 bg-blue-400/15 backdrop-blur-sm flex items-center justify-center shadow-[0_0_20px_-4px_rgba(79,140,255,0.55)] group-hover:scale-105 transition-transform duration-200">
+            <FileText className="w-6 h-6 text-white" strokeWidth={2.2} />
           </div>
-          <div className="relative z-10 mt-6">
-            <h2 className="text-2xl sm:text-[26px] font-extrabold tracking-tight leading-tight">
+          <div className="mt-6">
+            <h2 className="text-2xl sm:text-[26px] font-extrabold tracking-tight leading-tight text-white">
               Generate Result
             </h2>
-            <p className="text-sm sm:text-[15px] text-white/90 font-medium mt-1">
-              Method 1
-            </p>
+            <p className="text-sm text-white/65 font-medium mt-1">Method 1</p>
           </div>
         </button>
 
-        {/* Card 2: Generate Result - AI Register Scanner (Lime -> Green) */}
+        {/* Card 2: Generate Result — AI Register Scanner (Neon Emerald Green) */}
         <button
           type="button"
           onClick={() => onNavigate('method2')}
-          className="group relative overflow-hidden rounded-2xl p-6 sm:p-7 text-left text-white shadow-[0_10px_28px_-10px_rgba(22,191,58,0.55)] hover:shadow-[0_14px_34px_-10px_rgba(22,191,58,0.7)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 min-h-[172px] sm:min-h-[188px] flex flex-col justify-between"
-          style={{
-            background: 'linear-gradient(135deg, #7be84b 0%, #39d24a 52%, #08b93a 100%)',
-          }}
+          className="group relative overflow-hidden rounded-2xl border border-[#22ee7a]/85 bg-gradient-to-br from-[#0e3f27] via-[#092718] to-[#061810] p-6 text-left text-white shadow-[0_0_24px_-6px_rgba(34,238,122,0.5)] hover:shadow-[0_0_34px_-4px_rgba(34,238,122,0.78)] hover:border-[#4dff99] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 min-h-[168px] flex flex-col justify-between"
         >
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -right-12 -top-12 w-48 h-48 rounded-full bg-white/10 group-hover:scale-110 transition-transform duration-300"
-          />
-          <div className="relative z-10 w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-sm flex items-center justify-center shadow-inner">
-            <ScanLine className="w-7 h-7 text-white" strokeWidth={2.2} />
+          <div className="w-13 h-13 rounded-2xl border border-emerald-300/25 bg-emerald-400/15 backdrop-blur-sm flex items-center justify-center shadow-[0_0_20px_-4px_rgba(34,238,122,0.55)] group-hover:scale-105 transition-transform duration-200">
+            <FileText className="w-6 h-6 text-white" strokeWidth={2.2} />
           </div>
-          <div className="relative z-10 mt-6">
-            <h2 className="text-2xl sm:text-[26px] font-extrabold tracking-tight leading-tight">
-              Generate Result - AI Register Scanner
+          <div className="mt-6">
+            <h2 className="text-2xl sm:text-[26px] font-extrabold tracking-tight leading-tight text-white">
+              Generate Result
             </h2>
-            <p className="text-sm sm:text-[15px] text-white/90 font-medium mt-1">
-              Scan Register Photo &amp; Auto-Extract Marks
+            <p className="text-sm text-white/65 font-medium mt-1">
+              Method 2 (AI Register Scanner)
             </p>
           </div>
         </button>
 
-        {/* Card 3: Saved Results (Amber -> Orange) with large counter */}
+        {/* Card 3: Saved Results (Warm Amber / Gold) */}
         <button
           type="button"
           onClick={() => onNavigate('saved')}
-          className="group relative overflow-hidden rounded-2xl p-6 sm:p-7 text-left text-white shadow-[0_10px_28px_-10px_rgba(255,140,0,0.55)] hover:shadow-[0_14px_34px_-10px_rgba(255,140,0,0.7)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 min-h-[172px] sm:min-h-[188px] flex flex-col justify-between"
-          style={{
-            background: 'linear-gradient(135deg, #ffd100 0%, #ff9d00 56%, #ff7a00 100%)',
-          }}
+          className="group relative overflow-hidden rounded-2xl border border-[#f5a623]/85 bg-gradient-to-br from-[#4f2f0d] via-[#311c08] to-[#190f04] p-6 text-left text-white shadow-[0_0_24px_-6px_rgba(245,166,35,0.52)] hover:shadow-[0_0_34px_-4px_rgba(245,166,35,0.78)] hover:border-[#ffc157] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 min-h-[168px] flex flex-col justify-between"
         >
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -right-12 -top-12 w-48 h-48 rounded-full bg-white/12 group-hover:scale-110 transition-transform duration-300"
-          />
-          <div className="relative z-10 w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-sm flex items-center justify-center shadow-inner">
-            <ClipboardList className="w-7 h-7 text-white" strokeWidth={2.2} />
+          <div className="w-13 h-13 rounded-2xl border border-amber-300/25 bg-amber-400/15 backdrop-blur-sm flex items-center justify-center shadow-[0_0_20px_-4px_rgba(245,166,35,0.55)] group-hover:scale-105 transition-transform duration-200">
+            <ClipboardList className="w-6 h-6 text-white" strokeWidth={2.2} />
           </div>
-          <div className="relative z-10 mt-6 flex items-end justify-between gap-4">
+          <div className="mt-6 flex items-end justify-between gap-4">
             <div>
-              <h2 className="text-2xl sm:text-[26px] font-extrabold tracking-tight leading-tight">
+              <h2 className="text-2xl sm:text-[26px] font-extrabold tracking-tight leading-tight text-white">
                 Saved Results
               </h2>
-              <p className="text-sm sm:text-[15px] text-white/90 font-medium mt-1">
+              <p className="text-sm text-white/65 font-medium mt-1">
                 Edit / Print Results
               </p>
             </div>
-            <span className="font-mono-num text-5xl sm:text-[56px] font-extrabold leading-none tracking-tight">
+            <span className="font-mono-num text-5xl sm:text-[54px] font-extrabold leading-none tracking-tight text-white">
               {totalSavedResults}
             </span>
           </div>
         </button>
 
-        {/* Card 4: Sub Users (Purple -> Deep Violet) with large counter */}
+        {/* Card 4: Sub Users (Electric Purple / Violet) */}
         <button
           type="button"
           onClick={() => onNavigate('subusers')}
-          className="group relative overflow-hidden rounded-2xl p-6 sm:p-7 text-left text-white shadow-[0_10px_28px_-10px_rgba(139,0,255,0.55)] hover:shadow-[0_14px_34px_-10px_rgba(139,0,255,0.7)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 min-h-[172px] sm:min-h-[188px] flex flex-col justify-between"
-          style={{
-            background: 'linear-gradient(135deg, #b633ff 0%, #8b00ff 56%, #6500d6 100%)',
-          }}
+          className="group relative overflow-hidden rounded-2xl border border-[#a855f7]/85 bg-gradient-to-br from-[#34165e] via-[#1f0d3b] to-[#110722] p-6 text-left text-white shadow-[0_0_24px_-6px_rgba(168,85,247,0.55)] hover:shadow-[0_0_34px_-4px_rgba(168,85,247,0.82)] hover:border-[#c084fc] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 min-h-[168px] flex flex-col justify-between"
         >
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute right-0 top-0 bottom-0 w-1/2 bg-gradient-to-bl from-white/15 to-transparent pointer-events-none"
-          />
-          <div className="relative z-10 w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-sm flex items-center justify-center shadow-inner">
-            <UserCog className="w-7 h-7 text-white" strokeWidth={2.2} />
+          <div className="w-13 h-13 rounded-2xl border border-purple-300/25 bg-purple-400/15 backdrop-blur-sm flex items-center justify-center shadow-[0_0_20px_-4px_rgba(168,85,247,0.6)] group-hover:scale-105 transition-transform duration-200">
+            <Users className="w-6 h-6 text-white" strokeWidth={2.2} />
           </div>
-          <div className="relative z-10 mt-6 flex items-end justify-between gap-4">
+          <div className="mt-6 flex items-end justify-between gap-4">
             <div>
-              <h2 className="text-2xl sm:text-[26px] font-extrabold tracking-tight leading-tight">
+              <h2 className="text-2xl sm:text-[26px] font-extrabold tracking-tight leading-tight text-white">
                 Sub Users
               </h2>
-              <p className="text-sm sm:text-[15px] text-white/90 font-medium mt-1">
+              <p className="text-sm text-white/65 font-medium mt-1">
                 {isPrincipal ? 'Create Subusers Accounts' : 'View Staff Access'}
               </p>
             </div>
-            <span className="font-mono-num text-5xl sm:text-[56px] font-extrabold leading-none tracking-tight">
+            <span className="font-mono-num text-5xl sm:text-[54px] font-extrabold leading-none tracking-tight text-white">
               {subUsersCount}
             </span>
           </div>
         </button>
 
-        {/* Card 5: Account Activities (Mint Teal -> Deep Blue) */}
+        {/* Card 5: Account Activities (Neon Cyan / Teal) */}
         <button
           type="button"
           onClick={() => onNavigate('activities')}
-          className="group relative overflow-hidden rounded-2xl p-6 sm:p-7 text-left text-white shadow-[0_10px_28px_-10px_rgba(0,168,150,0.55)] hover:shadow-[0_14px_34px_-10px_rgba(0,168,150,0.7)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 min-h-[172px] sm:min-h-[188px] flex flex-col justify-between"
-          style={{
-            background: 'linear-gradient(135deg, #00e0a4 0%, #00a896 48%, #10499c 100%)',
-          }}
+          className="group relative overflow-hidden rounded-2xl border border-[#22d3ee]/85 bg-gradient-to-br from-[#0d3f4a] via-[#08262e] to-[#05151a] p-6 text-left text-white shadow-[0_0_24px_-6px_rgba(34,211,238,0.5)] hover:shadow-[0_0_34px_-4px_rgba(34,211,238,0.78)] hover:border-[#67e8f9] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 min-h-[168px] flex flex-col justify-between"
         >
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -right-12 -top-12 w-48 h-48 rounded-full bg-white/10 group-hover:scale-110 transition-transform duration-300"
-          />
-          <div className="relative z-10 w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-sm flex items-center justify-center shadow-inner">
-            <ClipboardCheck className="w-7 h-7 text-white" strokeWidth={2.2} />
+          <div className="w-13 h-13 rounded-2xl border border-cyan-300/25 bg-cyan-400/15 backdrop-blur-sm flex items-center justify-center shadow-[0_0_20px_-4px_rgba(34,211,238,0.55)] group-hover:scale-105 transition-transform duration-200">
+            <ClipboardCheck className="w-6 h-6 text-white" strokeWidth={2.2} />
           </div>
-          <div className="relative z-10 mt-6">
-            <h2 className="text-2xl sm:text-[26px] font-extrabold tracking-tight leading-tight">
+          <div className="mt-6">
+            <h2 className="text-2xl sm:text-[26px] font-extrabold tracking-tight leading-tight text-white">
               Account Activities
             </h2>
-            <p className="text-sm sm:text-[15px] text-white/90 font-medium mt-1">
+            <p className="text-sm text-white/65 font-medium mt-1">
               Check Account Activities
             </p>
           </div>
         </button>
 
-        {/* Card 6: Account Settings (Coral -> Red) */}
+        {/* Card 6: Account Settings (Neon Coral / Crimson Red) */}
         <button
           type="button"
           onClick={() => onNavigate('settings')}
-          className="group relative overflow-hidden rounded-2xl p-6 sm:p-7 text-left text-white shadow-[0_10px_28px_-10px_rgba(235,30,30,0.55)] hover:shadow-[0_14px_34px_-10px_rgba(235,30,30,0.7)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 min-h-[172px] sm:min-h-[188px] flex flex-col justify-between"
-          style={{
-            background: 'linear-gradient(135deg, #ff6b6b 0%, #ff2e2e 56%, #e60000 100%)',
-          }}
+          className="group relative overflow-hidden rounded-2xl border border-[#ff4d6d]/85 bg-gradient-to-br from-[#4d1320] via-[#2f0c14] to-[#1a060a] p-6 text-left text-white shadow-[0_0_24px_-6px_rgba(255,77,109,0.55)] hover:shadow-[0_0_34px_-4px_rgba(255,77,109,0.82)] hover:border-[#ff758f] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 min-h-[168px] flex flex-col justify-between"
         >
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute right-0 top-0 bottom-0 w-1/2 bg-gradient-to-bl from-white/15 to-transparent"
-          />
-          <div className="relative z-10 w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-sm flex items-center justify-center shadow-inner">
-            <Settings className="w-7 h-7 text-white" strokeWidth={2.2} />
+          <div className="w-13 h-13 rounded-2xl border border-rose-300/25 bg-rose-400/15 backdrop-blur-sm flex items-center justify-center shadow-[0_0_20px_-4px_rgba(255,77,109,0.55)] group-hover:scale-105 transition-transform duration-200">
+            <Settings className="w-6 h-6 text-white" strokeWidth={2.2} />
           </div>
-          <div className="relative z-10 mt-6">
-            <h2 className="text-2xl sm:text-[26px] font-extrabold tracking-tight leading-tight">
+          <div className="mt-6">
+            <h2 className="text-2xl sm:text-[26px] font-extrabold tracking-tight leading-tight text-white">
               Account Settings
             </h2>
-            <p className="text-sm sm:text-[15px] text-white/90 font-medium mt-1">
+            <p className="text-sm text-white/65 font-medium mt-1">
               Update Account Settings
             </p>
           </div>

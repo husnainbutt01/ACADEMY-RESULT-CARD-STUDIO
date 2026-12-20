@@ -193,6 +193,120 @@ export async function decryptAcademyBackup(
   return validateBackupPayload(JSON.parse(text));
 }
 
+export interface AllAcademiesBackupPayload {
+  format: 'nl-all-academies-backup';
+  version: 1;
+  exportedAt: string;
+  academyCount: number;
+  academies: AcademyBackupPayload[];
+}
+
+export interface EncryptedAllAcademiesEnvelope {
+  format: 'nl-all-academies-encrypted-backup';
+  version: 1;
+  cipher: 'AES-256-GCM';
+  kdf: 'PBKDF2-SHA256';
+  iterations: number;
+  salt: string;
+  iv: string;
+  ciphertext: string;
+  exportedAt: string;
+  academyCount: number;
+}
+
+export async function encryptAllAcademiesBackup(
+  payload: AllAcademiesBackupPayload,
+  passphrase: string
+): Promise<EncryptedAllAcademiesEnvelope> {
+  const cleanPass = passphrase.trim();
+  if (cleanPass.length < 6) {
+    throw new Error('Backup passphrase kam az kam 6 characters ka hona chahiye.');
+  }
+
+  const saltBuf = new ArrayBuffer(16);
+  const salt = new Uint8Array(saltBuf);
+  crypto.getRandomValues(salt);
+
+  const ivBuf = new ArrayBuffer(12);
+  const iv = new Uint8Array(ivBuf);
+  crypto.getRandomValues(iv);
+
+  const key = await deriveAesKey(cleanPass, salt, BACKUP_KDF_ITERATIONS, ['encrypt']);
+  const encoded = new TextEncoder().encode(JSON.stringify(payload));
+  const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoded);
+
+  return {
+    format: 'nl-all-academies-encrypted-backup',
+    version: 1,
+    cipher: 'AES-256-GCM',
+    kdf: 'PBKDF2-SHA256',
+    iterations: BACKUP_KDF_ITERATIONS,
+    salt: bytesToBase64(salt),
+    iv: bytesToBase64(iv),
+    ciphertext: bytesToBase64(new Uint8Array(encrypted)),
+    exportedAt: payload.exportedAt,
+    academyCount: payload.academyCount,
+  };
+}
+
+export async function decryptAllAcademiesBackup(
+  rawJson: string,
+  passphrase: string
+): Promise<AllAcademiesBackupPayload> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    throw new Error('Invalid JSON file. Valid encrypted backup file select karein.');
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Backup file khali ya corrupt hai.');
+  }
+
+  const envelope = parsed as Partial<EncryptedAllAcademiesEnvelope>;
+  if (
+    envelope.format !== 'nl-all-academies-encrypted-backup' ||
+    envelope.cipher !== 'AES-256-GCM' ||
+    typeof envelope.salt !== 'string' ||
+    typeof envelope.iv !== 'string' ||
+    typeof envelope.ciphertext !== 'string'
+  ) {
+    throw new Error('Sirf AES-256 encrypted All-Academies backup (.json) file select karein.');
+  }
+
+  const cleanPass = passphrase.trim();
+  if (cleanPass.length < 6) {
+    throw new Error('Backup decrypt karne ke liye sahi passphrase darj karein (min 6 chars).');
+  }
+
+  const iterations = Math.min(500000, Math.max(10000, Number(envelope.iterations) || BACKUP_KDF_ITERATIONS));
+  const salt = base64ToBytes(envelope.salt);
+  const iv = base64ToBytes(envelope.iv);
+  const ciphertext = base64ToBytes(envelope.ciphertext);
+
+  const key = await deriveAesKey(cleanPass, salt, iterations, ['decrypt']);
+  let plainBuf: ArrayBuffer;
+  try {
+    plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
+  } catch {
+    throw new Error('Ghalat passphrase ya tampered backup file! Decrypt nahi ho saka.');
+  }
+
+  const decoded = JSON.parse(new TextDecoder().decode(plainBuf)) as Partial<AllAcademiesBackupPayload>;
+  if (decoded.format !== 'nl-all-academies-backup' || !Array.isArray(decoded.academies)) {
+    throw new Error('Backup file ke andar academies list valid nahi hai.');
+  }
+
+  const validAcademies = decoded.academies.map((a) => validateBackupPayload(a));
+  return {
+    format: 'nl-all-academies-backup',
+    version: 1,
+    exportedAt: typeof decoded.exportedAt === 'string' ? decoded.exportedAt : new Date().toISOString(),
+    academyCount: validAcademies.length,
+    academies: validAcademies,
+  };
+}
+
 export function triggerJsonDownload(data: unknown, filename: string): void {
   const json = JSON.stringify(data, null, 2);
   const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
@@ -205,3 +319,4 @@ export function triggerJsonDownload(data: unknown, filename: string): void {
   document.body.removeChild(a);
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+

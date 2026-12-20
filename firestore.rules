@@ -244,6 +244,48 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidDeletedBackup(data) {
+      return data.keys().hasAll([
+          'principalId', 'databaseId', 'entityType', 'entityId', 'label',
+          'itemCount', 'deletedByUid', 'deletedByEmail', 'deletedAt', 'expiresAt', 'payload'
+        ]) &&
+        data.keys().hasOnly([
+          'principalId', 'databaseId', 'academyName', 'entityType', 'entityId',
+          'classId', 'label', 'itemCount', 'deletedByUid', 'deletedByEmail',
+          'deletedAt', 'expiresAt', 'payload'
+        ]) &&
+        isValidId(data.principalId) &&
+        data.databaseId is string && data.databaseId.size() >= 1 && data.databaseId.size() <= 100 &&
+        data.databaseId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        (!('academyName' in data) || (data.academyName is string && data.academyName.size() <= 120)) &&
+        data.entityType in ['student', 'class', 'invite', 'user'] &&
+        isValidId(data.entityId) &&
+        (!('classId' in data) || isValidId(data.classId)) &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 160 &&
+        data.itemCount is number && data.itemCount >= 0 && data.itemCount <= 300 &&
+        isValidId(data.deletedByUid) &&
+        data.deletedByEmail is string && data.deletedByEmail.size() <= 120 &&
+        data.deletedAt is timestamp &&
+        data.expiresAt is timestamp &&
+        data.payload is map && data.payload.keys().size() <= 40;
+    }
+
+    function isValidDeletedBackupStudent(data, studentId) {
+      return data.keys().hasAll([
+          'principalId', 'classId', 'studentId', 'deletedAt', 'expiresAt', 'payload'
+        ]) &&
+        data.keys().hasOnly([
+          'principalId', 'classId', 'studentId', 'deletedAt', 'expiresAt', 'payload'
+        ]) &&
+        isValidId(data.principalId) &&
+        isValidId(data.classId) &&
+        data.studentId == studentId &&
+        isValidId(data.studentId) &&
+        data.deletedAt is timestamp &&
+        data.expiresAt is timestamp &&
+        data.payload is map && data.payload.keys().size() <= 25;
+    }
+
     // --- Collection Rules ---
 
     // 1. School Config (strictly keyed per Principal: schoolConfig/{principalId})
@@ -503,6 +545,51 @@ service cloud.firestore {
             isGlobalResultsUnlocked(existing().principalId) &&
             isClassResultsUnlocked(classId))
         );
+      }
+    }
+
+    // 7. 15-Day Deleted-Data Recovery Vault (Owner-only Read/List/Delete; Immutable Snapshots)
+    match /deletedBackups/{backupId} {
+      allow get: if isValidId(backupId) && isWebsiteOwner();
+      allow list: if isWebsiteOwner();
+
+      allow create: if isValidId(backupId) &&
+        isSignedIn() &&
+        isValidDeletedBackup(incoming()) &&
+        incoming().deletedByUid == request.auth.uid &&
+        incoming().deletedAt == request.time &&
+        incoming().expiresAt > request.time &&
+        incoming().expiresAt <= request.time + duration.value(16, 'd') && (
+          isWebsiteOwner() ||
+          (isPrincipal() && incoming().principalId == request.auth.uid) ||
+          (isTeacher() &&
+            incoming().entityType == 'student' &&
+            'classId' in incoming() &&
+            incoming().classId in getUserData().assignedClassIds &&
+            incoming().principalId == getUserData().principalId)
+        );
+
+      allow update: if false;
+      allow delete: if isValidId(backupId) && isWebsiteOwner();
+
+      // Archived students belonging to a deleted class (prevents 1MB parent doc overflow)
+      match /students/{studentId} {
+        allow get: if isValidId(backupId) && isValidId(studentId) && isWebsiteOwner();
+        allow list: if isValidId(backupId) && isWebsiteOwner();
+
+        allow create: if isValidId(backupId) && isValidId(studentId) &&
+          isSignedIn() &&
+          isValidDeletedBackupStudent(incoming(), studentId) &&
+          incoming().deletedAt == request.time &&
+          incoming().expiresAt > request.time &&
+          incoming().expiresAt <= request.time + duration.value(16, 'd') &&
+          getAfter(/databases/$(database)/documents/deletedBackups/$(backupId)).data.principalId == incoming().principalId && (
+            isWebsiteOwner() ||
+            (isPrincipal() && incoming().principalId == request.auth.uid)
+          );
+
+        allow update: if false;
+        allow delete: if isValidId(backupId) && isValidId(studentId) && isWebsiteOwner();
       }
     }
   }

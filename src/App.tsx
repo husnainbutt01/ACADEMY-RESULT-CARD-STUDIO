@@ -444,7 +444,9 @@ export default function App() {
           await updateClass(p.classId, p.updates);
         } else if (op.type === 'deleteClass') {
           const p = op.payload as { classId: string };
-          await deleteClass(p.classId, staffUser.uid);
+          await deleteClass(p.classId, staffUser.principalId || staffUser.uid, {
+            academyName: schoolConfig.schoolName,
+          });
         } else if (op.type === 'saveStudents') {
           const p = op.payload as { classId: string; students: StudentRecord[] };
           await saveStudentsBatch(p.classId, p.students);
@@ -456,7 +458,9 @@ export default function App() {
           await addStudent(p.classId, p.student, tenantPrincipalId);
         } else if (op.type === 'deleteStudent') {
           const p = op.payload as { classId: string; studentId: string };
-          await deleteStudent(p.classId, p.studentId);
+          await deleteStudent(p.classId, p.studentId, staffUser.principalId || staffUser.uid, {
+            academyName: schoolConfig.schoolName,
+          });
         }
         syncedCount += 1;
       } catch {
@@ -849,7 +853,10 @@ export default function App() {
     }
 
     if (canUseCloud) {
-      await deleteClass(classId, targetCls?.principalId || staffUser.uid);
+      await deleteClass(classId, targetCls?.principalId || staffUser.uid, {
+        academyName: schoolConfig.schoolName,
+        className: targetCls?.name || classId,
+      });
       markLastSyncedNow();
     } else {
       const q = enqueuePendingOp('deleteClass', { classId });
@@ -1084,7 +1091,15 @@ export default function App() {
     });
 
     if (canUseCloud) {
-      await deleteStudent(activeClassId, studentId);
+      await deleteStudent(
+        activeClassId,
+        studentId,
+        activeClass?.principalId || staffUser?.principalId || staffUser?.uid,
+        {
+          academyName: schoolConfig.schoolName,
+          className: activeClass?.name || activeClassId,
+        }
+      );
       markLastSyncedNow();
     } else {
       const q = enqueuePendingOp('deleteStudent', { classId: activeClassId, studentId });
@@ -1127,7 +1142,9 @@ export default function App() {
   const handleDeleteInvite = async (inviteId: string) => {
     if (!assertPrincipalAccess('teacher invite delete')) return;
     const target = teacherInvites.find((i) => i.id === inviteId);
-    await deleteTeacherInvite(inviteId);
+    await deleteTeacherInvite(inviteId, target?.principalId || staffUser?.uid, {
+      academyName: schoolConfig.schoolName,
+    });
     const next = teacherInvites.filter((inv) => inv.id !== inviteId);
     setTeacherInvites(next);
     cacheTeacherInvites(next);
@@ -1247,9 +1264,14 @@ export default function App() {
   const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
   const isResultWorkspace =
     activeTab === 'marksheet' || activeTab === 'cards' || activeTab === 'analytics';
+  const isDarkDashboard = true;
 
   return (
-    <div className="min-h-screen bg-[#f4f6fa] text-slate-900">
+    <div
+      className={`min-h-screen transition-colors duration-200 ${
+        isDarkDashboard ? 'bg-[#040507] text-white' : 'bg-[#f4f6fa] text-slate-900'
+      }`}
+    >
       {/* Subtle cohesive top accent bar echoing the 6 dashboard cards */}
       <div
         aria-hidden="true"
@@ -1260,7 +1282,13 @@ export default function App() {
         }}
       />
       {/* Clean Top Bar */}
-      <header className="no-print bg-white/95 backdrop-blur-sm border-b border-slate-200/80 px-4 sm:px-6 py-3 sticky top-0 z-30 shadow-[0_2px_12px_-6px_rgba(15,23,42,0.08)]">
+      <header
+        className={`no-print backdrop-blur-sm border-b px-4 sm:px-6 py-3 sticky top-0 z-30 transition-colors duration-200 ${
+          isDarkDashboard
+            ? 'bg-[#080a0f]/95 border-white/10 shadow-[0_2px_20px_-6px_rgba(0,0,0,0.85)]'
+            : 'bg-white/95 border-slate-200/80 shadow-[0_2px_12px_-6px_rgba(15,23,42,0.08)]'
+        }`}
+      >
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-4 sm:gap-8">
           {/* Brand Button -> Home Dashboard (5 quick taps opens Hidden Admin Panel) */}
           <button
@@ -1272,22 +1300,36 @@ export default function App() {
               src={sanitizeLogoUrl(schoolConfig.logoDataUrl) || DEFAULT_CREST_PATH}
               alt="Logo"
               referrerPolicy="no-referrer"
-              className="w-8 h-8 object-contain rounded-lg border border-slate-200 bg-white p-0.5 shrink-0"
+              className={`w-8 h-8 object-contain rounded-lg border bg-white p-0.5 shrink-0 ${
+                isDarkDashboard ? 'border-white/20' : 'border-slate-200'
+              }`}
             />
-            <span className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900 whitespace-nowrap truncate max-w-[180px] sm:max-w-[240px]">
+            <span
+              className={`text-sm sm:text-base font-extrabold tracking-tight whitespace-nowrap truncate max-w-[180px] sm:max-w-[240px] ${
+                isDarkDashboard ? 'text-white' : 'text-slate-900'
+              }`}
+            >
               {schoolConfig.schoolName}
             </span>
           </button>
 
           {/* Desktop Navigation */}
-          <nav className="hidden lg:flex items-center gap-5 text-xs font-semibold text-slate-600">
+          <nav
+            className={`hidden lg:flex items-center gap-5 text-xs font-semibold ${
+              isDarkDashboard ? 'text-slate-400' : 'text-slate-600'
+            }`}
+          >
             <button
               type="button"
               onClick={() => setActiveTab('dashboard')}
               className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'dashboard'
-                  ? 'border-[#3d5af1] text-[#3d5af1]'
-                  : 'border-transparent hover:text-slate-900'
+                  ? isDarkDashboard
+                    ? 'border-[#4f8cff] text-white'
+                    : 'border-[#3d5af1] text-[#3d5af1]'
+                  : isDarkDashboard
+                    ? 'border-transparent hover:text-white'
+                    : 'border-transparent hover:text-slate-900'
               }`}
             >
               Dashboard
@@ -1298,7 +1340,9 @@ export default function App() {
               className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'select-class' || isResultWorkspace
                   ? 'border-[#3d5af1] text-[#3d5af1]'
-                  : 'border-transparent hover:text-slate-900'
+                  : isDarkDashboard
+                    ? 'border-transparent hover:text-white'
+                    : 'border-transparent hover:text-slate-900'
               }`}
             >
               Generate Result
@@ -1309,7 +1353,9 @@ export default function App() {
               className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'saved'
                   ? 'border-[#3d5af1] text-[#3d5af1]'
-                  : 'border-transparent hover:text-slate-900'
+                  : isDarkDashboard
+                    ? 'border-transparent hover:text-white'
+                    : 'border-transparent hover:text-slate-900'
               }`}
             >
               Saved Results
@@ -1323,7 +1369,9 @@ export default function App() {
               className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'principal'
                   ? 'border-[#3d5af1] text-[#3d5af1]'
-                  : 'border-transparent hover:text-slate-900'
+                  : isDarkDashboard
+                    ? 'border-transparent hover:text-white'
+                    : 'border-transparent hover:text-slate-900'
               }`}
             >
               Sub Users
@@ -1334,7 +1382,9 @@ export default function App() {
               className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'activities'
                   ? 'border-[#3d5af1] text-[#3d5af1]'
-                  : 'border-transparent hover:text-slate-900'
+                  : isDarkDashboard
+                    ? 'border-transparent hover:text-white'
+                    : 'border-transparent hover:text-slate-900'
               }`}
             >
               Activities
@@ -1345,7 +1395,9 @@ export default function App() {
               className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'settings'
                   ? 'border-[#3d5af1] text-[#3d5af1]'
-                  : 'border-transparent hover:text-slate-900'
+                  : isDarkDashboard
+                    ? 'border-transparent hover:text-white'
+                    : 'border-transparent hover:text-slate-900'
               }`}
             >
               Settings
@@ -1357,8 +1409,12 @@ export default function App() {
             <span
               className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold ${
                 isOnline && !offlineModeActive
-                  ? 'bg-emerald-50 text-emerald-700'
-                  : 'bg-amber-50 text-amber-800'
+                  ? isDarkDashboard
+                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/30'
+                    : 'bg-emerald-50 text-emerald-700'
+                  : isDarkDashboard
+                    ? 'bg-amber-500/15 text-amber-300 border border-amber-400/30'
+                    : 'bg-amber-50 text-amber-800'
               }`}
             >
               {isOnline && !offlineModeActive ? (
@@ -1372,7 +1428,11 @@ export default function App() {
             <button
               type="button"
               onClick={handleSignOutOrExit}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                isDarkDashboard
+                  ? 'text-white bg-white/10 border border-white/15 hover:bg-white/20'
+                  : 'text-white bg-slate-900 hover:bg-slate-800'
+              }`}
             >
               <LogOut className="w-3.5 h-3.5" />
               {offlineModeActive ? 'Exit Offline' : 'Sign Out'}
@@ -1381,13 +1441,21 @@ export default function App() {
         </div>
 
         {/* Mobile Navigation Strip */}
-        <div className="lg:hidden flex items-center gap-4 pt-2.5 mt-2.5 border-t border-slate-100 overflow-x-auto text-xs font-semibold text-slate-600">
+        <div
+          className={`lg:hidden flex items-center gap-4 pt-2.5 mt-2.5 border-t overflow-x-auto text-xs font-semibold ${
+            isDarkDashboard
+              ? 'border-white/10 text-slate-400'
+              : 'border-slate-100 text-slate-600'
+          }`}
+        >
           <button
             type="button"
             onClick={() => setActiveTab('dashboard')}
             className={`pb-1 border-b-2 whitespace-nowrap shrink-0 ${
               activeTab === 'dashboard'
-                ? 'border-[#3d5af1] text-[#3d5af1]'
+                ? isDarkDashboard
+                  ? 'border-[#4f8cff] text-white'
+                  : 'border-[#3d5af1] text-[#3d5af1]'
                 : 'border-transparent'
             }`}
           >
