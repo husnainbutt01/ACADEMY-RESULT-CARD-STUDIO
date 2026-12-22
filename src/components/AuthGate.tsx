@@ -16,12 +16,16 @@ import {
   LogIn,
   LogOut,
   Mail,
+  MessageCircle,
+  Phone,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   UserCheck,
   UserPlus,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { useState } from 'react';
 import { DEFAULT_CREST_PATH, auth } from '../firebase';
@@ -30,6 +34,13 @@ import { isStaffAccountDeactivated, isStaffAccountExpired } from '../services/sc
 import type { StaffUser } from '../types/school';
 import { clearOfflineCache } from '../utils/offlineStore';
 import { PWAInstallButton } from './PWAStatus';
+
+const PACKAGE_PLAN_IMAGE = '/assets/aistudio/package_plan_a9c58a82.jpeg';
+const ACTIVATION_CONTACT_NAME = 'Husnain Butt';
+const ACTIVATION_CONTACT_NUMBER = '0323-8849928';
+const ACTIVATION_PHONE_HREF = 'tel:03238849928';
+const ACTIVATION_WHATSAPP_URL =
+  'https://wa.me/923238849928?text=Assalam-o-Alaikum%20Husnain%20Butt%2C%20I%20want%20to%20activate%20my%20Result%20Studio%20account%20and%20check%20package%20payment%20details.';
 
 interface AuthGateProps {
   firebaseLoading: boolean;
@@ -84,6 +95,7 @@ export function AuthGate({
   const [authInfo, setAuthInfo] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [sendingVerify, setSendingVerify] = useState(false);
+  const [showPackageModal, setShowPackageModal] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -445,6 +457,54 @@ export function AuthGate({
             </button>
           </div>
 
+          {mode === 'signup' && (
+            <div className="mb-4 rounded-2xl border border-amber-400/50 bg-amber-50 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-amber-800">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Result Studio Packages &amp; 3-Day Free Trial
+                  </p>
+                  <p className="text-[11px] text-slate-700 mt-1 leading-relaxed">
+                    Starter <strong>Rs. 3,000</strong>/1mo · Term Pro <strong>Rs. 7,500</strong>/3mo · Premium <strong>Rs. 18,000</strong>/1yr
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPackageModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-xl shadow-sm transition-colors shrink-0"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  View Package Plan
+                </button>
+              </div>
+              <div className="pt-2.5 border-t border-amber-200/80 text-[11px] text-slate-700 leading-relaxed flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Account open karwane, activation code lene, ya payment karne ke liye{' '}
+                  <strong>{ACTIVATION_CONTACT_NAME}</strong> se rabta karein:
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={ACTIVATION_PHONE_HREF}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 text-white font-bold hover:opacity-90"
+                  >
+                    <Phone className="w-3 h-3" />
+                    {ACTIVATION_CONTACT_NUMBER}
+                  </a>
+                  <a
+                    href={ACTIVATION_WHATSAPP_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold hover:bg-emerald-500"
+                  >
+                    <MessageCircle className="w-3 h-3" />
+                    WhatsApp
+                  </a>
+                </div>
+              </div>
+            </div>
+          )}
+
           {authError && (
             <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-medium text-red-700">
               {authError}
@@ -590,6 +650,77 @@ export function AuthGate({
           </div>
         </div>
       </section>
+
+      {/* Package Plan Poster Modal */}
+      {showPackageModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6"
+          onClick={() => setShowPackageModal(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="package-plan-modal-title"
+        >
+          <div
+            className="w-full max-w-2xl max-h-[92vh] overflow-y-auto bg-white border border-slate-200 rounded-3xl shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="sticky top-0 z-10 flex items-center justify-between gap-3 px-5 py-3.5 bg-white border-b border-slate-200">
+              <div>
+                <h2
+                  id="package-plan-modal-title"
+                  className="text-sm sm:text-base font-extrabold text-slate-900"
+                >
+                  Result Studio — Package Plan
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  3-Day Free Trial Available · Starter, Term Pro &amp; Premium
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPackageModal(false)}
+                aria-label="Close Package Plan"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 sm:p-5 flex flex-col items-center gap-4">
+              <img
+                src={PACKAGE_PLAN_IMAGE}
+                alt="Result Studio Package Plans: Starter Rs. 3,000/1 Month, Term Pro Rs. 7,500/3 Months, Premium Rs. 18,000/1 Year"
+                className="w-full max-w-[520px] max-h-[68vh] object-contain rounded-2xl border border-slate-200 shadow-md"
+              />
+
+              <div className="w-full rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-center space-y-2">
+                <p className="text-xs sm:text-sm font-bold text-emerald-800">
+                  Account open karwane, activation code lene, ya payment karne ke liye{' '}
+                  {ACTIVATION_CONTACT_NAME} se rabta karein
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                  <a
+                    href={ACTIVATION_PHONE_HREF}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:opacity-90"
+                  >
+                    <Phone className="w-3.5 h-3.5" />
+                    Call: {ACTIVATION_CONTACT_NUMBER}
+                  </a>
+                  <a
+                    href={ACTIVATION_WHATSAPP_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-500"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    WhatsApp ({ACTIVATION_CONTACT_NAME})
+                  </a>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
