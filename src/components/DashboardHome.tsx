@@ -136,7 +136,7 @@ export function DashboardHome({
       <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
         <div>
           <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
-            Dashboard
+            Result Studio
           </h1>
           <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
             {schoolConfig.schoolName} ·{' '}
@@ -325,6 +325,22 @@ export function DashboardHome({
           </div>
         </button>
       </div>
+
+      {/* About Result Studio SEO & Overview Section */}
+      <section
+        aria-labelledby="about-result-studio-dashboard"
+        className="mt-6 rounded-2xl border border-slate-700/60 bg-slate-900/70 p-5 sm:p-6 text-slate-300"
+      >
+        <h2
+          id="about-result-studio-dashboard"
+          className="text-base sm:text-lg font-extrabold tracking-tight text-white mb-1.5"
+        >
+          About Result Studio
+        </h2>
+        <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+          <strong className="text-white">Result Studio</strong> helps schools, academies, and teachers create academic result cards and class marksheets fast. Manage subjects and monthly test rounds, scan handwritten registers directly into marksheets, calculate automatic grades and class positions, and print clean A4 landscape Monthly Student Personal Report cards or PDFs anytime.
+        </p>
+      </section>
     </div>
   );
 }

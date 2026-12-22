@@ -2,4 +2,4 @@ User-agent: *
 Allow: /
 Disallow: /api/
 
-Sitemap: https://resultstudio.vercel.app/sitemap.xml
+Sitemap: https://resultstudio.dpdns.org/sitemap.xml

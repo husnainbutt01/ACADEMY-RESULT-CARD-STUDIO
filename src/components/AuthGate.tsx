@@ -303,7 +303,7 @@ export function AuthGate({
   }
 
   return (
-    <div className="min-h-screen bg-[#f4f6fa] flex items-center justify-center p-4 sm:p-6">
+    <div className="min-h-screen bg-[#f4f6fa] flex flex-col items-center justify-center p-4 sm:p-6 gap-6">
       <div className="w-full max-w-5xl bg-white border border-slate-200/80 rounded-3xl overflow-hidden shadow-[0_24px_60px_-20px_rgba(30,41,59,0.16)] grid grid-cols-1 md:grid-cols-12 items-stretch">
         {/* Left Vibrant Hero Panel */}
         <div
@@ -331,9 +331,12 @@ export function AuthGate({
               />
             </div>
 
-            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight leading-tight mb-3">
-              Academic Result Card Studio
+            <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight leading-tight mb-1.5">
+              Result Studio
             </h1>
+            <p className="text-sm font-semibold text-white/95 mb-3">
+              Academic Result Card &amp; Marksheet Maker
+            </p>
             <p className="text-sm text-white/90 leading-relaxed">
               Multi-round marksheets, auto grades &amp; positions, Top 3 toppers list, aur clean A4 Print / PDF studio — online aur offline dono.
             </p>
@@ -551,6 +554,42 @@ export function AuthGate({
           </p>
         </div>
       </div>
+
+      {/* SEO-friendly About Result Studio Section */}
+      <section
+        aria-labelledby="about-result-studio"
+        className="w-full max-w-5xl bg-white border border-slate-200/80 rounded-3xl p-6 sm:p-8 shadow-sm"
+      >
+        <h2
+          id="about-result-studio"
+          className="text-lg sm:text-xl font-extrabold tracking-tight text-slate-900 mb-2"
+        >
+          About Result Studio
+        </h2>
+        <p className="text-sm text-slate-600 leading-relaxed mb-4">
+          <strong>Result Studio</strong> is a free online academic result card and marksheet generator built for schools, academies, and teachers. Enter class marks manually or scan handwritten register pages to instantly generate structured <strong>Monthly Student Personal Report</strong> sheets, calculate percentages, grades, and class positions automatically, and print crisp A4 PDF report cards with no watermarks or browser headers.
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+          <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4">
+            <h3 className="font-bold text-slate-900 mb-1">Fast Marksheet Entry &amp; Scan</h3>
+            <p className="text-slate-600 leading-relaxed">
+              Manage subjects and multi-round exams across every class, or upload a photo of your handwritten register to extract student names and marks in seconds.
+            </p>
+          </div>
+          <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4">
+            <h3 className="font-bold text-slate-900 mb-1">Auto Grades, Positions &amp; Toppers</h3>
+            <p className="text-slate-600 leading-relaxed">
+              Result Studio automatically totals obtained and maximum marks, applies custom passing criteria and grading scales, and highlights class toppers and fail lists.
+            </p>
+          </div>
+          <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4">
+            <h3 className="font-bold text-slate-900 mb-1">Print-Ready A4 Report Cards</h3>
+            <p className="text-slate-600 leading-relaxed">
+              Preview, print directly in A4 landscape format, or export bulk class PDFs of clean black-bordered Monthly Student Personal Report cards ready for parents.
+            </p>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }
