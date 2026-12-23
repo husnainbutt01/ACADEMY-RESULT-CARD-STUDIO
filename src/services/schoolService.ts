@@ -9,16 +9,21 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDoc,
   getDocs,
   limit,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
   type Firestore,
+  type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import {
   BOOTSTRAPPED_PRINCIPAL_EMAIL,
@@ -59,6 +64,10 @@ import {
   getFailStatusLabel,
   normalizeGradingScale,
 } from '../utils/calculations';
+import {
+  cacheSchoolConfigForPrincipal,
+  loadCachedSchoolConfigForPrincipal,
+} from '../utils/offlineStore';
 import {
   sanitizeEmail,
   sanitizeIdArray,
@@ -280,9 +289,19 @@ export async function syncStaffUser(firebaseUser: User): Promise<StaffUser> {
   const isBootstrapped =
     email === BOOTSTRAPPED_PRINCIPAL_EMAIL.toLowerCase() && firebaseUser.emailVerified;
 
-  // Check if an active, unexpired teacher invite exists on the primary database
+  const existingUserForInviteCheck = existingSnap.exists()
+    ? (existingSnap.data() as StaffUser)
+    : null;
+  const skipInviteLookup =
+    isBootstrapped ||
+    existingUserForInviteCheck?.role === 'principal' ||
+    (existingUserForInviteCheck !== null &&
+      (isStaffAccountDeactivated(existingUserForInviteCheck) ||
+        isStaffAccountExpired(existingUserForInviteCheck)));
+
+  // Skip teacherInvites query for existing Principals and inactive accounts to save Firestore reads
   let matchingInvite: TeacherInvite | null = null;
-  if (!isBootstrapped) {
+  if (!skipInviteLookup && email) {
     try {
       const inviteQuery = query(
         collection(primaryDb, 'teacherInvites'),
@@ -452,9 +471,23 @@ export async function syncStaffUser(firebaseUser: User): Promise<StaffUser> {
 
 export async function fetchSchoolConfig(
   principalId: string,
-  options?: { allowLegacyOwnerFallback?: boolean; academyNameFallback?: string; databaseId?: string }
+  options?: {
+    allowLegacyOwnerFallback?: boolean;
+    academyNameFallback?: string;
+    databaseId?: string;
+    skipCache?: boolean;
+  }
 ): Promise<SchoolConfig> {
   const safePrincipalId = sanitizeId(principalId);
+
+  // Serve static school profile (name, logo, branding, settings) from tenant-scoped local cache
+  if (!options?.skipCache) {
+    const cached = loadCachedSchoolConfigForPrincipal(safePrincipalId);
+    if (cached) {
+      return cached;
+    }
+  }
+
   try {
     return await runWithQuotaFailover(
       {
@@ -466,17 +499,21 @@ export async function fetchSchoolConfig(
         const ref = doc(targetDb, 'schoolConfig', safePrincipalId);
         const snap = await getDoc(ref);
         if (snap.exists()) {
-          return snap.data() as SchoolConfig;
+          const cfg = snap.data() as SchoolConfig;
+          cacheSchoolConfigForPrincipal(safePrincipalId, cfg);
+          return cfg;
         }
 
         if (options?.allowLegacyOwnerFallback) {
           try {
             const legacySnap = await getDoc(doc(primaryDb, 'schoolConfig', 'main'));
             if (legacySnap.exists()) {
-              return {
+              const legacyCfg: SchoolConfig = {
                 ...(legacySnap.data() as SchoolConfig),
                 principalId: safePrincipalId,
               };
+              cacheSchoolConfigForPrincipal(safePrincipalId, legacyCfg);
+              return legacyCfg;
             }
           } catch {
             // Ignore legacy fallback read error gracefully
@@ -544,6 +581,11 @@ export async function saveSchoolConfig(
         await setDoc(doc(targetDb, 'schoolConfig', safePrincipalId), payload);
       }
     );
+    // Keep per-school local cache in sync immediately so subsequent navigations avoid a Firestore read
+    cacheSchoolConfigForPrincipal(safePrincipalId, {
+      ...config,
+      principalId: safePrincipalId,
+    } as SchoolConfig);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `schoolConfig/${safePrincipalId}`);
   }
@@ -1011,6 +1053,69 @@ export async function fetchStudents(
         return snap.docs
           .map((d) => ({ id: d.id, ...(d.data() as Omit<StudentRecord, 'id'>) }))
           .sort((a, b) => a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true }));
+      }
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export interface PaginatedStudentsResult {
+  students: StudentRecord[];
+  lastCursor: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+/**
+ * Cursor-paginated student loader strictly scoped by principalId (schoolId).
+ * Uses deterministic (rollNo, documentId) ordering for Firestore Enterprise free-tier efficiency.
+ */
+export async function fetchStudentsPage(
+  classId: string,
+  principalId: string,
+  options?: {
+    pageSize?: number;
+    cursor?: QueryDocumentSnapshot<DocumentData> | null;
+    databaseIdOverride?: string;
+  }
+): Promise<PaginatedStudentsResult> {
+  const safeClassId = sanitizeId(classId);
+  const safePrincipalId = sanitizeId(principalId);
+  const pageSize = Math.max(10, Math.min(100, options?.pageSize ?? 50));
+  const path = `classes/${safeClassId}/students`;
+  try {
+    return await runWithQuotaFailover(
+      {
+        principalId: safePrincipalId,
+        databaseId: options?.databaseIdOverride,
+        operation: `page ${path}`,
+      },
+      async (targetDb) => {
+        const baseConstraints = [
+          where('principalId', '==', safePrincipalId),
+          orderBy('rollNo'),
+          orderBy(documentId()),
+        ];
+        const q = options?.cursor
+          ? query(
+              collection(targetDb, 'classes', safeClassId, 'students'),
+              ...baseConstraints,
+              startAfter(options.cursor),
+              limit(pageSize + 1)
+            )
+          : query(
+              collection(targetDb, 'classes', safeClassId, 'students'),
+              ...baseConstraints,
+              limit(pageSize + 1)
+            );
+        const snap = await getDocs(q);
+        const hasMore = snap.docs.length > pageSize;
+        const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+        return {
+          students: pageDocs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentRecord, 'id'>) })),
+          lastCursor: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+          hasMore,
+        };
       }
     );
   } catch (error) {

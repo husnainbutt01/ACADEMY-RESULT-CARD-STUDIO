@@ -2,6 +2,8 @@ import {
   AlertCircle,
   ArrowUpDown,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Eye,
   FileSpreadsheet,
   FileText,
@@ -119,6 +121,8 @@ export function ClassMarksheet({
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
 
   // Inline forms
   const [showAddForm, setShowAddForm] = useState(false);
@@ -247,6 +251,18 @@ export function ClassMarksheet({
     }
     return sorted;
   }, [activeResultsList, searchQuery, statusFilter, sortBy]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [searchQuery, statusFilter, sortBy, sheetView, schoolClass.id, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredResults.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pageStartIndex = (safePage - 1) * pageSize;
+  const paginatedResults = useMemo(
+    () => filteredResults.slice(pageStartIndex, pageStartIndex + pageSize),
+    [filteredResults, pageStartIndex, pageSize]
+  );
 
   const classStats = useMemo(() => {
     const total = activeResultsList.length;
@@ -1592,7 +1608,7 @@ export function ClassMarksheet({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {filteredResults.map((res) => (
+                {paginatedResults.map((res) => (
                   <tr key={res.student.id} className="hover:bg-slate-50">
                     <td className="py-2.5 px-3 font-mono-num font-semibold text-slate-900">
                       {res.student.rollNo}
@@ -1657,6 +1673,50 @@ export function ClassMarksheet({
               </tbody>
             </table>
           </div>
+          {filteredResults.length > pageSize && (
+            <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-700">
+              <div className="flex items-center gap-2">
+                <span>
+                  Showing <strong className="font-mono-num text-slate-900">{pageStartIndex + 1}–{Math.min(pageStartIndex + pageSize, filteredResults.length)}</strong> of <strong className="font-mono-num text-slate-900">{filteredResults.length}</strong> students
+                </span>
+                <select
+                  aria-label="Students per page"
+                  value={pageSize}
+                  onChange={(e) => setPageSize(Number(e.target.value))}
+                  className="ml-2 px-2 py-1 text-xs font-semibold text-slate-900 bg-white border border-slate-300 rounded-lg"
+                >
+                  <option value={25}>25 / page</option>
+                  <option value={50}>50 / page</option>
+                  <option value={100}>100 / page</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  aria-label="Previous students page"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 disabled:opacity-40"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  Prev
+                </button>
+                <span className="font-mono-num font-semibold text-slate-800">
+                  Page {safePage} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Next students page"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 disabled:opacity-40"
+                >
+                  Next
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         /* VIEW 2: ACTIVE ROUND SPREADSHEET MARKS ENTRY */
@@ -1761,7 +1821,7 @@ export function ClassMarksheet({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {filteredResults.map((res, rowIndex) => {
+                  {paginatedResults.map((res, rowIndex) => {
                     const s = res.student;
                     const entry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
                     const isDirty = dirtyIds.has(s.id);
@@ -2018,6 +2078,7 @@ export function ClassMarksheet({
                           <div className="flex items-center justify-center gap-1">
                             <button
                               type="button"
+                              aria-label={`Quick view for ${s.name}`}
                               onClick={() => setQuickViewStudentId(s.id)}
                               className="p-1.5 text-slate-600 bg-slate-100 hover:bg-indigo-50 hover:text-[#3d5af1] rounded-lg transition-colors"
                               title="Quick Student Summary"
@@ -2026,6 +2087,7 @@ export function ClassMarksheet({
                             </button>
                             <button
                               type="button"
+                              aria-label={`Print result card for ${s.name}`}
                               onClick={() => onInstantPrintStudent(s.id)}
                               className="grad-method1 inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-white rounded-lg shadow-sm hover:opacity-95 transition-opacity"
                               title="Print Result Card Immediately"
@@ -2035,6 +2097,7 @@ export function ClassMarksheet({
                             </button>
                             <button
                               type="button"
+                              aria-label={`Open result card for ${s.name}`}
                               onClick={() => onOpenStudentCard(s.id)}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
                               title="Preview / Download PDF"
@@ -2045,6 +2108,7 @@ export function ClassMarksheet({
                             {(!isLocked || isPrincipal) && (
                               <button
                                 type="button"
+                                aria-label={`Delete student ${s.name}`}
                                 onClick={() => onDeleteStudent(s.id)}
                                 className="p-1 text-slate-400 hover:text-red-700 rounded transition-colors"
                                 title="Delete Student"
@@ -2094,6 +2158,50 @@ export function ClassMarksheet({
                   </tr>
                 </tfoot>
               </table>
+            </div>
+          )}
+          {filteredResults.length > pageSize && (
+            <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-700">
+              <div className="flex items-center gap-2">
+                <span>
+                  Showing <strong className="font-mono-num text-slate-900">{pageStartIndex + 1}–{Math.min(pageStartIndex + pageSize, filteredResults.length)}</strong> of <strong className="font-mono-num text-slate-900">{filteredResults.length}</strong> students
+                </span>
+                <select
+                  aria-label="Students per page"
+                  value={pageSize}
+                  onChange={(e) => setPageSize(Number(e.target.value))}
+                  className="ml-2 px-2 py-1 text-xs font-semibold text-slate-900 bg-white border border-slate-300 rounded-lg"
+                >
+                  <option value={25}>25 / page</option>
+                  <option value={50}>50 / page</option>
+                  <option value={100}>100 / page</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  aria-label="Previous students page"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 disabled:opacity-40"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  Prev
+                </button>
+                <span className="font-mono-num font-semibold text-slate-800">
+                  Page {safePage} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Next students page"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 disabled:opacity-40"
+                >
+                  Next
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           )}
         </div>

@@ -509,6 +509,10 @@ export function PrincipalPanel({
                 <img
                   src={cfgForm.logoDataUrl || DEFAULT_CREST_PATH}
                   alt="School Logo Preview"
+                  width={80}
+                  height={80}
+                  loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   className="w-20 h-20 object-contain border border-slate-200 rounded-lg bg-white p-1.5 shrink-0"
                 />

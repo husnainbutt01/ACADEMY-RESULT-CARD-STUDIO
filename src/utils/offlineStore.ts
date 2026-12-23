@@ -10,6 +10,7 @@ import type {
 
 const STORAGE_KEYS = {
   config: 'ar_offline_school_config_v1',
+  configByPrincipal: 'ar_offline_school_config_by_principal_v1',
   classes: 'ar_offline_classes_v1',
   studentsByClass: 'ar_offline_students_by_class_v1',
   invites: 'ar_offline_teacher_invites_v1',
@@ -20,6 +21,13 @@ const STORAGE_KEYS = {
   lastSyncedAt: 'ar_offline_last_synced_v1',
   ownerUid: 'ar_offline_owner_uid_v1',
 };
+
+export const SCHOOL_CONFIG_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+
+interface CachedSchoolConfigEntry {
+  cachedAt: number;
+  config: SchoolConfig;
+}
 
 export interface OfflineBackupPayload {
   version: 1;
@@ -69,10 +77,50 @@ function stripTimestamps<T>(val: T): T {
 
 export function cacheSchoolConfig(cfg: SchoolConfig): void {
   writeJson(STORAGE_KEYS.config, stripTimestamps(cfg));
+  if (cfg.principalId) {
+    cacheSchoolConfigForPrincipal(cfg.principalId, cfg);
+  }
 }
 
 export function loadCachedSchoolConfig(): SchoolConfig | null {
   return readJson<SchoolConfig | null>(STORAGE_KEYS.config, null);
+}
+
+export function cacheSchoolConfigForPrincipal(principalId: string, cfg: SchoolConfig): void {
+  if (!principalId) return;
+  const map = readJson<Record<string, CachedSchoolConfigEntry>>(STORAGE_KEYS.configByPrincipal, {});
+  // Keep at most 10 school profiles cached locally to avoid filling localStorage
+  const keys = Object.keys(map);
+  if (keys.length >= 10 && !map[principalId]) {
+    const oldestKey = keys.sort((a, b) => (map[a]?.cachedAt || 0) - (map[b]?.cachedAt || 0))[0];
+    if (oldestKey) delete map[oldestKey];
+  }
+  map[principalId] = {
+    cachedAt: Date.now(),
+    config: stripTimestamps(cfg),
+  };
+  writeJson(STORAGE_KEYS.configByPrincipal, map);
+}
+
+export function loadCachedSchoolConfigForPrincipal(
+  principalId: string,
+  maxAgeMs = SCHOOL_CONFIG_CACHE_TTL_MS
+): SchoolConfig | null {
+  if (!principalId) return null;
+  const map = readJson<Record<string, CachedSchoolConfigEntry>>(STORAGE_KEYS.configByPrincipal, {});
+  const entry = map[principalId];
+  if (!entry?.config) return null;
+  if (maxAgeMs > 0 && Date.now() - entry.cachedAt > maxAgeMs) return null;
+  return entry.config;
+}
+
+export function invalidateSchoolConfigCacheForPrincipal(principalId: string): void {
+  if (!principalId) return;
+  const map = readJson<Record<string, CachedSchoolConfigEntry>>(STORAGE_KEYS.configByPrincipal, {});
+  if (map[principalId]) {
+    delete map[principalId];
+    writeJson(STORAGE_KEYS.configByPrincipal, map);
+  }
 }
 
 export function cacheClasses(classes: SchoolClass[]): void {

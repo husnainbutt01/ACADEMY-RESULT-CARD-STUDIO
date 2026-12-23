@@ -74,8 +74,15 @@ service cloud.firestore {
         get(/databases/$(database)/documents/classes/$(classId)).data.resultsLocked == false;
     }
 
+    function hasTokenEmail() {
+      return isSignedIn() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() >= 3;
+    }
+
     function isValidInviteForCurrentUser(inviteId, assignedClassIds, incomingData) {
       return isValidId(inviteId) &&
+        hasTokenEmail() &&
         exists(/databases/$(database)/documents/teacherInvites/$(inviteId)) &&
         get(/databases/$(database)/documents/teacherInvites/$(inviteId)).data.active == true &&
         get(/databases/$(database)/documents/teacherInvites/$(inviteId)).data.email == request.auth.token.email &&
@@ -351,6 +358,7 @@ service cloud.firestore {
           isWebsiteOwner() ||
           (isPrincipal() && incoming().role == 'teacher' && incoming().principalId == request.auth.uid) ||
           (request.auth.uid == userId &&
+            hasTokenEmail() &&
             incoming().email == request.auth.token.email && (
               (isWebsiteOwner() && incoming().role == 'principal' && incoming().principalId == userId) ||
               ('inviteId' in incoming() && incoming().role == 'teacher' &&
@@ -396,16 +404,16 @@ service cloud.firestore {
       );
     }
 
-    // 4. Teacher Invites (strictly scoped by principalId)
+    // 4. Teacher Invites (strictly scoped by school tenant principalId)
     match /teacherInvites/{inviteId} {
       allow get: if isValidId(inviteId) && isSignedIn() && (
         isWebsiteOwner() ||
         (isPrincipal() && (resource == null || resource.data.principalId == request.auth.uid)) ||
-        (resource != null && resource.data.email == request.auth.token.email)
+        (hasTokenEmail() && resource != null && resource.data.email == request.auth.token.email)
       );
       allow list: if isWebsiteOwner() ||
         (isPrincipal() && resource.data.principalId == request.auth.uid) ||
-        (isSignedIn() && resource.data.email == request.auth.token.email);
+        (hasTokenEmail() && resource.data.email == request.auth.token.email);
 
       allow create: if isValidId(inviteId) &&
         isValidTeacherInvite(incoming()) &&

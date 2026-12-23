@@ -1289,6 +1289,9 @@ export default function App() {
             <img
               src={sanitizeLogoUrl(schoolConfig.logoDataUrl) || DEFAULT_CREST_PATH}
               alt="Logo"
+              width={32}
+              height={32}
+              decoding="async"
               referrerPolicy="no-referrer"
               className={`w-8 h-8 object-contain rounded-lg border bg-white p-0.5 shrink-0 ${
                 isDarkDashboard ? 'border-white/20' : 'border-slate-200'

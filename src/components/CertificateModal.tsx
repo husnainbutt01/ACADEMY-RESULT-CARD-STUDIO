@@ -511,6 +511,9 @@ export function CertificateModal({
                       <img
                         src={logoSrc}
                         alt="School Logo"
+                        width={80}
+                        height={80}
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className={`w-16 h-16 sm:w-20 sm:h-20 object-contain shrink-0 border ${theme.tableBorder} rounded bg-white p-1`}
                       />
@@ -759,6 +762,9 @@ export function CertificateModal({
                             <img
                               src={schoolConfig.teacherSignatureDataUrl}
                               alt="Class Teacher Signature"
+                              width={130}
+                              height={44}
+                              decoding="async"
                               className="max-h-11 max-w-[130px] object-contain mix-blend-multiply"
                             />
                           )}
@@ -774,6 +780,9 @@ export function CertificateModal({
                             <img
                               src={schoolConfig.schoolStampDataUrl}
                               alt="Official School Stamp"
+                              width={96}
+                              height={56}
+                              decoding="async"
                               className="max-h-14 max-w-[96px] object-contain mix-blend-multiply opacity-90"
                             />
                           )}
@@ -789,6 +798,9 @@ export function CertificateModal({
                             <img
                               src={schoolConfig.principalSignatureDataUrl}
                               alt="Principal Signature"
+                              width={130}
+                              height={44}
+                              decoding="async"
                               className="max-h-11 max-w-[130px] object-contain mix-blend-multiply"
                             />
                           )}

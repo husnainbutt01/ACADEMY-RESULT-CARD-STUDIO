@@ -179,36 +179,62 @@ async function compressImageForScan(file: File): Promise<{
       const img = new Image();
       img.onerror = () => reject(new Error('Invalid image file.'));
       img.onload = () => {
-        // 1600px natural-tone crisp image preserves faint pen/pencil marks while keeping uploads super fast
-        const maxDim = 1600;
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Canvas context unavailable.'));
-          return;
-        }
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        // Keep raw binary <= 2.8 MB so base64 (+33%) + JSON wrapper stays under Vercel's 4.5 MB body limit
-        const maxBytes = 2.8 * 1024 * 1024;
-        const attemptEncode = (mime: 'image/jpeg' | 'image/png' | 'image/webp', q: number) => {
+        // 1440px max side keeps handwritten marks sharp while dramatically shrinking upload size on slow networks
+        const drawScaled = (maxDim: number) => {
+          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return null;
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          return canvas;
+        };
+
+        const attemptEncode = (
+          canvas: HTMLCanvasElement,
+          mime: 'image/jpeg' | 'image/png' | 'image/webp',
+          q: number
+        ) => {
           const url = canvas.toDataURL(mime, q);
           const b64 = url.split(',')[1] || '';
           const bytes = Math.floor((b64.length * 3) / 4);
-          return { dataUrl: url, base64: b64, mimeType: mime, bytes, sizeKb: Math.round(bytes / 1024) };
+          return {
+            dataUrl: url,
+            base64: b64,
+            mimeType: mime,
+            bytes,
+            sizeKb: Math.round(bytes / 1024),
+          };
         };
 
-        let encoded = attemptEncode(outputMime, 0.85);
-        if (encoded.bytes > maxBytes) {
-          for (const q of [0.76, 0.66, 0.56, 0.46]) {
-            encoded = attemptEncode('image/jpeg', q);
-            if (encoded.bytes <= maxBytes) break;
+        const primaryCanvas = drawScaled(1440);
+        if (!primaryCanvas) {
+          reject(new Error('Canvas context unavailable.'));
+          return;
+        }
+
+        // Target <= 1.2 MB raw so base64 upload finishes fast even on slow connections and stays well under Vercel's 4.5 MB limit
+        const targetBytes = 1.2 * 1024 * 1024;
+        let encoded = attemptEncode(primaryCanvas, outputMime, 0.8);
+        if (encoded.bytes > targetBytes) {
+          for (const q of [0.72, 0.62, 0.52]) {
+            encoded = attemptEncode(primaryCanvas, 'image/jpeg', q);
+            if (encoded.bytes <= targetBytes) break;
+          }
+        }
+        // If still over target (dense noisy scan), downscale once more to 1150px
+        if (encoded.bytes > targetBytes) {
+          const fallbackCanvas = drawScaled(1150);
+          if (fallbackCanvas) {
+            for (const q of [0.72, 0.62, 0.5]) {
+              encoded = attemptEncode(fallbackCanvas, 'image/jpeg', q);
+              if (encoded.bytes <= targetBytes) break;
+            }
           }
         }
         if (encoded.bytes > 3 * 1024 * 1024) {
@@ -241,9 +267,13 @@ async function rotateDataUrl90(
     const img = new Image();
     img.onerror = () => reject(new Error('Image rotate nahi ho saki.'));
     img.onload = () => {
+      const maxDim = 1440;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const drawW = Math.max(1, Math.round(img.width * scale));
+      const drawH = Math.max(1, Math.round(img.height * scale));
       const canvas = document.createElement('canvas');
-      canvas.width = img.height;
-      canvas.height = img.width;
+      canvas.width = drawH;
+      canvas.height = drawW;
       const ctx = canvas.getContext('2d');
       if (!ctx) {
         reject(new Error('Canvas context unavailable.'));
@@ -253,10 +283,12 @@ async function rotateDataUrl90(
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
       }
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       ctx.translate(canvas.width / 2, canvas.height / 2);
       ctx.rotate(Math.PI / 2);
-      ctx.drawImage(img, -img.width / 2, -img.height / 2);
-      const nextUrl = canvas.toDataURL(mimeType, mimeType === 'image/png' ? undefined : 0.9);
+      ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+      const nextUrl = canvas.toDataURL(mimeType, mimeType === 'image/png' ? undefined : 0.8);
       const base64 = nextUrl.split(',')[1] || '';
       const sizeKb = Math.round((base64.length * 3) / 4 / 1024);
       resolve({ dataUrl: nextUrl, base64, mimeType, sizeKb });
@@ -583,6 +615,8 @@ export function AIRegisterScanner({
   } | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const scanInFlightRef = useRef(false);
+  const saveInFlightRef = useRef(false);
 
   // Extraction & Preview State
   const [scanning, setScanning] = useState(false);
@@ -709,9 +743,10 @@ export function AIRegisterScanner({
   };
 
   const handleScanWithAI = async () => {
-    if (!selectedOption || !imagePreview || isLockedForUser) {
+    if (!selectedOption || !imagePreview || isLockedForUser || scanInFlightRef.current) {
       return;
     }
+    scanInFlightRef.current = true;
     setScanning(true);
     setScanError(null);
 
@@ -1018,6 +1053,7 @@ export function AIRegisterScanner({
     } catch (err) {
       setScanError(err instanceof Error ? err.message : 'Register scan karne mein error aaya.');
     } finally {
+      scanInFlightRef.current = false;
       setScanning(false);
     }
   };
@@ -1254,7 +1290,7 @@ export function AIRegisterScanner({
   );
 
   const handleSaveAllToClass = async () => {
-    if (!selectedOption || rows.length === 0 || isLockedForUser) return;
+    if (!selectedOption || rows.length === 0 || isLockedForUser || saveInFlightRef.current) return;
     if (activeSaveTargets.length === 0) {
       setScanError('Kam az kam ek round save karne ke liye map karein (sab Skip hain).');
       return;
@@ -1266,6 +1302,7 @@ export function AIRegisterScanner({
       return;
     }
 
+    saveInFlightRef.current = true;
     setSaving(true);
     setScanError(null);
     try {
@@ -1524,6 +1561,7 @@ export function AIRegisterScanner({
     } catch (err) {
       setScanError(err instanceof Error ? err.message : 'Results save karne mein error aaya.');
     } finally {
+      saveInFlightRef.current = false;
       setSaving(false);
     }
   };
@@ -1784,8 +1822,9 @@ export function AIRegisterScanner({
                 <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
                   <button
                     type="button"
-                    disabled={isLockedForUser}
+                    disabled={isLockedForUser || scanning || saving}
                     onClick={() => uploadInputRef.current?.click()}
+                    aria-label="Choose register photo from device"
                     className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl disabled:opacity-50"
                   >
                     <Upload className="w-4 h-4" />
@@ -1793,8 +1832,9 @@ export function AIRegisterScanner({
                   </button>
                   <button
                     type="button"
-                    disabled={isLockedForUser}
+                    disabled={isLockedForUser || scanning || saving}
                     onClick={() => cameraInputRef.current?.click()}
+                    aria-label="Take register photo using camera"
                     className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl disabled:opacity-50"
                   >
                     <Camera className="w-4 h-4" />
@@ -1807,18 +1847,23 @@ export function AIRegisterScanner({
                 <div className="relative w-full md:w-64 h-44 rounded-xl overflow-hidden border border-slate-200 bg-white shrink-0">
                   <img
                     src={imagePreview.dataUrl}
-                    alt="Register preview"
+                    alt="Uploaded handwritten register preview"
+                    width={256}
+                    height={176}
+                    loading="lazy"
+                    decoding="async"
                     className="w-full h-full object-contain"
                   />
                   <button
                     type="button"
+                    disabled={scanning || rotating || saving}
                     onClick={() => {
                       setImagePreview(null);
                       resetScanState(false);
                       setScanError(null);
                     }}
-                    aria-label="Remove image"
-                    className="absolute top-2 right-2 w-7 h-7 rounded-full bg-slate-900/80 text-white hover:bg-slate-900 flex items-center justify-center"
+                    aria-label="Remove uploaded register image"
+                    className="absolute top-2 right-2 w-7 h-7 rounded-full bg-slate-900/80 text-white hover:bg-slate-900 flex items-center justify-center disabled:opacity-40"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -1826,17 +1871,19 @@ export function AIRegisterScanner({
                 <div className="flex-1 space-y-3 min-w-0">
                   <div>
                     <p className="text-sm font-bold text-slate-900 truncate">{imagePreview.name}</p>
-                    <p className="text-xs text-slate-500">
-                      {imagePreview.mimeType.replace('image/', '').toUpperCase()} · {imagePreview.sizeKb} KB · Auto clarity &amp; fast AI verification
+                    <p className="text-xs text-slate-600">
+                      {imagePreview.mimeType.replace('image/', '').toUpperCase()} · {imagePreview.sizeKb} KB · Auto-compressed for fast upload
                     </p>
                   </div>
 
                   <div className="flex flex-wrap gap-2.5">
                     <button
                       type="button"
-                      disabled={scanning || rotating || isLockedForUser}
+                      disabled={scanning || rotating || saving || isLockedForUser}
+                      aria-busy={scanning}
+                      aria-label="Scan register photo with AI"
                       onClick={handleScanWithAI}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white rounded-xl shadow-md hover:opacity-95 disabled:opacity-60"
+                      className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white rounded-xl shadow-md hover:opacity-95 disabled:opacity-60 disabled:cursor-not-allowed"
                       style={{
                         background: 'linear-gradient(135deg, #39d24a 0%, #08b93a 100%)',
                       }}
@@ -1855,7 +1902,8 @@ export function AIRegisterScanner({
                     </button>
                     <button
                       type="button"
-                      disabled={scanning || rotating}
+                      disabled={scanning || rotating || saving}
+                      aria-label="Rotate register photo 90 degrees clockwise"
                       onClick={handleRotateImage}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-bold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl disabled:opacity-50"
                       title="Rotate photo 90° clockwise"
@@ -1865,20 +1913,46 @@ export function AIRegisterScanner({
                     </button>
                     <button
                       type="button"
-                      disabled={scanning || rotating}
+                      disabled={scanning || rotating || saving}
+                      aria-label="Replace register photo"
                       onClick={() => uploadInputRef.current?.click()}
                       className="px-4 py-2.5 text-xs font-bold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl disabled:opacity-50"
                     >
                       Replace Photo
                     </button>
                   </div>
+
+                  {scanning && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className="pt-1 space-y-1.5 max-w-md"
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-emerald-800">
+                        <span>Reading handwritten marks &amp; verifying totals...</span>
+                        <span className="font-mono-num">{scanElapsedSec.toFixed(1)}s</span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-emerald-100 overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-600 rounded-full transition-all duration-300"
+                          style={{
+                            width: `${Math.min(92, Math.max(12, Math.round(scanElapsedSec * 9)))}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
           </div>
 
           {scanError && (
-            <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs font-semibold text-red-700 flex items-start gap-2">
+            <div
+              role="alert"
+              aria-live="assertive"
+              className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs font-semibold text-red-700 flex items-start gap-2"
+            >
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{scanError}</span>
             </div>
@@ -2536,15 +2610,17 @@ export function AIRegisterScanner({
 
             <button
               type="button"
+              aria-busy={saving}
               disabled={
                 saving ||
+                scanning ||
                 isLockedForUser ||
                 rows.length === 0 ||
                 activeSaveTargets.length === 0 ||
                 duplicateMappedRoundIds.size > 0
               }
               onClick={handleSaveAllToClass}
-              className="inline-flex items-center gap-2 px-6 py-2.5 text-sm font-bold text-white rounded-xl shadow-md hover:opacity-95 disabled:opacity-50"
+              className="inline-flex items-center gap-2 px-6 py-2.5 text-sm font-bold text-white rounded-xl shadow-md hover:opacity-95 disabled:opacity-50 disabled:cursor-not-allowed"
               style={{
                 background: 'linear-gradient(135deg, #39d24a 0%, #08b93a 100%)',
               }}

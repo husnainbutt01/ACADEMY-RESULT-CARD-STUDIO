@@ -237,6 +237,10 @@ export function AuthGate({
             <img
               src={DEFAULT_CREST_PATH}
               alt="School Crest"
+              width={56}
+              height={56}
+              loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
               className="w-14 h-14 object-contain rounded-2xl border border-slate-200 bg-white p-1"
             />
@@ -754,6 +758,10 @@ export function AuthGate({
               <img
                 src={PACKAGE_PLAN_IMAGE}
                 alt="Result Studio Package Plans: Starter Rs. 3,000/1 Month, Term Pro Rs. 7,500/3 Months, Premium Rs. 18,000/1 Year"
+                width={520}
+                height={693}
+                loading="lazy"
+                decoding="async"
                 className="w-full max-w-[520px] max-h-[68vh] object-contain rounded-2xl border border-slate-200 shadow-md"
               />
 

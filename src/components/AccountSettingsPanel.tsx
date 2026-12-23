@@ -579,6 +579,10 @@ export function AccountSettingsPanel({
                   <img
                     src={previewLogo}
                     alt="Academy Logo Preview"
+                    width={80}
+                    height={80}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     className="w-16 h-16 sm:w-20 sm:h-20 object-contain border border-slate-200 rounded bg-white p-1 shrink-0"
                   />
@@ -616,6 +620,10 @@ export function AccountSettingsPanel({
                         <img
                           src={form.teacherSignatureDataUrl}
                           alt="Teacher Signature"
+                          width={120}
+                          height={40}
+                          loading="lazy"
+                          decoding="async"
                           className="max-h-10 max-w-full object-contain mix-blend-multiply"
                         />
                       )}
@@ -630,6 +638,10 @@ export function AccountSettingsPanel({
                         <img
                           src={form.schoolStampDataUrl}
                           alt="School Stamp"
+                          width={72}
+                          height={48}
+                          loading="lazy"
+                          decoding="async"
                           className="max-h-12 max-w-[72px] object-contain opacity-90 mix-blend-multiply"
                         />
                       )}
@@ -644,6 +656,10 @@ export function AccountSettingsPanel({
                         <img
                           src={form.principalSignatureDataUrl}
                           alt="Principal Signature"
+                          width={120}
+                          height={40}
+                          loading="lazy"
+                          decoding="async"
                           className="max-h-10 max-w-full object-contain mix-blend-multiply"
                         />
                       )}
@@ -1070,6 +1086,10 @@ export function AccountSettingsPanel({
                     <img
                       src={value}
                       alt={slot.title}
+                      width={160}
+                      height={80}
+                      loading="lazy"
+                      decoding="async"
                       className="max-h-20 max-w-full object-contain mix-blend-multiply"
                     />
                   ) : (
@@ -1153,6 +1173,10 @@ export function AccountSettingsPanel({
             <img
               src={previewLogo}
               alt="School Logo"
+              width={96}
+              height={96}
+              loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
               className="w-24 h-24 object-contain border border-slate-200 rounded-xl bg-white p-2 mb-4"
             />
