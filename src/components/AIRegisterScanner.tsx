@@ -195,7 +195,8 @@ async function compressImageForScan(file: File): Promise<{
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const maxBytes = 4.4 * 1024 * 1024;
+        // Keep raw binary <= 2.8 MB so base64 (+33%) + JSON wrapper stays under Vercel's 4.5 MB body limit
+        const maxBytes = 2.8 * 1024 * 1024;
         const attemptEncode = (mime: 'image/jpeg' | 'image/png' | 'image/webp', q: number) => {
           const url = canvas.toDataURL(mime, q);
           const b64 = url.split(',')[1] || '';
@@ -203,15 +204,15 @@ async function compressImageForScan(file: File): Promise<{
           return { dataUrl: url, base64: b64, mimeType: mime, bytes, sizeKb: Math.round(bytes / 1024) };
         };
 
-        let encoded = attemptEncode(outputMime, 0.88);
+        let encoded = attemptEncode(outputMime, 0.85);
         if (encoded.bytes > maxBytes) {
-          for (const q of [0.8, 0.7, 0.6]) {
+          for (const q of [0.76, 0.66, 0.56, 0.46]) {
             encoded = attemptEncode('image/jpeg', q);
             if (encoded.bytes <= maxBytes) break;
           }
         }
-        if (encoded.bytes > 5 * 1024 * 1024) {
-          reject(new Error('Image 5 MB limit se bari hai. Chhoti ya crop ki hui photo upload karein.'));
+        if (encoded.bytes > 3 * 1024 * 1024) {
+          reject(new Error('Image 3 MB limit se bari hai. Chhoti ya crop ki hui photo upload karein.'));
           return;
         }
         resolve({
@@ -756,7 +757,8 @@ export function AIRegisterScanner({
         }),
       });
 
-      const data = (await resp.json()) as {
+      const rawResponseText = await resp.text();
+      type ScanApiResponse = {
         error?: string;
         sheetType?: 'class_register' | 'single_student_card';
         auditChecks?: string[];
@@ -792,8 +794,46 @@ export function AIRegisterScanner({
         }>;
       };
 
+      let data: ScanApiResponse | null = null;
+      if (rawResponseText.trim()) {
+        try {
+          data = JSON.parse(rawResponseText) as ScanApiResponse;
+        } catch {
+          data = null;
+        }
+      }
+
       if (!resp.ok) {
-        throw new Error(data.error || `Scan failed (${resp.status}).`);
+        const snippet = rawResponseText.replace(/\s+/g, ' ').trim().slice(0, 180);
+        if (resp.status === 404) {
+          throw new Error(
+            data?.error ||
+              'Scan API route (/api/scan-register) server par nahi mila (404). Latest deployment redeploy karein.'
+          );
+        }
+        if (resp.status === 413) {
+          throw new Error(
+            data?.error || 'Photo size zyada bara hai (413). Chhoti ya crop ki hui photo upload karein.'
+          );
+        }
+        if (resp.status === 504) {
+          throw new Error(
+            data?.error || 'Server timeout ho gaya (504). Saaf aur crop ki hui photo dobara scan karein.'
+          );
+        }
+        throw new Error(
+          data?.error ||
+            (snippet ? `Server error (${resp.status}): ${snippet}` : `Scan failed (${resp.status}).`)
+        );
+      }
+
+      if (!data) {
+        const snippet = rawResponseText.replace(/\s+/g, ' ').trim().slice(0, 160);
+        throw new Error(
+          snippet
+            ? `Server ne valid JSON response nahi diya: ${snippet}`
+            : 'Server ne khali response diya. Dobara koshish karein.'
+        );
       }
 
       const extracted = Array.isArray(data.students) ? data.students : [];
