@@ -697,7 +697,7 @@ export function AuthGate({
           About Result Studio
         </h2>
         <p className="text-sm text-slate-600 leading-relaxed mb-4">
-          <strong>Result Studio</strong> is a free online academic result card and marksheet generator built for schools, academies, and teachers. Enter class marks manually or scan handwritten register pages to instantly generate structured <strong>Monthly Student Personal Report</strong> sheets, calculate percentages, grades, and class positions automatically, and print crisp A4 PDF report cards with no watermarks or browser headers.
+          <strong>Result Studio</strong> is a professional, subscription-based academic result card and marksheet platform built for schools, academies, and teachers. Enter class marks manually or scan handwritten register pages to instantly generate structured <strong>Monthly Student Personal Report</strong> sheets, calculate percentages, grades, and class positions automatically, and print crisp A4 PDF report cards with no watermarks or browser headers. Paid plans start from <strong>Rs. 3,000/month</strong> (with a 3-day free trial available).
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
           <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4">
