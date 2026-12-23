@@ -179,18 +179,6 @@ export function AuthGate({
     await signOut(auth);
   };
 
-  if (firebaseLoading) {
-    return (
-      <div className="min-h-screen bg-[#f4f6fa] flex items-center justify-center p-6">
-        <div className="w-full max-w-md bg-white border border-slate-200 rounded-3xl p-8 text-center shadow-sm">
-          <div className="grad-method1 w-14 h-14 rounded-2xl mx-auto mb-4 animate-pulse" />
-          <div className="h-5 w-48 bg-slate-100 rounded-lg mx-auto mb-2 animate-pulse" />
-          <div className="h-4 w-64 bg-slate-100 rounded-lg mx-auto animate-pulse" />
-        </div>
-      </div>
-    );
-  }
-
   // Account manually deactivated or expired by days limit
   if (staffUser && (isStaffAccountDeactivated(staffUser) || isStaffAccountExpired(staffUser))) {
     const expired = isStaffAccountExpired(staffUser);
@@ -323,11 +311,11 @@ export function AuthGate({
   }
 
   return (
-    <div className="min-h-screen bg-white flex flex-col items-center justify-center p-4 sm:p-6 gap-6">
-      <div className="w-full max-w-[920px] bg-white border border-slate-200/80 rounded-[20px] overflow-hidden shadow-[0_24px_70px_-20px_rgba(24,19,68,0.28)] grid grid-cols-1 md:grid-cols-2 items-stretch">
+    <div className="min-h-screen w-full bg-white flex flex-col items-center justify-center p-4 sm:p-6 gap-6">
+      <div className="w-full max-w-[920px] min-h-[820px] md:min-h-[540px] bg-white border border-slate-200/80 rounded-[20px] overflow-hidden shadow-[0_24px_70px_-20px_rgba(24,19,68,0.28)] grid grid-cols-1 md:grid-cols-2 items-stretch">
         {/* Left Deep Navy-to-Violet Brand Panel */}
         <div
-          className="relative overflow-hidden text-white p-8 sm:p-10 md:p-11 flex flex-col justify-between min-h-[380px] md:min-h-[500px]"
+          className="relative overflow-hidden text-white p-8 sm:p-10 md:p-11 flex flex-col justify-between min-h-[390px] md:min-h-[540px]"
           style={{
             background: 'linear-gradient(145deg, #0b1228 0%, #17163b 48%, #2e1561 100%)',
           }}
@@ -359,9 +347,11 @@ export function AuthGate({
           />
 
           {/* Top Brand Lockup */}
-          <div className="relative z-10 flex items-center gap-3">
+          <div className="relative z-10 flex items-center gap-3 min-h-[40px]">
             <svg
               viewBox="0 0 40 40"
+              width="40"
+              height="40"
               className="w-10 h-10 shrink-0"
               aria-hidden="true"
               fill="none"
@@ -392,14 +382,14 @@ export function AuthGate({
               <rect x="18" y="22.5" width="4" height="11.5" rx="1.2" fill="url(#rsBarGrad)" />
               <rect x="25" y="19" width="4" height="15" rx="1.2" fill="url(#rsBarGrad)" />
             </svg>
-            <h1 className="text-[1.4rem] font-extrabold tracking-tight text-white">
+            <h1 className="text-[1.4rem] leading-8 font-extrabold tracking-tight text-white">
               Result Studio
             </h1>
           </div>
 
           {/* Center Value Proposition */}
           <div className="relative z-10 my-10">
-            <h2 className="text-[1.75rem] sm:text-[1.95rem] font-extrabold tracking-tight leading-[1.2] text-white mb-7 [text-wrap:balance]">
+            <h2 className="text-[1.75rem] sm:text-[1.95rem] font-extrabold tracking-tight leading-[1.2] text-white mb-7 min-h-[76px] [text-wrap:balance]">
               Smart Result Management for Schools &amp; Academies
             </h2>
 
@@ -442,17 +432,17 @@ export function AuthGate({
         </div>
 
         {/* Right Pure White Login Panel */}
-        <div className="bg-white p-8 sm:p-10 md:p-11 flex flex-col justify-center">
-          <div className="flex items-start justify-between gap-3 mb-6">
-            <div>
-              <h2 className="text-[1.7rem] font-extrabold tracking-tight text-black leading-tight">
+        <div className="bg-white p-8 sm:p-10 md:p-11 flex flex-col justify-center min-h-[430px] md:min-h-[540px]">
+          <div className="flex items-start justify-between gap-3 mb-6 min-h-[60px]">
+            <div className="min-w-0 flex-1">
+              <h2 className="text-[1.7rem] font-extrabold tracking-tight text-black leading-[1.25] min-h-[34px]">
                 {mode === 'login'
                   ? 'Welcome Back'
                   : mode === 'signup'
                     ? 'Start Free Trial'
                     : 'Reset Password'}
               </h2>
-              <p className="text-sm text-slate-500 mt-1">
+              <p className="text-sm text-slate-500 mt-1 leading-5 min-h-[20px]">
                 {mode === 'login'
                   ? 'Sign in to your school or academy dashboard'
                   : mode === 'signup'
@@ -460,7 +450,9 @@ export function AuthGate({
                     : 'Enter your email to receive a password reset link'}
               </p>
             </div>
-            <PWAInstallButton />
+            <div className="min-w-[108px] h-[32px] shrink-0 flex items-center justify-end">
+              <PWAInstallButton />
+            </div>
           </div>
 
           {!isOnline && (
@@ -615,26 +607,28 @@ export function AuthGate({
 
             <button
               type="submit"
-              disabled={busy || !isOnline}
-              className="w-full inline-flex items-center justify-center gap-2 px-6 py-3 text-sm font-bold text-white rounded-lg shadow-[0_10px_24px_-8px_rgba(109,40,217,0.55)] hover:opacity-95 transition-opacity disabled:opacity-50"
+              disabled={busy || !isOnline || firebaseLoading}
+              className="w-full h-[46px] inline-flex items-center justify-center gap-2 px-6 text-sm font-bold text-white rounded-lg shadow-[0_10px_24px_-8px_rgba(109,40,217,0.55)] hover:opacity-95 transition-opacity disabled:opacity-50"
               style={{
                 background: 'linear-gradient(90deg, #4f46e5 0%, #7c3aed 100%)',
               }}
             >
               {mode === 'signup' ? (
-                <UserPlus className="w-4 h-4" />
+                <UserPlus className="w-4 h-4 shrink-0" />
               ) : mode === 'reset' ? (
-                <KeyRound className="w-4 h-4" />
+                <KeyRound className="w-4 h-4 shrink-0" />
               ) : null}
-              {busy
-                ? 'Please wait...'
-                : !isOnline
-                  ? 'Internet Required for Login'
-                  : mode === 'login'
-                    ? 'Sign In to Dashboard'
-                    : mode === 'signup'
-                      ? 'Create Account'
-                      : 'Send Reset Link'}
+              {firebaseLoading
+                ? 'Checking session...'
+                : busy
+                  ? 'Please wait...'
+                  : !isOnline
+                    ? 'Internet Required for Login'
+                    : mode === 'login'
+                      ? 'Sign In to Dashboard'
+                      : mode === 'signup'
+                        ? 'Create Account'
+                        : 'Send Reset Link'}
             </button>
           </form>
 
@@ -688,7 +682,7 @@ export function AuthGate({
       {/* SEO-friendly About Result Studio Section */}
       <section
         aria-labelledby="about-result-studio"
-        className="w-full max-w-[920px] bg-white border border-slate-200/80 rounded-[20px] p-6 sm:p-8 shadow-sm"
+        className="w-full max-w-[920px] min-h-[215px] bg-white border border-slate-200/80 rounded-[20px] p-6 sm:p-8 shadow-sm"
       >
         <h2
           id="about-result-studio"

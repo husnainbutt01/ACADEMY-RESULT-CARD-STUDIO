@@ -1,0 +1,21 @@
+# Result Studio
+
+> Smart Result Management System for Schools & Academies in Pakistan.
+
+## Features
+
+- AI Handwritten Register Scanner: Scan handwritten teacher registers to extract student marks automatically.
+- Automated Marksheets & Result Cards: Instant percentage, grade, and class position calculation.
+- Custom School Branding: Add school logo and name for print-ready PDFs.
+
+## Pricing
+
+- 1 Month Plan: Rs. 3,000
+- 3 Months Plan: Rs. 7,500
+- 1 Year Plan: Rs. 18,000
+- Free Trial: 3-Day Free Trial available at https://resultstudio.dpdns.org/
+
+## Official Website
+
+- Website: https://resultstudio.dpdns.org/
+- Sitemap: https://resultstudio.dpdns.org/sitemap.xml
