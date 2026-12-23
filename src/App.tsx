@@ -1264,31 +1264,21 @@ export default function App() {
   const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
   const isResultWorkspace =
     activeTab === 'marksheet' || activeTab === 'cards' || activeTab === 'analytics';
-  const isDarkDashboard = true;
+  const isDarkDashboard = false;
 
   return (
-    <div
-      className={`min-h-screen transition-colors duration-200 ${
-        isDarkDashboard ? 'bg-[#040507] text-white' : 'bg-[#f4f6fa] text-slate-900'
-      }`}
-    >
-      {/* Subtle cohesive top accent bar echoing the 6 dashboard cards */}
+    <div className="min-h-screen bg-white text-black transition-colors duration-200">
+      {/* Colorful top accent bar echoing the 6 vibrant dashboard cards */}
       <div
         aria-hidden="true"
         className="no-print h-1 w-full"
         style={{
           background:
-            'linear-gradient(90deg, #4b8bff 0%, #39d24a 25%, #ff9d00 45%, #8b00ff 65%, #00a896 82%, #ff2e2e 100%)',
+            'linear-gradient(90deg, #4b8bff 0%, #2ccb46 25%, #ff9800 45%, #9333ea 65%, #0299a8 82%, #ff2e4c 100%)',
         }}
       />
       {/* Clean Top Bar */}
-      <header
-        className={`no-print backdrop-blur-sm border-b px-4 sm:px-6 py-3 sticky top-0 z-30 transition-colors duration-200 ${
-          isDarkDashboard
-            ? 'bg-[#080a0f]/95 border-white/10 shadow-[0_2px_20px_-6px_rgba(0,0,0,0.85)]'
-            : 'bg-white/95 border-slate-200/80 shadow-[0_2px_12px_-6px_rgba(15,23,42,0.08)]'
-        }`}
-      >
+      <header className="no-print bg-white/95 backdrop-blur-sm border-b border-slate-200 px-4 sm:px-6 py-3 sticky top-0 z-30 transition-colors duration-200 shadow-xs">
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-4 sm:gap-8">
           {/* Brand Button -> Home Dashboard (5 quick taps opens Hidden Admin Panel) */}
           <button

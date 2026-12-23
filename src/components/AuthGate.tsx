@@ -1,29 +1,28 @@
 import {
+  browserLocalPersistence,
+  browserSessionPersistence,
   createUserWithEmailAndPassword,
   sendEmailVerification,
   sendPasswordResetEmail,
+  setPersistence,
   signInWithEmailAndPassword,
   signOut,
   updateProfile,
 } from 'firebase/auth';
 import {
   AlertTriangle,
+  Check,
   Eye,
   EyeOff,
-  FileText,
   KeyRound,
   Lock,
-  LogIn,
   LogOut,
   Mail,
   MessageCircle,
   Phone,
   RefreshCw,
-  ShieldCheck,
   Sparkles,
-  UserCheck,
   UserPlus,
-  Wifi,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -89,6 +88,7 @@ export function AuthGate({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [keepSignedIn, setKeepSignedIn] = useState(true);
 
   const [busy, setBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -111,6 +111,10 @@ export function AuthGate({
     try {
       const cleanEmail = email.trim().toLowerCase();
       if (mode === 'login') {
+        await setPersistence(
+          auth,
+          keepSignedIn ? browserLocalPersistence : browserSessionPersistence
+        );
         await signInWithEmailAndPassword(auth, cleanEmail, password);
       } else if (mode === 'signup') {
         if (password.length < 6) {
@@ -118,6 +122,10 @@ export function AuthGate({
           setBusy(false);
           return;
         }
+        await setPersistence(
+          auth,
+          keepSignedIn ? browserLocalPersistence : browserSessionPersistence
+        );
         const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
         if (fullName.trim()) {
           await updateProfile(cred.user, { displayName: fullName.trim().slice(0, 80) });
@@ -315,175 +323,179 @@ export function AuthGate({
   }
 
   return (
-    <div className="min-h-screen bg-[#f4f6fa] flex flex-col items-center justify-center p-4 sm:p-6 gap-6">
-      <div className="w-full max-w-5xl bg-white border border-slate-200/80 rounded-3xl overflow-hidden shadow-[0_24px_60px_-20px_rgba(30,41,59,0.16)] grid grid-cols-1 md:grid-cols-12 items-stretch">
-        {/* Left Vibrant Hero Panel */}
+    <div className="min-h-screen bg-white flex flex-col items-center justify-center p-4 sm:p-6 gap-6">
+      <div className="w-full max-w-[920px] bg-white border border-slate-200/80 rounded-[20px] overflow-hidden shadow-[0_24px_70px_-20px_rgba(24,19,68,0.28)] grid grid-cols-1 md:grid-cols-2 items-stretch">
+        {/* Left Deep Navy-to-Violet Brand Panel */}
         <div
-          className="md:col-span-5 relative overflow-hidden text-white p-8 sm:p-10 flex flex-col justify-between"
+          className="relative overflow-hidden text-white p-8 sm:p-10 md:p-11 flex flex-col justify-between min-h-[380px] md:min-h-[500px]"
           style={{
-            background: 'linear-gradient(145deg, #4b8bff 0%, #3d5af1 48%, #7b2cff 100%)',
+            background: 'linear-gradient(145deg, #0b1228 0%, #17163b 48%, #2e1561 100%)',
           }}
         >
+          {/* Subtle Glowing Grid Backdrop */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -top-20 -right-20 w-64 h-64 rounded-full bg-white/15"
+            className="pointer-events-none absolute inset-0 opacity-60"
+            style={{
+              backgroundImage:
+                'linear-gradient(to right, rgba(139,92,246,0.16) 1px, transparent 1px), linear-gradient(to bottom, rgba(139,92,246,0.16) 1px, transparent 1px)',
+              backgroundSize: '42px 42px',
+              maskImage:
+                'radial-gradient(circle at 88% 12%, black 0%, transparent 55%), radial-gradient(circle at 12% 92%, black 0%, transparent 45%)',
+              WebkitMaskImage:
+                'radial-gradient(circle at 88% 12%, black 0%, transparent 55%), radial-gradient(circle at 12% 92%, black 0%, transparent 45%)',
+            }}
+          />
+          {/* Soft Ambient Glows */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-16 -right-16 w-64 h-64 rounded-full opacity-30 blur-3xl"
+            style={{ background: 'radial-gradient(circle, #7c3aed 0%, transparent 70%)' }}
           />
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -bottom-16 -left-16 w-52 h-52 rounded-full bg-white/10"
+            className="pointer-events-none absolute -bottom-16 -left-12 w-52 h-52 rounded-full opacity-25 blur-3xl"
+            style={{ background: 'radial-gradient(circle, #2dd4bf 0%, transparent 70%)' }}
           />
 
-          <div className="relative z-10">
-            <div className="w-16 h-16 bg-white rounded-2xl p-1.5 shadow-md mb-6">
-              <img
-                src={DEFAULT_CREST_PATH}
-                alt="School Crest"
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-contain rounded-xl"
+          {/* Top Brand Lockup */}
+          <div className="relative z-10 flex items-center gap-3">
+            <svg
+              viewBox="0 0 40 40"
+              className="w-10 h-10 shrink-0"
+              aria-hidden="true"
+              fill="none"
+            >
+              <defs>
+                <linearGradient id="rsCapGrad" x1="0" y1="0" x2="40" y2="30" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#38bdf8" />
+                  <stop offset="50%" stopColor="#818cf8" />
+                  <stop offset="100%" stopColor="#a855f7" />
+                </linearGradient>
+                <linearGradient id="rsBarGrad" x1="10" y1="20" x2="30" y2="36" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#6366f1" />
+                  <stop offset="100%" stopColor="#c084fc" />
+                </linearGradient>
+              </defs>
+              <path
+                d="M20 6L4 14L20 22L36 14L20 6Z"
+                fill="url(#rsCapGrad)"
               />
-            </div>
-
-            <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight leading-tight mb-1.5">
+              <path
+                d="M34 15.5V24"
+                stroke="#38bdf8"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+              />
+              <circle cx="34" cy="25.5" r="2" fill="#38bdf8" />
+              <rect x="11" y="26" width="4" height="8" rx="1.2" fill="url(#rsBarGrad)" />
+              <rect x="18" y="22.5" width="4" height="11.5" rx="1.2" fill="url(#rsBarGrad)" />
+              <rect x="25" y="19" width="4" height="15" rx="1.2" fill="url(#rsBarGrad)" />
+            </svg>
+            <h1 className="text-[1.4rem] font-extrabold tracking-tight text-white">
               Result Studio
             </h1>
-            <p className="text-sm font-semibold text-white/95 mb-3">
-              Academic Result Card &amp; Marksheet Maker
-            </p>
-            <p className="text-sm text-white/90 leading-relaxed">
-              Multi-round marksheets, auto grades &amp; positions, Top 3 toppers list, aur clean A4 Print / PDF studio — online aur offline dono.
-            </p>
           </div>
 
-          <div className="relative z-10 pt-8 mt-8 border-t border-white/20 space-y-3.5 text-xs text-white/95">
-            <div className="flex items-start gap-3">
-              <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
-                <FileText className="w-4 h-4" />
-              </div>
-              <div>
-                <p className="font-bold">Vibrant Dashboard &amp; Class Grid</p>
-                <p className="text-white/80">Ek click mein class select karein aur result editor kholein</p>
-              </div>
-            </div>
-            <div className="flex items-start gap-3">
-              <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
-                <ShieldCheck className="w-4 h-4" />
-              </div>
-              <div>
-                <p className="font-bold">Email &amp; Password Security</p>
-                <p className="text-white/80">Har account days limit ke sath server par protected hai</p>
-              </div>
-            </div>
-            <div className="flex items-start gap-3">
-              <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
-                <UserCheck className="w-4 h-4" />
-              </div>
-              <div>
-                <p className="font-bold">Offline Support Built-In</p>
-                <p className="text-white/80">Internet band hone par bhi kaam aur print/PDF save chalta rahe</p>
-              </div>
+          {/* Center Value Proposition */}
+          <div className="relative z-10 my-10">
+            <h2 className="text-[1.75rem] sm:text-[1.95rem] font-extrabold tracking-tight leading-[1.2] text-white mb-7 [text-wrap:balance]">
+              Smart Result Management for Schools &amp; Academies
+            </h2>
+
+            <ul className="space-y-4 text-sm text-white/95 font-medium">
+              <li className="flex items-center gap-3">
+                <span className="w-5 h-5 rounded-full bg-emerald-500 text-white flex items-center justify-center shrink-0">
+                  <Check className="w-3.5 h-3.5 stroke-[3]" />
+                </span>
+                <span>AI Handwritten Register Scanner</span>
+              </li>
+              <li className="flex items-center gap-3">
+                <span className="w-5 h-5 rounded-full bg-emerald-500 text-white flex items-center justify-center shrink-0">
+                  <Check className="w-3.5 h-3.5 stroke-[3]" />
+                </span>
+                <span>Instant Marksheets &amp; Class Positions</span>
+              </li>
+              <li className="flex items-center gap-3">
+                <span className="w-5 h-5 rounded-full bg-emerald-500 text-white flex items-center justify-center shrink-0">
+                  <Check className="w-3.5 h-3.5 stroke-[3]" />
+                </span>
+                <span>Custom School Logo &amp; Print-Ready PDFs</span>
+              </li>
+            </ul>
+          </div>
+
+          {/* Bottom Domain & Trial Strip */}
+          <div className="relative z-10 flex items-center">
+            <div className="inline-flex flex-wrap items-center gap-2.5 px-3.5 py-2 rounded-lg border border-white/15 bg-white/[0.06] text-xs font-medium text-white/90">
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-400' : 'bg-amber-400'}`}
+                />
+                <span>resultstudio.dpdns.org</span>
+              </span>
+              <span className="text-white/30" aria-hidden="true">|</span>
+              <span>3-Day Free Trial</span>
             </div>
           </div>
         </div>
 
-        {/* Right Crisp White Email/Password Login Panel */}
-        <div className="md:col-span-7 p-8 sm:p-11 flex flex-col justify-center">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
-            <span
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold ${
-                isOnline
-                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                  : 'bg-amber-50 text-amber-800 border border-amber-200'
-              }`}
-            >
-              {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-              {isOnline ? 'Online · HTTPS Encrypted' : 'Offline · Device Cache Ready'}
-            </span>
+        {/* Right Pure White Login Panel */}
+        <div className="bg-white p-8 sm:p-10 md:p-11 flex flex-col justify-center">
+          <div className="flex items-start justify-between gap-3 mb-6">
+            <div>
+              <h2 className="text-[1.7rem] font-extrabold tracking-tight text-black leading-tight">
+                {mode === 'login'
+                  ? 'Welcome Back'
+                  : mode === 'signup'
+                    ? 'Start Free Trial'
+                    : 'Reset Password'}
+              </h2>
+              <p className="text-sm text-slate-500 mt-1">
+                {mode === 'login'
+                  ? 'Sign in to your school or academy dashboard'
+                  : mode === 'signup'
+                    ? 'Create your school or academy account'
+                    : 'Enter your email to receive a password reset link'}
+              </p>
+            </div>
             <PWAInstallButton />
           </div>
 
-          <div className="mb-5">
-            <p className="text-xs font-semibold text-[#3d5af1] mb-1">
-              Internal School Portal · Print &amp; PDF Only
-            </p>
-            <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900">
-              {mode === 'login'
-                ? 'Email & Password Sign In'
-                : mode === 'signup'
-                  ? 'Create Staff Account'
-                  : 'Reset Password'}
-            </h2>
-          </div>
-
-          {/* Segmented Mode Tabs */}
-          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl mb-5 w-fit text-xs font-bold">
-            <button
-              type="button"
-              onClick={() => {
-                setMode('login');
-                setAuthError(null);
-                setAuthInfo(null);
-              }}
-              className={`px-3.5 py-1.5 rounded-lg transition-colors ${
-                mode === 'login' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
-              }`}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode('signup');
-                setAuthError(null);
-                setAuthInfo(null);
-              }}
-              className={`px-3.5 py-1.5 rounded-lg transition-colors ${
-                mode === 'signup' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
-              }`}
-            >
-              Sign Up
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode('reset');
-                setAuthError(null);
-                setAuthInfo(null);
-              }}
-              className={`px-3.5 py-1.5 rounded-lg transition-colors ${
-                mode === 'reset' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
-              }`}
-            >
-              Forgot Password
-            </button>
-          </div>
+          {!isOnline && (
+            <div className="mb-4 inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs font-medium text-amber-800">
+              <WifiOff className="w-3.5 h-3.5 shrink-0" />
+              <span>Offline mode — internet is required for first-time login</span>
+            </div>
+          )}
 
           {mode === 'signup' && (
-            <div className="mb-4 rounded-2xl border border-amber-400/50 bg-amber-50 p-4 space-y-3">
+            <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-amber-800">
+                  <p className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-900">
                     <Sparkles className="w-3.5 h-3.5" />
-                    Result Studio Packages &amp; 3-Day Free Trial
+                    Package Plans &amp; 3-Day Free Trial
                   </p>
-                  <p className="text-[11px] text-slate-700 mt-1 leading-relaxed">
+                  <p className="text-[11px] text-slate-700 mt-0.5 leading-relaxed">
                     Starter <strong>Rs. 3,000</strong>/1mo · Term Pro <strong>Rs. 7,500</strong>/3mo · Premium <strong>Rs. 18,000</strong>/1yr
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowPackageModal(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-xl shadow-sm transition-colors shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg transition-colors shrink-0"
                 >
                   <Eye className="w-3.5 h-3.5" />
                   View Package Plan
                 </button>
               </div>
-              <div className="pt-2.5 border-t border-amber-200/80 text-[11px] text-slate-700 leading-relaxed flex flex-wrap items-center justify-between gap-2">
+              <div className="pt-2 border-t border-amber-200/80 text-[11px] text-slate-700 leading-relaxed flex flex-wrap items-center justify-between gap-2">
                 <span>
-                  Account open karwane, activation code lene, ya payment karne ke liye{' '}
-                  <strong>{ACTIVATION_CONTACT_NAME}</strong> se rabta karein:
+                  Account open &amp; payment ke liye <strong>{ACTIVATION_CONTACT_NAME}</strong>:
                 </span>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <a
                     href={ACTIVATION_PHONE_HREF}
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 text-white font-bold hover:opacity-90"
@@ -506,33 +518,33 @@ export function AuthGate({
           )}
 
           {authError && (
-            <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-medium text-red-700">
+            <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-xs font-medium text-red-700">
               {authError}
             </div>
           )}
           {authInfo && (
-            <div className="mb-4 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-medium text-emerald-700">
+            <div className="mb-4 p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs font-medium text-emerald-700">
               {authInfo}
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-3.5">
+          <form onSubmit={handleSubmit} className="space-y-4">
             {mode === 'signup' && (
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Full Name</label>
+                <label className="block text-xs font-semibold text-black mb-1.5">Full Name</label>
                 <input
                   type="text"
                   required
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="e.g. Muhammad Usman"
-                  className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-[#3d5af1]"
+                  className="w-full px-3.5 py-2.5 text-sm text-black bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#6d28d9] focus:ring-2 focus:ring-[#6d28d9]/15"
                 />
               </div>
             )}
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">Email Address</label>
+              <label className="block text-xs font-semibold text-black mb-1.5">Email Address</label>
               <div className="relative">
                 <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
@@ -541,15 +553,30 @@ export function AuthGate({
                   autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="staff@school.com"
-                  className="w-full pl-10 pr-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-[#3d5af1]"
+                  placeholder="principal@school.edu.pk"
+                  className="w-full pl-10 pr-3.5 py-2.5 text-sm text-black bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#6d28d9] focus:ring-2 focus:ring-[#6d28d9]/15"
                 />
               </div>
             </div>
 
             {mode !== 'reset' && (
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Password</label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-xs font-semibold text-black">Password</label>
+                  {mode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('reset');
+                        setAuthError(null);
+                        setAuthInfo(null);
+                      }}
+                      className="text-xs font-medium text-slate-500 hover:text-[#6d28d9] transition-colors"
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
@@ -559,8 +586,8 @@ export function AuthGate({
                     autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter password"
-                    className="w-full pl-10 pr-10 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-[#3d5af1]"
+                    placeholder="••••••••"
+                    className="w-full pl-10 pr-10 py-2.5 text-sm text-black bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#6d28d9] focus:ring-2 focus:ring-[#6d28d9]/15"
                   />
                   <button
                     type="button"
@@ -574,24 +601,37 @@ export function AuthGate({
               </div>
             )}
 
+            {mode !== 'reset' && (
+              <label className="flex items-center gap-2.5 cursor-pointer select-none pt-0.5">
+                <input
+                  type="checkbox"
+                  checked={keepSignedIn}
+                  onChange={(e) => setKeepSignedIn(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 accent-[#6d28d9] cursor-pointer"
+                />
+                <span className="text-xs font-medium text-black">Keep me signed in</span>
+              </label>
+            )}
+
             <button
               type="submit"
               disabled={busy || !isOnline}
-              className="grad-method1 w-full inline-flex items-center justify-center gap-2 px-6 py-3 text-sm font-bold text-white rounded-xl shadow-[0_10px_24px_-8px_rgba(61,90,241,0.55)] hover:opacity-95 transition-all disabled:opacity-50"
+              className="w-full inline-flex items-center justify-center gap-2 px-6 py-3 text-sm font-bold text-white rounded-lg shadow-[0_10px_24px_-8px_rgba(109,40,217,0.55)] hover:opacity-95 transition-opacity disabled:opacity-50"
+              style={{
+                background: 'linear-gradient(90deg, #4f46e5 0%, #7c3aed 100%)',
+              }}
             >
-              {mode === 'login' ? (
-                <LogIn className="w-4 h-4" />
-              ) : mode === 'signup' ? (
+              {mode === 'signup' ? (
                 <UserPlus className="w-4 h-4" />
-              ) : (
+              ) : mode === 'reset' ? (
                 <KeyRound className="w-4 h-4" />
-              )}
+              ) : null}
               {busy
                 ? 'Please wait...'
                 : !isOnline
                   ? 'Internet Required for Login'
                   : mode === 'login'
-                    ? 'Sign In'
+                    ? 'Sign In to Dashboard'
                     : mode === 'signup'
                       ? 'Create Account'
                       : 'Send Reset Link'}
@@ -602,15 +642,45 @@ export function AuthGate({
             <button
               type="button"
               onClick={onContinueOffline}
-              className="mt-3 w-full inline-flex items-center justify-center gap-2.5 px-6 py-2.5 text-sm font-bold text-slate-800 bg-amber-50 border border-amber-200 rounded-xl hover:bg-amber-100 transition-colors"
+              className="mt-3 w-full inline-flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-semibold text-slate-800 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100 transition-colors"
             >
               <WifiOff className="w-4 h-4 text-amber-700" />
               Continue Offline as {cachedUser.displayName}
             </button>
           )}
 
-          <p className="mt-6 pt-5 border-t border-slate-100 text-xs text-slate-500 leading-relaxed">
-            Tamam data encrypted HTTPS connection ke zariye Firebase par mehfooz rehta hai. Expire ya deactivate hone wale accounts ko server automatically block kar deta hai.
+          <p className="mt-6 text-center text-xs text-slate-600">
+            {mode === 'login' ? (
+              <>
+                New School or Academy?{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('signup');
+                    setAuthError(null);
+                    setAuthInfo(null);
+                  }}
+                  className="font-bold text-[#4f46e5] hover:text-[#6d28d9] transition-colors"
+                >
+                  Start 3-Day Free Trial
+                </button>
+              </>
+            ) : (
+              <>
+                Already have an account?{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('login');
+                    setAuthError(null);
+                    setAuthInfo(null);
+                  }}
+                  className="font-bold text-[#4f46e5] hover:text-[#6d28d9] transition-colors"
+                >
+                  Sign In
+                </button>
+              </>
+            )}
           </p>
         </div>
       </div>
@@ -618,7 +688,7 @@ export function AuthGate({
       {/* SEO-friendly About Result Studio Section */}
       <section
         aria-labelledby="about-result-studio"
-        className="w-full max-w-5xl bg-white border border-slate-200/80 rounded-3xl p-6 sm:p-8 shadow-sm"
+        className="w-full max-w-[920px] bg-white border border-slate-200/80 rounded-[20px] p-6 sm:p-8 shadow-sm"
       >
         <h2
           id="about-result-studio"

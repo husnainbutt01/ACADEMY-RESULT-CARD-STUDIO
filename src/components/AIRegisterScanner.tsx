@@ -1609,7 +1609,7 @@ export function AIRegisterScanner({
                   <button
                     type="button"
                     onClick={() => setShowAddSub((v) => !v)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-emerald-200 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-lg"
                   >
                     <Plus className="w-3 h-3" />
                     Add Subject
@@ -1622,17 +1622,17 @@ export function AIRegisterScanner({
               {effectiveSubjects.map((sub, idx) => (
                 <span
                   key={sub.id}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200/80 text-emerald-100 text-xs font-semibold"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-950 text-xs font-semibold"
                 >
-                  <span className="text-[10px] font-mono-num text-emerald-400">{idx + 1}.</span>
+                  <span className="text-[10px] font-mono-num text-emerald-800">{idx + 1}.</span>
                   {sub.name}
-                  <span className="font-mono-num text-emerald-300">/{sub.maxMarks}</span>
+                  <span className="font-mono-num text-emerald-800">/{sub.maxMarks}</span>
                   {!isLockedForUser && baseSubjects.length > 1 && (
                     <button
                       type="button"
                       disabled={updatingSubjects}
                       onClick={() => handleRemoveSubject(sub.id)}
-                      className="text-emerald-300 hover:text-rose-400 ml-0.5"
+                      className="text-emerald-800 hover:text-rose-700 ml-0.5"
                       title={`Remove ${sub.name}`}
                     >
                       <X className="w-3 h-3" />
@@ -1888,8 +1888,8 @@ export function AIRegisterScanner({
           {scanSubjects && scanSubjects.length > 0 && (
             <div className="px-5 py-3 bg-emerald-50/80 border-b border-emerald-200/80 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-emerald-100">
-                  <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white font-bold text-[11px]">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-emerald-950">
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-700 text-white font-bold text-[11px]">
                     {detectedSheetType === 'single_student_card'
                       ? 'Single Student Card'
                       : 'Class Register'}
@@ -1900,8 +1900,8 @@ export function AIRegisterScanner({
                   </span>
                   {scanMeta && (
                     <>
-                      <span className="text-emerald-400">·</span>
-                      <span className="inline-flex items-center gap-1 font-mono-num font-bold text-emerald-300">
+                      <span className="text-emerald-700">·</span>
+                      <span className="inline-flex items-center gap-1 font-mono-num font-bold text-emerald-800">
                         <Zap className="w-3 h-3" />
                         {(scanMeta.durationMs / 1000).toFixed(1)}s
                       </span>
@@ -1911,8 +1911,8 @@ export function AIRegisterScanner({
                     <span
                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold ${
                         scanMeta.matchedRowTotals === scanMeta.checkedRowTotals
-                          ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
-                          : 'bg-amber-500/20 text-amber-200 border border-amber-400/40'
+                          ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                          : 'bg-amber-100 text-amber-900 border border-amber-300'
                       }`}
                     >
                       <ShieldCheck className="w-3 h-3" />
@@ -1920,12 +1920,12 @@ export function AIRegisterScanner({
                     </span>
                   )}
                 </div>
-                <label className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-100 cursor-pointer select-none">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-950 cursor-pointer select-none">
                   <input
                     type="checkbox"
                     checked={syncPhotoSubjects}
                     onChange={(e) => setSyncPhotoSubjects(e.target.checked)}
-                    className="w-4 h-4 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+                    className="w-4 h-4 rounded border-emerald-500 text-emerald-700 focus:ring-emerald-600"
                   />
                   <span>
                     {detectedRounds.length > 1
@@ -1938,12 +1938,12 @@ export function AIRegisterScanner({
               </div>
 
               {(auditChecks.length > 0 || uncertainCells.length > 0) && (
-                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-200 space-y-1">
-                  <div className="flex items-center gap-1.5 font-bold text-amber-300">
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-1">
+                  <div className="flex items-center gap-1.5 font-bold text-amber-900">
                     <AlertTriangle className="w-4 h-4 shrink-0" />
                     Double-Check Suggested ({auditChecks.length + uncertainCells.length})
                   </div>
-                  <ul className="list-disc list-inside space-y-0.5 text-[11px] text-amber-100/90">
+                  <ul className="list-disc list-inside space-y-0.5 text-[11px] text-amber-900">
                     {auditChecks.map((msg, i) => (
                       <li key={`audit_${i}`}>{msg}</li>
                     ))}

@@ -138,12 +138,12 @@ export function SelectClassPage({
                 key={cls.id}
                 type="button"
                 onClick={() => onSelectClass(cls.id)}
-                className={`${tileClass} group relative flex flex-col items-center justify-center min-h-[108px] sm:min-h-[126px] rounded-2xl px-4 py-5 text-center shadow-[0_10px_24px_-12px_rgba(0,0,0,0.65)] hover:-translate-y-0.5 hover:brightness-110 active:translate-y-0 transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/80`}
+                className={`${tileClass} group relative flex flex-col items-center justify-center min-h-[108px] sm:min-h-[126px] rounded-2xl px-4 py-5 text-center shadow-[0_10px_22px_-12px_rgba(15,23,42,0.4)] hover:-translate-y-0.5 hover:brightness-105 active:translate-y-0 transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3d5af1]`}
               >
-                <span className="text-lg sm:text-xl font-extrabold tracking-wide text-white leading-tight break-words max-w-full drop-shadow-[0_1px_4px_rgba(0,0,0,0.55)]">
+                <span className="text-lg sm:text-xl font-extrabold tracking-wide text-white leading-tight break-words max-w-full drop-shadow-[0_1px_2px_rgba(0,0,0,0.2)]">
                   {title}
                 </span>
-                <span className="mt-1.5 text-[11px] font-semibold text-white/75 tabular-nums">
+                <span className="mt-1.5 text-[11px] font-semibold text-white/90 tabular-nums">
                   {studentCount} {studentCount === 1 ? 'student' : 'students'} · {roundCount}{' '}
                   {roundCount === 1 ? 'round' : 'rounds'}
                   {cls.resultsLocked ? ' · Locked' : ''}
@@ -184,12 +184,12 @@ export function SelectClassPage({
                   type="button"
                   disabled={creatingPreset !== null}
                   onClick={() => handleQuickCreatePreset(presetName)}
-                  className={`class-tile-${colorIdx} relative flex flex-col items-center justify-center min-h-[100px] sm:min-h-[116px] rounded-2xl px-4 py-4 text-center opacity-90 hover:opacity-100 hover:brightness-110 shadow-[0_8px_20px_-12px_rgba(0,0,0,0.6)] hover:-translate-y-0.5 transition-all duration-150 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/80`}
+                  className={`class-tile-${colorIdx} relative flex flex-col items-center justify-center min-h-[100px] sm:min-h-[116px] rounded-2xl px-4 py-4 text-center opacity-95 hover:opacity-100 hover:brightness-105 shadow-[0_8px_18px_-10px_rgba(15,23,42,0.35)] hover:-translate-y-0.5 transition-all duration-150 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3d5af1]`}
                 >
-                  <span className="text-lg sm:text-xl font-extrabold tracking-wide text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.55)]">
+                  <span className="text-lg sm:text-xl font-extrabold tracking-wide text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.2)]">
                     {isBusy ? 'Creating...' : presetName}
                   </span>
-                  <span className="mt-1 inline-flex items-center gap-1 text-[11px] font-bold text-white/75">
+                  <span className="mt-1 inline-flex items-center gap-1 text-[11px] font-bold text-white/90">
                     <Plus className="w-3 h-3" />
                     Add &amp; Open
                   </span>
