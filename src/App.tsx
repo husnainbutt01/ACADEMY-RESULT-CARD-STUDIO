@@ -22,6 +22,7 @@ import { AuthGate } from './components/AuthGate';
 import { CertificateModal } from './components/CertificateModal';
 import { ClassMarksheet } from './components/ClassMarksheet';
 import { DashboardHome, type DashboardCardAction } from './components/DashboardHome';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { HiddenAdminPanel } from './components/HiddenAdminPanel';
 import {
   Method3ResultCardEditor,
@@ -63,6 +64,9 @@ import {
   provisionStaffAccountWithExpiry,
   saveSchoolConfig,
   saveStudentsBatch,
+  subscribeClassesForUser,
+  subscribeSchoolConfig,
+  subscribeStudents,
   syncStaffUser,
   updateClass,
   updateStaffAccountAccess,
@@ -195,12 +199,24 @@ export default function App() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const logoTapRef = useRef(0);
   const logoTapTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const printTimerRef = useRef<number | null>(null);
   const lastLoadedUidRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (logoTapTimerRef.current) window.clearTimeout(logoTapTimerRef.current);
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (printTimerRef.current) window.clearTimeout(printTimerRef.current);
+    };
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
-    window.setTimeout(() => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
       setToastMsg((curr) => (curr === msg ? null : curr));
+      toastTimerRef.current = null;
     }, 4000);
   }, []);
 
@@ -573,6 +589,122 @@ export default function App() {
     return unsubscribe;
   }, [hydrateFromCache, loadWorkspaceData, offlineModeActive, resetWorkspaceState]);
 
+  // Real-time Firestore onSnapshot listeners (reads from IndexedDB immediately when offline & auto-syncs online)
+  const activeAuthUid = auth.currentUser?.uid || '';
+  const activeStaffUid = staffUser?.uid || '';
+  const activeStaffRole = staffUser?.role || '';
+  const activeTenantId = staffUser ? getEffectivePrincipalId(staffUser) : '';
+  const activeStaffInactive = staffUser
+    ? isStaffAccountDeactivated(staffUser) || isStaffAccountExpired(staffUser)
+    : true;
+  const activeAssignedKey =
+    staffUser?.role === 'teacher' ? [...staffUser.assignedClassIds].sort().join('|') : '';
+
+  useEffect(() => {
+    if (
+      offlineModeActive ||
+      !activeAuthUid ||
+      !activeStaffUid ||
+      !activeTenantId ||
+      activeStaffRole === 'pending' ||
+      activeStaffInactive ||
+      !staffUser
+    ) {
+      return;
+    }
+
+    const unsubConfig = subscribeSchoolConfig(
+      activeTenantId,
+      (cfg) => {
+        setSchoolConfig(cfg);
+        cacheSchoolConfig(cfg);
+      },
+      undefined,
+      {
+        academyNameFallback: staffUser.academyName,
+        databaseId: staffUser.databaseId,
+      }
+    );
+
+    const unsubClasses = subscribeClassesForUser(
+      staffUser,
+      (clsList) => {
+        const sorted = sortSchoolClasses(clsList);
+        setClasses(sorted);
+        cacheClasses(sorted);
+        setActiveClassId((prev) =>
+          sorted.some((c) => c.id === prev) ? prev : sorted[0]?.id || ''
+        );
+      }
+    );
+
+    return () => {
+      unsubConfig();
+      unsubClasses();
+    };
+  }, [
+    offlineModeActive,
+    activeAuthUid,
+    activeStaffUid,
+    activeTenantId,
+    activeStaffRole,
+    activeStaffInactive,
+    activeAssignedKey,
+  ]);
+
+  const subscribedClassesKey = useMemo(
+    () =>
+      classes
+        .map((c) => `${c.id}:${c.principalId || activeTenantId}`)
+        .sort()
+        .join('|'),
+    [classes, activeTenantId]
+  );
+
+  useEffect(() => {
+    if (
+      offlineModeActive ||
+      !activeAuthUid ||
+      !activeTenantId ||
+      activeStaffRole === 'pending' ||
+      activeStaffInactive ||
+      !subscribedClassesKey
+    ) {
+      return;
+    }
+
+    const pairs = subscribedClassesKey
+      .split('|')
+      .filter(Boolean)
+      .map((item) => {
+        const sepIdx = item.indexOf(':');
+        return {
+          classId: item.slice(0, sepIdx),
+          principalId: item.slice(sepIdx + 1) || activeTenantId,
+        };
+      });
+
+    const unsubs = pairs.map(({ classId, principalId }) =>
+      subscribeStudents(classId, principalId, (list) => {
+        setStudentsByClass((prev) => {
+          cacheStudentsForClass(classId, list);
+          return { ...prev, [classId]: list };
+        });
+      })
+    );
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [
+    offlineModeActive,
+    activeAuthUid,
+    activeTenantId,
+    activeStaffRole,
+    activeStaffInactive,
+    subscribedClassesKey,
+  ]);
+
   // Ensure selected student stays valid when active class changes
   useEffect(() => {
     if (!activeClassId) {
@@ -652,7 +784,9 @@ export default function App() {
       !isOnline || offlineModeActive
     );
 
-    window.setTimeout(() => {
+    if (printTimerRef.current) window.clearTimeout(printTimerRef.current);
+    printTimerRef.current = window.setTimeout(() => {
+      printTimerRef.current = null;
       try {
         window.print();
       } catch {
@@ -661,7 +795,10 @@ export default function App() {
     }, 80);
   };
 
+  // Online-only server actions (AI Scanner, teacher account provisioning, pending op flush)
   const canUseCloud = isOnline && !offlineModeActive && Boolean(auth.currentUser);
+  // Firestore persistentLocalCache accepts reads, writes, and deletes offline without blocking UI
+  const canUseFirestore = !offlineModeActive && Boolean(auth.currentUser);
 
   const assertPrincipalAccess = (actionLabel: string): boolean => {
     if (isPrincipal) return true;
@@ -712,10 +849,15 @@ export default function App() {
     setSchoolConfig(nextCfg);
     cacheSchoolConfig(nextCfg);
 
-    if (canUseCloud) {
-      await saveSchoolConfig(safeCfg, staffUser.uid);
-      markLastSyncedNow();
-      logAction('settings', 'Updated School Settings', `Updated branding for ${safeCfg.schoolName}`);
+    if (canUseFirestore) {
+      void saveSchoolConfig(safeCfg, staffUser.uid);
+      if (isOnline) markLastSyncedNow();
+      logAction(
+        'settings',
+        'Updated School Settings',
+        `Updated branding for ${safeCfg.schoolName}`,
+        !isOnline
+      );
     } else {
       const q = enqueuePendingOp('saveConfig', safeCfg);
       setPendingCount(q.length);
@@ -735,7 +877,7 @@ export default function App() {
       showToast('Access denied: Sirf Principal new class bana sakte hain.');
       throw new Error('Unauthorized: Only Principal can create classes.');
     }
-    if (canUseCloud) {
+    if (canUseFirestore) {
       const created = await createClass(cls, staffUser.uid);
       const next = sortSchoolClasses([...classes, created]);
       setClasses(next);
@@ -746,8 +888,13 @@ export default function App() {
         return updated;
       });
       setActiveClassId(created.id);
-      markLastSyncedNow();
-      logAction('class', 'Created New Class', `Class ${created.name} ${created.section || ''}`);
+      if (isOnline) markLastSyncedNow();
+      logAction(
+        'class',
+        'Created New Class',
+        `Class ${created.name} ${created.section || ''}`,
+        !isOnline
+      );
       return created;
     } else {
       const localId = `class_local_${Date.now().toString(36)}`;
@@ -803,9 +950,9 @@ export default function App() {
     setClasses(next);
     cacheClasses(next);
 
-    if (canUseCloud) {
-      await updateClass(classId, safeUpdates);
-      markLastSyncedNow();
+    if (canUseFirestore) {
+      void updateClass(classId, safeUpdates);
+      if (isOnline) markLastSyncedNow();
     } else {
       const q = enqueuePendingOp('updateClass', { classId, updates: safeUpdates });
       setPendingCount(q.length);
@@ -860,18 +1007,18 @@ export default function App() {
       setActiveClassId(remaining[0]?.id || '');
     }
 
-    if (canUseCloud) {
-      await deleteClass(classId, targetCls?.principalId || staffUser.uid, {
+    if (canUseFirestore) {
+      void deleteClass(classId, targetCls?.principalId || staffUser.uid, {
         academyName: schoolConfig.schoolName,
         className: targetCls?.name || classId,
       });
-      markLastSyncedNow();
+      if (isOnline) markLastSyncedNow();
     } else {
       const q = enqueuePendingOp('deleteClass', { classId });
       setPendingCount(q.length);
     }
 
-    logAction('class', 'Deleted Class', `Class ${targetCls?.name || classId}`, !canUseCloud);
+    logAction('class', 'Deleted Class', `Class ${targetCls?.name || classId}`, !isOnline || offlineModeActive);
   };
 
   const handleAddStudent = async (
@@ -881,16 +1028,19 @@ export default function App() {
     const clsName = activeClass?.name || activeClassId;
     const tenantPrincipalId = activeClass?.principalId || getEffectivePrincipalId(staffUser);
 
-    if (canUseCloud) {
+    if (canUseFirestore) {
       const created = await addStudent(activeClassId, studentData, tenantPrincipalId);
       setStudentsByClass((prev) => {
-        const nextList = [...(prev[activeClassId] || []), created].sort((a, b) =>
+        const existing = prev[activeClassId] || [];
+        const byId = new Map(existing.map((s) => [s.id, s]));
+        byId.set(created.id, created);
+        const nextList = Array.from(byId.values()).sort((a, b) =>
           a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
         );
         cacheStudentsForClass(activeClassId, nextList);
         return { ...prev, [activeClassId]: nextList };
       });
-      markLastSyncedNow();
+      if (isOnline) markLastSyncedNow();
     } else {
       const localStu: StudentRecord = {
         ...studentData,
@@ -913,7 +1063,7 @@ export default function App() {
       'marks',
       'Added Student',
       `${studentData.name} (Roll ${studentData.rollNo}) in Class ${clsName}`,
-      !canUseCloud
+      !isOnline || offlineModeActive
     );
   };
 
@@ -924,16 +1074,18 @@ export default function App() {
     const clsName = activeClass?.name || activeClassId;
     const tenantPrincipalId = activeClass?.principalId || getEffectivePrincipalId(staffUser);
 
-    if (canUseCloud) {
+    if (canUseFirestore) {
       const created = await addStudentsBatch(activeClassId, studentsList, tenantPrincipalId);
       setStudentsByClass((prev) => {
-        const nextList = [...(prev[activeClassId] || []), ...created].sort((a, b) =>
+        const byId = new Map((prev[activeClassId] || []).map((s) => [s.id, s]));
+        for (const row of created) byId.set(row.id, row);
+        const nextList = Array.from(byId.values()).sort((a, b) =>
           a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
         );
         cacheStudentsForClass(activeClassId, nextList);
         return { ...prev, [activeClassId]: nextList };
       });
-      markLastSyncedNow();
+      if (isOnline) markLastSyncedNow();
     } else {
       const stamp = Date.now().toString(36);
       const localCreated: StudentRecord[] = studentsList.map((studentData, idx) => ({
@@ -959,7 +1111,7 @@ export default function App() {
       'marks',
       'Bulk Imported Students',
       `${studentsList.length} students imported in Class ${clsName}`,
-      !canUseCloud
+      !isOnline || offlineModeActive
     );
   };
 
@@ -999,9 +1151,9 @@ export default function App() {
       return { ...prev, [activeClassId]: nextList };
     });
 
-    if (canUseCloud) {
-      await saveStudentsBatch(activeClassId, changedSubset);
-      markLastSyncedNow();
+    if (canUseFirestore) {
+      void saveStudentsBatch(activeClassId, changedSubset);
+      if (isOnline) markLastSyncedNow();
     } else {
       const q = enqueuePendingOp('saveStudents', {
         classId: activeClassId,
@@ -1014,7 +1166,7 @@ export default function App() {
       'marks',
       'Saved Class Marks',
       `${changedSubset.length} student record${changedSubset.length > 1 ? 's' : ''} updated in Class ${activeClass?.name || activeClassId}`,
-      !canUseCloud
+      !isOnline || offlineModeActive
     );
   };
 
@@ -1048,7 +1200,7 @@ export default function App() {
     const clsName = targetCls?.name || classId;
     const tenantPrincipalId = targetCls?.principalId || getEffectivePrincipalId(staffUser);
 
-    if (canUseCloud) {
+    if (canUseFirestore) {
       const saved = await upsertStudentsForScanBatch(classId, items, tenantPrincipalId);
       setStudentsByClass((prev) => {
         const existingList = prev[classId] || [];
@@ -1062,7 +1214,7 @@ export default function App() {
         cacheStudentsForClass(classId, merged);
         return { ...prev, [classId]: merged };
       });
-      markLastSyncedNow();
+      if (isOnline) markLastSyncedNow();
     } else {
       const stamp = Date.now().toString(36);
       const localRows: StudentRecord[] = items.map((entry, idx) => ({
@@ -1098,7 +1250,7 @@ export default function App() {
       'marks',
       'AI Register Scan Saved',
       `${items.length} students saved to Class ${clsName} (${roundLabel})`,
-      !canUseCloud
+      !isOnline || offlineModeActive
     );
     showToast(`${items.length} students saved to Class ${clsName} (${roundLabel})!`);
   };
@@ -1120,7 +1272,7 @@ export default function App() {
       ...(payload.roundsChanged ? { rounds: payload.nextRounds } : {}),
     };
     if (Object.keys(metaUpdates).length > 0) {
-      await handleUpdateClass(payload.classId, metaUpdates);
+      void handleUpdateClass(payload.classId, metaUpdates);
     }
     const updatedClass: SchoolClass = {
       ...targetCls,
@@ -1128,7 +1280,7 @@ export default function App() {
     };
 
     let savedStudent: StudentRecord;
-    if (canUseCloud) {
+    if (canUseFirestore) {
       const savedRows = await upsertStudentsForScanBatch(
         payload.classId,
         [
@@ -1153,7 +1305,7 @@ export default function App() {
         cacheStudentsForClass(payload.classId, merged);
         return { ...prev, [payload.classId]: merged };
       });
-      markLastSyncedNow();
+      if (isOnline) markLastSyncedNow();
     } else {
       const stamp = Date.now().toString(36);
       savedStudent = {
@@ -1186,9 +1338,13 @@ export default function App() {
         ? 'Updated Result Card (Method 3)'
         : 'Created Result Card (Method 3)',
       `${savedStudent.name} (Roll ${savedStudent.rollNo}) in Class ${updatedClass.name}`,
-      !canUseCloud
+      !isOnline || offlineModeActive
     );
-    showToast('Result saved successfully!');
+    showToast(
+      isOnline && !offlineModeActive
+        ? 'Result saved successfully!'
+        : 'Result saved locally — will sync automatically!'
+    );
 
     return { savedStudent, updatedClass };
   };
@@ -1202,8 +1358,8 @@ export default function App() {
       return { ...prev, [activeClassId]: nextList };
     });
 
-    if (canUseCloud) {
-      await deleteStudent(
+    if (canUseFirestore) {
+      void deleteStudent(
         activeClassId,
         studentId,
         activeClass?.principalId || staffUser?.principalId || staffUser?.uid,
@@ -1212,7 +1368,7 @@ export default function App() {
           className: activeClass?.name || activeClassId,
         }
       );
-      markLastSyncedNow();
+      if (isOnline) markLastSyncedNow();
     } else {
       const q = enqueuePendingOp('deleteStudent', { classId: activeClassId, studentId });
       setPendingCount(q.length);
@@ -1222,7 +1378,7 @@ export default function App() {
       'marks',
       'Removed Student',
       `${stu?.name || studentId} from Class ${activeClass?.name || activeClassId}`,
-      !canUseCloud
+      !isOnline || offlineModeActive
     );
   };
 
@@ -1584,22 +1740,29 @@ export default function App() {
           {/* Right Status + Install + Sign Out */}
           <div className="flex items-center gap-2.5 shrink-0">
             <span
-              className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold ${
+              role="status"
+              aria-live="polite"
+              title={
+                isOnline && !offlineModeActive
+                  ? 'Connected — Real-time sync active'
+                  : 'Offline — Changes saved locally & will sync automatically'
+              }
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap ${
                 isOnline && !offlineModeActive
                   ? isDarkDashboard
                     ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/30'
-                    : 'bg-emerald-50 text-emerald-700'
+                    : 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
                   : isDarkDashboard
                     ? 'bg-amber-500/15 text-amber-300 border border-amber-400/30'
-                    : 'bg-amber-50 text-amber-800'
+                    : 'bg-amber-50 text-amber-800 border border-amber-200/80'
               }`}
             >
               {isOnline && !offlineModeActive ? (
-                <Wifi className="w-3 h-3" />
+                <Wifi className="w-3 h-3 shrink-0" />
               ) : (
-                <WifiOff className="w-3 h-3" />
+                <WifiOff className="w-3 h-3 shrink-0" />
               )}
-              {isOnline && !offlineModeActive ? 'Online' : 'Offline'}
+              <span>{isOnline && !offlineModeActive ? 'Online' : 'Offline'}</span>
             </span>
             <PWAInstallButton />
             <button
@@ -1698,6 +1861,22 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {/* Subtle Offline Status Strip */}
+      {(!isOnline || offlineModeActive) && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="no-print bg-amber-50 border-b border-amber-200 text-amber-900"
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2 flex items-center justify-center gap-2 text-xs font-semibold text-center">
+            <WifiOff className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+            <span>
+              Offline — Changes saved locally &amp; will sync automatically when your connection returns.
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Class Context Banner — Matching Dashboard Card 1 (Generate Result — Method 1) */}
       {isResultWorkspace && (
@@ -1893,56 +2072,77 @@ export default function App() {
             onBackToDashboard={() => setActiveTab('dashboard')}
           />
         ) : activeTab === 'method2' ? (
-          <AIRegisterScanner
-            schoolConfig={schoolConfig}
-            classes={classes}
-            studentsByClass={studentsByClass}
-            isPrincipal={isPrincipal}
-            onBackToDashboard={() => setActiveTab('dashboard')}
-            onCreateClass={handleCreateClass}
-            onUpdateClassMeta={(cid, updates) => handleUpdateClass(cid, updates)}
-            onSaveScannedBatch={handleSaveScannedBatch}
-            onRefreshClassStudents={handleRefreshClassStudents}
-            onRedirectToSaved={(cid) => {
-              setActiveClassId(cid);
-              setActiveTab('saved');
-            }}
-          />
+          <ErrorBoundary
+            variant="section"
+            sectionTitle="AI Register Scanner"
+            resetKeys={[activeTab, activeClassId]}
+            onReset={() => setActiveTab('dashboard')}
+          >
+            <AIRegisterScanner
+              schoolConfig={schoolConfig}
+              classes={classes}
+              studentsByClass={studentsByClass}
+              isPrincipal={isPrincipal}
+              onBackToDashboard={() => setActiveTab('dashboard')}
+              onCreateClass={handleCreateClass}
+              onUpdateClassMeta={(cid, updates) => handleUpdateClass(cid, updates)}
+              onSaveScannedBatch={handleSaveScannedBatch}
+              onRefreshClassStudents={handleRefreshClassStudents}
+              onRedirectToSaved={(cid) => {
+                setActiveClassId(cid);
+                setActiveTab('saved');
+              }}
+            />
+          </ErrorBoundary>
         ) : activeTab === 'method3' ? (
-          <Method3ResultCardEditor
-            schoolConfig={schoolConfig}
-            classes={classes}
-            studentsByClass={studentsByClass}
-            isPrincipal={isPrincipal}
-            onBackToDashboard={() => setActiveTab('dashboard')}
-            onCreateClass={handleCreateClass}
-            onRefreshClassStudents={handleRefreshClassStudents}
-            onSaveResult={handleSaveMethod3Result}
-          />
+          <ErrorBoundary
+            variant="section"
+            sectionTitle="Result Card Editor"
+            resetKeys={[activeTab, activeClassId]}
+            onReset={() => setActiveTab('dashboard')}
+          >
+            <Method3ResultCardEditor
+              schoolConfig={schoolConfig}
+              classes={classes}
+              studentsByClass={studentsByClass}
+              isPrincipal={isPrincipal}
+              onBackToDashboard={() => setActiveTab('dashboard')}
+              onCreateClass={handleCreateClass}
+              onRefreshClassStudents={handleRefreshClassStudents}
+              onSaveResult={handleSaveMethod3Result}
+            />
+          </ErrorBoundary>
         ) : activeTab === 'saved' ? (
-          <SavedResultsPanel
-            schoolConfig={schoolConfig}
-            classes={classes}
-            studentsByClass={studentsByClass}
-            onBackToDashboard={() => setActiveTab('dashboard')}
-            onEditClass={(cid) => {
-              setActiveClassId(cid);
-              setActiveTab('marksheet');
-            }}
-            onViewStudentCard={(cid, sid) => {
-              setActiveClassId(cid);
-              setSelectedStudentId(sid);
-              setActiveTab('cards');
-            }}
-            onPrintStudent={(cid, sid) => triggerInstantPrint(cid, sid)}
-            onPrintClass={(cid) => triggerInstantPrint(cid, 'all')}
-            onDownloadClassPdf={(cid) => handleBulkPdf(cid, false)}
-            onViewAnalytics={(cid) => {
-              setActiveClassId(cid);
-              setActiveTab('analytics');
-            }}
-            onOpenCertificate={(cid, sid) => setCertificateTarget({ classId: cid, studentId: sid })}
-          />
+          <ErrorBoundary
+            variant="section"
+            sectionTitle="Saved Results"
+            resetKeys={[activeTab, activeClassId]}
+            onReset={() => setActiveTab('dashboard')}
+          >
+            <SavedResultsPanel
+              schoolConfig={schoolConfig}
+              classes={classes}
+              studentsByClass={studentsByClass}
+              onBackToDashboard={() => setActiveTab('dashboard')}
+              onEditClass={(cid) => {
+                setActiveClassId(cid);
+                setActiveTab('marksheet');
+              }}
+              onViewStudentCard={(cid, sid) => {
+                setActiveClassId(cid);
+                setSelectedStudentId(sid);
+                setActiveTab('cards');
+              }}
+              onPrintStudent={(cid, sid) => triggerInstantPrint(cid, sid)}
+              onPrintClass={(cid) => triggerInstantPrint(cid, 'all')}
+              onDownloadClassPdf={(cid) => handleBulkPdf(cid, false)}
+              onViewAnalytics={(cid) => {
+                setActiveClassId(cid);
+                setActiveTab('analytics');
+              }}
+              onOpenCertificate={(cid, sid) => setCertificateTarget({ classId: cid, studentId: sid })}
+            />
+          </ErrorBoundary>
         ) : activeTab === 'activities' ? (
           <AccountActivitiesPanel
             activities={activities}
@@ -2101,57 +2301,75 @@ export default function App() {
         ) : (
           <>
             {activeTab === 'marksheet' && (
-              <ClassMarksheet
-                schoolClass={activeClass}
-                students={students}
-                passingPercentage={schoolConfig.passingPercentage}
-                gradingRules={gradingRules}
-                isLocked={isClassLockedForTeacher}
-                isPrincipal={isPrincipal}
-                onAddStudent={handleAddStudent}
-                onAddStudentsBatch={handleAddStudentsBatch}
-                onSaveStudents={handleSaveStudents}
-                onDeleteStudent={handleDeleteStudent}
-                onUpdateSubjects={handleUpdateActiveSubjects}
-                onUpdateRounds={handleUpdateActiveRounds}
-                onUpdateClassMeta={(updates) => handleUpdateClass(activeClass.id, updates)}
-                onOpenStudentCard={(sid) => {
-                  setSelectedStudentId(sid);
-                  setActiveTab('cards');
-                }}
-                onInstantPrintStudent={(sid) => triggerInstantPrint(activeClass.id, sid)}
-                onInstantPrintAll={() => triggerInstantPrint(activeClass.id, 'all')}
-                onOpenCertificate={(sid) =>
-                  setCertificateTarget({ classId: activeClass.id, studentId: sid })
-                }
-              />
+              <ErrorBoundary
+                variant="section"
+                sectionTitle="Class Marksheet"
+                resetKeys={[activeTab, activeClass.id]}
+              >
+                <ClassMarksheet
+                  schoolClass={activeClass}
+                  students={students}
+                  passingPercentage={schoolConfig.passingPercentage}
+                  gradingRules={gradingRules}
+                  isLocked={isClassLockedForTeacher}
+                  isPrincipal={isPrincipal}
+                  onAddStudent={handleAddStudent}
+                  onAddStudentsBatch={handleAddStudentsBatch}
+                  onSaveStudents={handleSaveStudents}
+                  onDeleteStudent={handleDeleteStudent}
+                  onUpdateSubjects={handleUpdateActiveSubjects}
+                  onUpdateRounds={handleUpdateActiveRounds}
+                  onUpdateClassMeta={(updates) => handleUpdateClass(activeClass.id, updates)}
+                  onOpenStudentCard={(sid) => {
+                    setSelectedStudentId(sid);
+                    setActiveTab('cards');
+                  }}
+                  onInstantPrintStudent={(sid) => triggerInstantPrint(activeClass.id, sid)}
+                  onInstantPrintAll={() => triggerInstantPrint(activeClass.id, 'all')}
+                  onOpenCertificate={(sid) =>
+                    setCertificateTarget({ classId: activeClass.id, studentId: sid })
+                  }
+                />
+              </ErrorBoundary>
             )}
 
             {activeTab === 'cards' && (
-              <ResultCardPreview
-                schoolConfig={schoolConfig}
-                schoolClass={activeClass}
-                students={students}
-                selectedStudentId={selectedStudentId}
-                onSelectStudentId={setSelectedStudentId}
-                isPrincipal={isPrincipal}
-                onSaveSchoolConfig={handleSaveSchoolConfig}
-                onOpenCertificate={(sid) =>
-                  setCertificateTarget({ classId: activeClass.id, studentId: sid })
-                }
-              />
+              <ErrorBoundary
+                variant="section"
+                sectionTitle="Result Card Preview"
+                resetKeys={[activeTab, activeClass.id, selectedStudentId]}
+              >
+                <ResultCardPreview
+                  schoolConfig={schoolConfig}
+                  schoolClass={activeClass}
+                  students={students}
+                  selectedStudentId={selectedStudentId}
+                  onSelectStudentId={setSelectedStudentId}
+                  isPrincipal={isPrincipal}
+                  onSaveSchoolConfig={handleSaveSchoolConfig}
+                  onOpenCertificate={(sid) =>
+                    setCertificateTarget({ classId: activeClass.id, studentId: sid })
+                  }
+                />
+              </ErrorBoundary>
             )}
 
             {activeTab === 'analytics' && (
-              <AnalyticsLists
-                schoolConfig={schoolConfig}
-                schoolClass={activeClass}
-                results={computedResults}
-                onOpenStudentCard={(sid) => {
-                  setSelectedStudentId(sid);
-                  setActiveTab('cards');
-                }}
-              />
+              <ErrorBoundary
+                variant="section"
+                sectionTitle="Class Analytics"
+                resetKeys={[activeTab, activeClass.id]}
+              >
+                <AnalyticsLists
+                  schoolConfig={schoolConfig}
+                  schoolClass={activeClass}
+                  results={computedResults}
+                  onOpenStudentCard={(sid) => {
+                    setSelectedStudentId(sid);
+                    setActiveTab('cards');
+                  }}
+                />
+              </ErrorBoundary>
             )}
           </>
         )}

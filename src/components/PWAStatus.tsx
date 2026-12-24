@@ -116,8 +116,8 @@ export function OfflineIndicator({
         <>
           <WifiOff className="w-3.5 h-3.5 shrink-0" />
           <span>
-            Offline Mode — Data device par safe hai
-            {pendingCount > 0 ? ` (${pendingCount} pending sync)` : ''}
+            Offline — Changes saved locally &amp; will sync automatically
+            {pendingCount > 0 ? ` (${pendingCount} queued)` : ''}
           </span>
         </>
       ) : (

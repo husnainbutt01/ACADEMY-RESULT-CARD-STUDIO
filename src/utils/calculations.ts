@@ -184,10 +184,15 @@ export function getDisplayStatusText(
 }
 
 export function getClassRounds(schoolClass: SchoolClass): RoundConfig[] {
-  if (schoolClass.rounds && schoolClass.rounds.length > 0) {
+  if (Array.isArray(schoolClass?.rounds) && schoolClass.rounds.length > 0) {
     return schoolClass.rounds;
   }
   return DEFAULT_ROUNDS;
+}
+
+function toFiniteNonNegative(val: unknown, fallback = 0): number {
+  const num = Number(val);
+  return Number.isFinite(num) && num >= 0 ? num : fallback;
 }
 
 export function getStudentRoundEntry(
@@ -195,19 +200,28 @@ export function getStudentRoundEntry(
   roundId: string,
   firstRoundId: string
 ): StudentRoundData {
-  if (student.roundData && student.roundData[roundId]) {
-    return student.roundData[roundId];
+  const entry = student?.roundData?.[roundId];
+  if (entry && typeof entry === 'object') {
+    return {
+      marks: entry.marks && typeof entry.marks === 'object' ? entry.marks : {},
+      absentSubjects: Array.isArray(entry.absentSubjects) ? entry.absentSubjects : [],
+      isOverallAbsent: Boolean(entry.isOverallAbsent),
+      totalDays: toFiniteNonNegative(entry.totalDays, 0),
+      presentDays: toFiniteNonNegative(entry.presentDays, 0),
+      lateDays: toFiniteNonNegative(entry.lateDays, 0),
+      remarks: typeof entry.remarks === 'string' ? entry.remarks : '',
+    };
   }
   // Backward compatibility: first round falls back to top-level student marks/attendance/remarks
   if (roundId === firstRoundId) {
     return {
-      marks: student.marks || {},
-      absentSubjects: student.absentSubjects || [],
-      isOverallAbsent: Boolean(student.isOverallAbsent),
-      totalDays: Number(student.totalDays) || 0,
-      presentDays: Number(student.presentDays) || 0,
-      lateDays: Number(student.lateDays) || 0,
-      remarks: student.remarks || '',
+      marks: student?.marks && typeof student.marks === 'object' ? student.marks : {},
+      absentSubjects: Array.isArray(student?.absentSubjects) ? student.absentSubjects : [],
+      isOverallAbsent: Boolean(student?.isOverallAbsent),
+      totalDays: toFiniteNonNegative(student?.totalDays, 0),
+      presentDays: toFiniteNonNegative(student?.presentDays, 0),
+      lateDays: toFiniteNonNegative(student?.lateDays, 0),
+      remarks: typeof student?.remarks === 'string' ? student.remarks : '',
     };
   }
   return {
@@ -227,10 +241,12 @@ export function calculateGrade(
   gradingScale?: GradeRule[],
   failGradeLabel?: string
 ): string {
-  if (percentage < passingPercentage) return getFailGradeLabel(failGradeLabel);
+  const safePct = Number.isFinite(percentage) ? percentage : 0;
+  const safePass = Number.isFinite(passingPercentage) ? passingPercentage : 33;
+  if (safePct < safePass) return getFailGradeLabel(failGradeLabel);
   const rules = normalizeGradingScale(gradingScale);
   for (const rule of rules) {
-    if (percentage >= rule.minPercent) {
+    if (safePct >= rule.minPercent) {
       return rule.grade;
     }
   }
@@ -259,36 +275,49 @@ export function computeClassResults(
   specificRoundId?: string | null,
   gradingRules?: GradingRulesOptions
 ): ComputedStudentResult[] {
-  const passingPct = schoolClass.passingPercentage || fallbackPassingPct;
+  const rawPassing = Number(schoolClass?.passingPercentage);
+  const safeFallbackPassing = Number.isFinite(fallbackPassingPct) ? fallbackPassingPct : 33;
+  const passingPct =
+    Number.isFinite(rawPassing) && rawPassing >= 1 && rawPassing <= 90
+      ? rawPassing
+      : safeFallbackPassing;
   const gradingScale = normalizeGradingScale(gradingRules?.gradingScale);
   const failGrade = getFailGradeLabel(gradingRules?.failGradeLabel);
   const failStatusText = getFailStatusLabel(gradingRules?.failStatusLabel);
 
+  const safeSubjects = Array.isArray(schoolClass?.subjects) ? schoolClass.subjects : [];
+  const safeStudents = Array.isArray(students) ? students.filter(Boolean) : [];
   const rounds = getClassRounds(schoolClass);
-  const firstRoundId = rounds[0].id;
+  const firstRoundId = rounds[0]?.id || 'round_1';
   const targetRounds =
     specificRoundId && rounds.some((r) => r.id === specificRoundId)
       ? rounds.filter((r) => r.id === specificRoundId)
       : rounds;
 
-  const baseResults = students.map((student) => {
+  const baseResults = safeStudents.map((student) => {
     const roundResults: ComputedRoundResult[] = targetRounds.map((round) => {
       const entry = getStudentRoundEntry(student, round.id, firstRoundId);
       let rMax = 0;
       let rObt = 0;
       const rFailed: string[] = [];
 
-      const rSubjects: SubjectResultDetail[] = schoolClass.subjects.map((sub) => {
-        const overrideMax = round.subjectMaxMarks?.[sub.id];
-        const maxMarks = Math.max(0, Number(overrideMax ?? sub.maxMarks) || 0);
+      const rSubjects: SubjectResultDetail[] = safeSubjects.map((sub) => {
+        const subId = sub?.id || '';
+        const subName = sub?.name || 'Subject';
+        const overrideMax = round?.subjectMaxMarks?.[subId];
+        const maxMarks = Math.max(0, toFiniteNonNegative(overrideMax ?? sub?.maxMarks, 0));
         const passMarks =
           overrideMax !== undefined
             ? Math.ceil((maxMarks * passingPct) / 100)
-            : Math.max(0, Number(sub.passMarks) || Math.ceil((maxMarks * passingPct) / 100));
+            : Math.max(
+                0,
+                toFiniteNonNegative(sub?.passMarks, Math.ceil((maxMarks * passingPct) / 100))
+              );
 
         const isNotHeld = maxMarks === 0;
-        const isAbsent = !isNotHeld && (entry.isOverallAbsent || entry.absentSubjects.includes(sub.id));
-        const rawMark = Number(entry.marks[sub.id] ?? 0);
+        const isAbsent =
+          !isNotHeld && (entry.isOverallAbsent || entry.absentSubjects.includes(subId));
+        const rawMark = toFiniteNonNegative(entry.marks?.[subId], 0);
         const obtainedMarks = isNotHeld || isAbsent ? 0 : Math.min(maxMarks, Math.max(0, rawMark));
 
         rMax += maxMarks;
@@ -298,12 +327,12 @@ export function computeClassResults(
         const subPassed = isNotHeld ? true : !isAbsent && obtainedMarks >= passMarks;
 
         if (!subPassed) {
-          rFailed.push(sub.name);
+          rFailed.push(subName);
         }
 
         return {
-          subjectId: sub.id,
-          subjectName: sub.name,
+          subjectId: subId,
+          subjectName: subName,
           maxMarks,
           passMarks,
           obtainedMarks,
@@ -356,7 +385,7 @@ export function computeClassResults(
     let totalMax = 0;
     let totalObtained = 0;
 
-    const subjectDetails: SubjectResultDetail[] = schoolClass.subjects.map((sub, subIdx) => {
+    const subjectDetails: SubjectResultDetail[] = safeSubjects.map((sub, subIdx) => {
       let subMaxSum = 0;
       let subObtSum = 0;
       let subAbsentAll = true;
@@ -488,7 +517,11 @@ export function getTopThreeToppers(results: ComputedStudentResult[]): ComputedSt
 }
 
 export function getFailedStudents(results: ComputedStudentResult[]): ComputedStudentResult[] {
-  return results
-    .filter((r) => !r.passed)
-    .sort((a, b) => a.student.rollNo.localeCompare(b.student.rollNo, undefined, { numeric: true }));
+  return (Array.isArray(results) ? results : [])
+    .filter((r) => !r?.passed)
+    .sort((a, b) =>
+      String(a?.student?.rollNo || '').localeCompare(String(b?.student?.rollNo || ''), undefined, {
+        numeric: true,
+      })
+    );
 }

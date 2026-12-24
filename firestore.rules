@@ -104,6 +104,13 @@ service cloud.firestore {
         (val == '' || val.matches('^(/assets/|https://|data:image/(png|jpeg|webp);base64,).*'));
     }
 
+    function isSafePlainText(val, minLen, maxLen) {
+      return val is string &&
+        val.size() >= minLen &&
+        val.size() <= maxLen &&
+        !val.matches('(?is).*<\\s*(script|iframe|object|embed|style)\\b.*');
+    }
+
     // --- Validation Blueprints ---
     function isValidSchoolConfig(data) {
       return data.keys().hasAll([
@@ -119,12 +126,12 @@ service cloud.firestore {
           'cardTheme', 'resultStyle', 'updatedAt'
         ]) &&
         isValidId(data.principalId) &&
-        data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 120 &&
-        data.subtitle is string && data.subtitle.size() <= 160 &&
-        data.address is string && data.address.size() <= 240 &&
-        (!('contact' in data) || (data.contact is string && data.contact.size() <= 100)) &&
-        data.reportTitle is string && data.reportTitle.size() >= 1 && data.reportTitle.size() <= 120 &&
-        data.examSession is string && data.examSession.size() <= 80 &&
+        isSafePlainText(data.schoolName, 1, 120) &&
+        isSafePlainText(data.subtitle, 0, 160) &&
+        isSafePlainText(data.address, 0, 240) &&
+        (!('contact' in data) || isSafePlainText(data.contact, 0, 100)) &&
+        isSafePlainText(data.reportTitle, 1, 120) &&
+        isSafePlainText(data.examSession, 0, 80) &&
         isValidSafeImage(data.logoDataUrl, 80000) &&
         (!('principalSignatureDataUrl' in data) || isValidSafeImage(data.principalSignatureDataUrl, 60000)) &&
         (!('teacherSignatureDataUrl' in data) || isValidSafeImage(data.teacherSignatureDataUrl, 60000)) &&
@@ -209,13 +216,15 @@ service cloud.firestore {
         isValidId(data.principalId) &&
         data.classKey == classId &&
         isValidId(data.classKey) &&
-        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
-        data.section is string && data.section.size() <= 30 &&
-        data.examTitle is string && data.examTitle.size() >= 1 && data.examTitle.size() <= 100 &&
+        isSafePlainText(data.name, 1, 60) &&
+        isSafePlainText(data.section, 0, 30) &&
+        isSafePlainText(data.examTitle, 1, 100) &&
         data.passingPercentage is number && data.passingPercentage >= 1 && data.passingPercentage <= 90 &&
         data.resultsLocked is bool &&
         data.subjects is list && data.subjects.size() >= 1 && data.subjects.size() <= 15 &&
         data.subjects[0] is map &&
+        ('name' in data.subjects[0] && isSafePlainText(data.subjects[0].name, 1, 60)) &&
+        ('maxMarks' in data.subjects[0] && data.subjects[0].maxMarks is number && data.subjects[0].maxMarks >= 1 && data.subjects[0].maxMarks <= 1000) &&
         (!('rounds' in data) || (data.rounds is list && data.rounds.size() <= 12 && (data.rounds.size() == 0 || data.rounds[0] is map))) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -235,14 +244,15 @@ service cloud.firestore {
         isValidId(data.principalId) &&
         data.classId == classId &&
         isValidId(data.classId) &&
-        data.rollNo is string && data.rollNo.size() >= 1 && data.rollNo.size() <= 30 &&
-        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
-        data.fatherName is string && data.fatherName.size() <= 80 &&
+        isSafePlainText(data.rollNo, 1, 30) &&
+        isSafePlainText(data.name, 1, 80) &&
+        isSafePlainText(data.fatherName, 0, 80) &&
         data.totalDays is number && data.totalDays >= 0 && data.totalDays <= 366 &&
         data.presentDays is number && data.presentDays >= 0 && data.presentDays <= 366 &&
         data.lateDays is number && data.lateDays >= 0 && data.lateDays <= 366 &&
-        data.remarks is string && data.remarks.size() <= 300 &&
+        isSafePlainText(data.remarks, 0, 300) &&
         data.marks is map && data.marks.keys().size() <= 15 &&
+        (data.marks.values().size() == 0 || (data.marks.values()[0] is number && data.marks.values()[0] >= 0 && data.marks.values()[0] <= 1000)) &&
         (!('roundData' in data) || (data.roundData is map && data.roundData.keys().size() <= 12)) &&
         data.absentSubjects is list && data.absentSubjects.size() <= 15 &&
         (data.absentSubjects.size() == 0 || data.absentSubjects[0] is string) &&

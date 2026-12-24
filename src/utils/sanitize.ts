@@ -1,19 +1,40 @@
 import type { RoundConfig, StudentRoundData, SubjectConfig } from '../types/school';
 
 const CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+const ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+const EMOJI_RE = /[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0F]/gu;
 const SCRIPT_STYLE_BLOCK_RE = /<\s*(script|style|iframe|object|embed)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi;
 const HTML_TAG_RE = /<[^>]*>/g;
 const DANGEROUS_SCHEME_RE = /\b(javascript|vbscript|data\s*:\s*text\/html|data\s*:\s*image\/svg\+xml)\s*:/gi;
 const INLINE_HANDLER_RE = /\bon[a-z]{2,20}\s*=/gi;
 
+export interface SanitizeTextOptions {
+  allowEmojis?: boolean;
+}
+
 /**
  * Strips script/style blocks, HTML tags, inline event handler tokens,
- * dangerous URI schemes, and control characters, then trims and caps length.
+ * dangerous URI schemes, control/zero-width characters, and optionally emojis,
+ * then trims and caps length. Pre-truncates huge strings to avoid regex slowdown.
  */
-export function sanitizeText(raw: unknown, maxLength = 120): string {
+export function sanitizeText(
+  raw: unknown,
+  maxLength = 120,
+  options?: SanitizeTextOptions
+): string {
   if (raw === null || raw === undefined) return '';
-  let str = String(raw);
+  if (typeof raw === 'symbol' || typeof raw === 'function') return '';
+  let str = typeof raw === 'string' ? raw : String(raw);
+  // Pre-cap extreme inputs (e.g., 10,000–1,000,000 char pastes) before regex scanning
+  const preCap = Math.max(512, maxLength * 8 + 256);
+  if (str.length > preCap) {
+    str = str.slice(0, preCap);
+  }
   str = str.replace(CONTROL_CHARS_RE, '');
+  str = str.replace(ZERO_WIDTH_RE, '');
+  if (!options?.allowEmojis) {
+    str = str.replace(EMOJI_RE, '');
+  }
   str = str.replace(SCRIPT_STYLE_BLOCK_RE, '');
   str = str.replace(HTML_TAG_RE, '');
   str = str.replace(DANGEROUS_SCHEME_RE, '');
@@ -224,3 +245,205 @@ export function sanitizeRoundData(
   }
   return count > 0 ? out : undefined;
 }
+
+/**
+ * Returns a finite number or the fallback (blocks NaN, Infinity, null, undefined).
+ */
+export function safeFinite(raw: unknown, fallback = 0): number {
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : fallback;
+}
+
+export interface ValidatedScanApiResponse {
+  error?: string;
+  isValidResultSheet?: boolean;
+  errorMessage?: string;
+  sheetType?: 'class_register' | 'single_student_card';
+  auditChecks?: string[];
+  uncertainCells?: string[];
+  meta?: {
+    durationMs: number;
+    checkedRowTotals: number;
+    matchedRowTotals: number;
+  };
+  modelUsed?: string;
+  detectedRoundLabel?: string;
+  unmatchedSubjects?: string[];
+  detectedSubjects: Array<{ name: string; maxMarks: number }>;
+  detectedRounds: Array<{
+    roundKey: string;
+    label: string;
+    month: string;
+    subjectMaxMarks: Record<string, number>;
+  }>;
+  students: Array<{
+    rollNo: string;
+    name: string;
+    fatherName: string;
+    attendance: string;
+    marks: Record<string, number>;
+    absentSubjects: string[];
+    remarks: string;
+    rounds?: Record<
+      string,
+      {
+        marks: Record<string, number>;
+        absentSubjects: string[];
+        attendance: string;
+      }
+    >;
+  }>;
+}
+
+/**
+ * Strictly validates and sanitizes a parsed JSON payload from /api/scan-register.
+ * Returns null if the top-level value is not a plain object.
+ */
+export function validateScanApiResponse(raw: unknown): ValidatedScanApiResponse | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+
+  const sanitizeNamedMarks = (input: unknown, maxEntries = 20): Record<string, number> => {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+    const out: Record<string, number> = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+      if (count >= maxEntries) break;
+      const cleanKey = sanitizeText(k, 60);
+      if (!cleanKey) continue;
+      out[cleanKey] = sanitizeNumber(v, 0, 1000, 0);
+      count += 1;
+    }
+    return out;
+  };
+
+  const sanitizeNameArray = (input: unknown, maxItems = 20): string[] => {
+    if (!Array.isArray(input)) return [];
+    const out: string[] = [];
+    for (const item of input) {
+      if (out.length >= maxItems) break;
+      const clean = sanitizeText(item, 60);
+      if (clean) out.push(clean);
+    }
+    return out;
+  };
+
+  const detectedSubjects: ValidatedScanApiResponse['detectedSubjects'] = [];
+  if (Array.isArray(obj.detectedSubjects)) {
+    for (const item of obj.detectedSubjects) {
+      if (detectedSubjects.length >= 20) break;
+      if (!item || typeof item !== 'object') continue;
+      const s = item as Record<string, unknown>;
+      const name = sanitizeText(s.name, 60);
+      if (!name) continue;
+      detectedSubjects.push({
+        name,
+        maxMarks: sanitizeInt(s.maxMarks, 0, 1000, 100),
+      });
+    }
+  }
+
+  const detectedRounds: ValidatedScanApiResponse['detectedRounds'] = [];
+  if (Array.isArray(obj.detectedRounds)) {
+    for (let i = 0; i < obj.detectedRounds.length && detectedRounds.length < 12; i += 1) {
+      const item = obj.detectedRounds[i];
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      const rawKey = sanitizeText(r.roundKey, 40)
+        .replace(/[^a-zA-Z0-9_-]/g, '_')
+        .slice(0, 40);
+      detectedRounds.push({
+        roundKey: rawKey || `round_${i + 1}`,
+        label: sanitizeText(r.label, 40) || `Round ${i + 1}`,
+        month: sanitizeText(r.month, 30),
+        subjectMaxMarks: sanitizeNamedMarks(r.subjectMaxMarks, 20),
+      });
+    }
+  }
+
+  const students: ValidatedScanApiResponse['students'] = [];
+  if (Array.isArray(obj.students)) {
+    for (const item of obj.students) {
+      if (students.length >= 200) break;
+      if (!item || typeof item !== 'object') continue;
+      const st = item as Record<string, unknown>;
+      const name = sanitizeText(st.name, 80);
+      const rollNo = sanitizeText(st.rollNo, 30);
+      if (!name && !rollNo) continue;
+
+      let validatedRounds: ValidatedScanApiResponse['students'][number]['rounds'];
+      if (st.rounds && typeof st.rounds === 'object' && !Array.isArray(st.rounds)) {
+        const roundOut: NonNullable<typeof validatedRounds> = {};
+        let rCount = 0;
+        for (const [rk, rv] of Object.entries(st.rounds as Record<string, unknown>)) {
+          if (rCount >= 12) break;
+          if (!rv || typeof rv !== 'object' || Array.isArray(rv)) continue;
+          const safeRk = sanitizeText(rk, 40).replace(/[^a-zA-Z0-9_-]/g, '_');
+          if (!safeRk) continue;
+          const rObj = rv as Record<string, unknown>;
+          roundOut[safeRk] = {
+            marks: sanitizeNamedMarks(rObj.marks, 20),
+            absentSubjects: sanitizeNameArray(rObj.absentSubjects, 20),
+            attendance: sanitizeText(rObj.attendance, 30),
+          };
+          rCount += 1;
+        }
+        if (rCount > 0) validatedRounds = roundOut;
+      }
+
+      students.push({
+        rollNo: rollNo || 'N/A',
+        name: name || 'Unnamed Student',
+        fatherName: sanitizeText(st.fatherName, 80),
+        attendance: sanitizeText(st.attendance, 30),
+        marks: sanitizeNamedMarks(st.marks, 20),
+        absentSubjects: sanitizeNameArray(st.absentSubjects, 20),
+        remarks: sanitizeText(st.remarks, 200),
+        ...(validatedRounds ? { rounds: validatedRounds } : {}),
+      });
+    }
+  }
+
+  let validatedMeta: ValidatedScanApiResponse['meta'];
+  if (obj.meta && typeof obj.meta === 'object' && !Array.isArray(obj.meta)) {
+    const m = obj.meta as Record<string, unknown>;
+    validatedMeta = {
+      durationMs: sanitizeInt(m.durationMs, 0, 600000, 0),
+      checkedRowTotals: sanitizeInt(m.checkedRowTotals, 0, 500, 0),
+      matchedRowTotals: sanitizeInt(m.matchedRowTotals, 0, 500, 0),
+    };
+  }
+
+  return {
+    ...(typeof obj.error === 'string' ? { error: sanitizeText(obj.error, 400) } : {}),
+    ...(typeof obj.isValidResultSheet === 'boolean'
+      ? { isValidResultSheet: obj.isValidResultSheet }
+      : {}),
+    ...(typeof obj.errorMessage === 'string'
+      ? { errorMessage: sanitizeText(obj.errorMessage, 500) }
+      : {}),
+    ...(obj.sheetType === 'class_register' || obj.sheetType === 'single_student_card'
+      ? { sheetType: obj.sheetType }
+      : {}),
+    ...(Array.isArray(obj.auditChecks)
+      ? { auditChecks: sanitizeNameArray(obj.auditChecks, 30) }
+      : {}),
+    ...(Array.isArray(obj.uncertainCells)
+      ? { uncertainCells: sanitizeNameArray(obj.uncertainCells, 50) }
+      : {}),
+    ...(validatedMeta ? { meta: validatedMeta } : {}),
+    ...(typeof obj.modelUsed === 'string' ? { modelUsed: sanitizeText(obj.modelUsed, 80) } : {}),
+    ...(typeof obj.detectedRoundLabel === 'string'
+      ? { detectedRoundLabel: sanitizeText(obj.detectedRoundLabel, 60) }
+      : {}),
+    ...(Array.isArray(obj.unmatchedSubjects)
+      ? { unmatchedSubjects: sanitizeNameArray(obj.unmatchedSubjects, 20) }
+      : {}),
+    detectedSubjects,
+    detectedRounds,
+    students,
+  };
+}
+

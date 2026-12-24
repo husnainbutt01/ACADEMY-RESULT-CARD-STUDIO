@@ -13,6 +13,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -24,6 +25,7 @@ import {
   type DocumentData,
   type Firestore,
   type QueryDocumentSnapshot,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import {
   BOOTSTRAPPED_PRINCIPAL_EMAIL,
@@ -100,14 +102,36 @@ function resolveTenantPrincipalId(explicit?: string): string {
 
 type BatchOp = (batch: ReturnType<typeof writeBatch>) => void;
 
-async function commitOpsInBatches(targetDb: Firestore, ops: BatchOp[]): Promise<void> {
-  if (ops.length === 0) return;
+function commitOpsInBatches(targetDb: Firestore, ops: BatchOp[]): Promise<void> {
+  if (ops.length === 0) return Promise.resolve();
+  const commits: Promise<void>[] = [];
   for (let i = 0; i < ops.length; i += MAX_BATCH_OPS) {
     const chunk = ops.slice(i, i + MAX_BATCH_OPS);
     const batch = writeBatch(targetDb);
     chunk.forEach((op) => op(batch));
-    await batch.commit();
+    commits.push(batch.commit());
   }
+  return Promise.all(commits).then(() => undefined);
+}
+
+// Dispatches a Firestore write into IndexedDB cache immediately without blocking UI.
+// With persistentLocalCache, writes apply optimistically in-app and auto-sync when online.
+function dispatchBackgroundWrite(
+  task: () => Promise<void>,
+  operationType: OperationType,
+  path: string
+): void {
+  void task().catch((error) => {
+    const raw = error instanceof Error ? error.message : String(error ?? '');
+    if (/offline|unavailable|network/i.test(raw)) {
+      return;
+    }
+    try {
+      handleFirestoreError(error, operationType, path);
+    } catch {
+      // Already logged inside handleFirestoreError; never throw unhandled rejection
+    }
+  });
 }
 
 export function timestampToMillis(val: unknown): number | null {
@@ -570,25 +594,108 @@ export async function saveSchoolConfig(
     updatedAt: serverTimestamp(),
   };
 
-  try {
-    await runWithQuotaFailover(
-      {
-        principalId: safePrincipalId,
-        databaseId: databaseIdOverride,
-        operation: `write schoolConfig/${safePrincipalId}`,
-      },
-      async (targetDb) => {
-        await setDoc(doc(targetDb, 'schoolConfig', safePrincipalId), payload);
-      }
-    );
-    // Keep per-school local cache in sync immediately so subsequent navigations avoid a Firestore read
-    cacheSchoolConfigForPrincipal(safePrincipalId, {
-      ...config,
-      principalId: safePrincipalId,
-    } as SchoolConfig);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `schoolConfig/${safePrincipalId}`);
+  // Cache immediately so UI and offline reloads reflect changes instantly
+  cacheSchoolConfigForPrincipal(safePrincipalId, {
+    ...config,
+    principalId: safePrincipalId,
+  } as SchoolConfig);
+
+  dispatchBackgroundWrite(
+    () =>
+      runWithQuotaFailover(
+        {
+          principalId: safePrincipalId,
+          databaseId: databaseIdOverride,
+          operation: `write schoolConfig/${safePrincipalId}`,
+        },
+        (targetDb) => setDoc(doc(targetDb, 'schoolConfig', safePrincipalId), payload)
+      ),
+    OperationType.WRITE,
+    `schoolConfig/${safePrincipalId}`
+  );
+}
+
+export function subscribeSchoolConfig(
+  principalId: string,
+  onData: (cfg: SchoolConfig) => void,
+  onError?: (err: unknown) => void,
+  options?: {
+    academyNameFallback?: string;
+    databaseId?: string;
   }
+): Unsubscribe {
+  const safePrincipalId = sanitizeId(principalId);
+  const dbId = options?.databaseId
+    ? normalizeDatabaseId(options.databaseId)
+    : getDatabaseIdForPrincipal(safePrincipalId);
+  const targetDb = getDbById(dbId);
+  const ref = doc(targetDb, 'schoolConfig', safePrincipalId);
+
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (snap.exists()) {
+        const raw = (snap.data() || {}) as Record<string, unknown>;
+        const cfg: SchoolConfig = {
+          ...DEFAULT_SCHOOL_CONFIG,
+          ...(raw as Partial<SchoolConfig>),
+          principalId: sanitizeId(String(raw.principalId || safePrincipalId)),
+          schoolName:
+            sanitizeText(raw.schoolName, 120) ||
+            options?.academyNameFallback?.trim() ||
+            DEFAULT_SCHOOL_CONFIG.schoolName,
+          subtitle: sanitizeText(raw.subtitle, 160),
+          address: sanitizeText(raw.address, 240),
+          contact: raw.contact ? sanitizeText(raw.contact, 100) : '',
+          reportTitle: sanitizeText(raw.reportTitle, 120) || DEFAULT_SCHOOL_CONFIG.reportTitle,
+          examSession: sanitizeText(raw.examSession, 80),
+          logoDataUrl: sanitizeLogoUrl(raw.logoDataUrl, 80000),
+          principalSignatureDataUrl: sanitizeLogoUrl(raw.principalSignatureDataUrl, 60000),
+          teacherSignatureDataUrl: sanitizeLogoUrl(raw.teacherSignatureDataUrl, 60000),
+          schoolStampDataUrl: sanitizeLogoUrl(raw.schoolStampDataUrl, 60000),
+          passingPercentage: sanitizeInt(
+            raw.passingPercentage,
+            1,
+            90,
+            DEFAULT_SCHOOL_CONFIG.passingPercentage
+          ),
+          failStatusLabel: getFailStatusLabel(
+            typeof raw.failStatusLabel === 'string' ? raw.failStatusLabel : undefined
+          ),
+          failGradeLabel: getFailGradeLabel(
+            typeof raw.failGradeLabel === 'string' ? raw.failGradeLabel : undefined
+          ),
+          gradingScale: normalizeGradingScale(
+            Array.isArray(raw.gradingScale) ? (raw.gradingScale as SchoolConfig['gradingScale']) : undefined
+          ),
+          globalResultsLocked: Boolean(raw.globalResultsLocked),
+          principalSignatureLabel:
+            sanitizeText(raw.principalSignatureLabel, 60) ||
+            DEFAULT_SCHOOL_CONFIG.principalSignatureLabel,
+          teacherSignatureLabel:
+            sanitizeText(raw.teacherSignatureLabel, 60) ||
+            DEFAULT_SCHOOL_CONFIG.teacherSignatureLabel,
+        };
+        cacheSchoolConfigForPrincipal(safePrincipalId, cfg);
+        onData(cfg);
+      } else {
+        const cached = loadCachedSchoolConfigForPrincipal(safePrincipalId);
+        if (cached) {
+          onData(cached);
+        } else {
+          onData({
+            ...DEFAULT_SCHOOL_CONFIG,
+            principalId: safePrincipalId,
+            schoolName: options?.academyNameFallback?.trim() || DEFAULT_SCHOOL_CONFIG.schoolName,
+          });
+        }
+      }
+    },
+    (error) => {
+      if (onError) onError(error);
+      else console.error('schoolConfig snapshot error:', error);
+    }
+  );
 }
 
 export async function ensureInitialAcademySeed(user: StaffUser): Promise<boolean> {
@@ -751,6 +858,109 @@ export async function fetchClassesForUser(user: StaffUser): Promise<SchoolClass[
   return [];
 }
 
+export function subscribeClassesForUser(
+  user: StaffUser,
+  onData: (classes: SchoolClass[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const tenantPrincipalId = getEffectivePrincipalId(user);
+  if (user.databaseId) {
+    registerPrincipalDatabase(tenantPrincipalId, user.databaseId);
+  }
+  const dbId = user.databaseId
+    ? normalizeDatabaseId(user.databaseId)
+    : getDatabaseIdForPrincipal(tenantPrincipalId);
+  const targetDb = getDbById(dbId);
+
+  const normalizeClassSnap = (docId: string, rawInput: unknown): SchoolClass => {
+    const raw = (rawInput && typeof rawInput === 'object' ? rawInput : {}) as Record<string, unknown>;
+    const safeSubjects = sanitizeSubjects(raw.subjects, 15);
+    const safeRounds = sanitizeRounds(raw.rounds, 12);
+    return {
+      id: docId,
+      principalId: raw.principalId ? sanitizeId(String(raw.principalId)) : tenantPrincipalId,
+      classKey: raw.classKey ? sanitizeId(String(raw.classKey)) : docId,
+      name: sanitizeText(raw.name, 60) || 'Class',
+      section: sanitizeText(raw.section, 30),
+      examTitle: sanitizeText(raw.examTitle, 100) || 'Result',
+      passingPercentage: sanitizeInt(raw.passingPercentage, 1, 90, 33),
+      resultsLocked: Boolean(raw.resultsLocked),
+      subjects: safeSubjects.length > 0 ? safeSubjects : DEFAULT_ACADEMY_SUBJECTS,
+      ...(safeRounds.length > 0 ? { rounds: safeRounds } : {}),
+      createdAt: raw.createdAt instanceof Timestamp ? raw.createdAt : undefined,
+      updatedAt: raw.updatedAt instanceof Timestamp ? raw.updatedAt : undefined,
+    };
+  };
+
+  if (user.role === 'principal') {
+    const safePrincipalId = sanitizeId(user.uid);
+    const q = query(
+      collection(targetDb, 'classes'),
+      where('principalId', '==', safePrincipalId),
+      limit(50)
+    );
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => normalizeClassSnap(d.id, d.data()))
+          .sort((a, b) =>
+            String(a?.name || '').localeCompare(String(b?.name || ''), undefined, { numeric: true })
+          );
+        onData(list);
+      },
+      (error) => {
+        if (onError) onError(error);
+        else console.error('classes snapshot error:', error);
+      }
+    );
+  }
+
+  if (user.role === 'teacher' && Array.isArray(user.assignedClassIds) && user.assignedClassIds.length > 0) {
+    const classMap = new Map<string, SchoolClass>();
+    const unsubs: Unsubscribe[] = [];
+    const ids = user.assignedClassIds.slice(0, 20).map((cid) => sanitizeId(cid));
+
+    const emit = () => {
+      const list = Array.from(classMap.values()).sort((a, b) =>
+        String(a?.name || '').localeCompare(String(b?.name || ''), undefined, { numeric: true })
+      );
+      onData(list);
+    };
+
+    for (const safeId of ids) {
+      const unsub = onSnapshot(
+        doc(targetDb, 'classes', safeId),
+        (snap) => {
+          if (snap.exists()) {
+            const cls = normalizeClassSnap(snap.id, snap.data());
+            if (!user.principalId || !cls.principalId || cls.principalId === user.principalId) {
+              classMap.set(safeId, cls);
+            } else {
+              classMap.delete(safeId);
+            }
+          } else {
+            classMap.delete(safeId);
+          }
+          emit();
+        },
+        (error) => {
+          if (onError) onError(error);
+          else console.error(`classes/${safeId} snapshot error:`, error);
+        }
+      );
+      unsubs.push(unsub);
+    }
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }
+
+  onData([]);
+  return () => {};
+}
+
 // Website Owner Admin Panel helper: loads ONE specific academy's isolated records from its assigned shard
 export async function fetchClassesAndStudentsForAdminBackup(
   targetPrincipalId: string,
@@ -837,19 +1047,30 @@ export async function createClass(
     updatedAt: serverTimestamp(),
   };
 
-  try {
-    return await runWithQuotaFailover(
-      { principalId: safePrincipalId, operation: `create classes/${classId}` },
-      async (targetDb) => {
-        const ref = doc(targetDb, 'classes', classId);
-        await setDoc(ref, payload);
-        const snap = await getDoc(ref);
-        return { id: snap.id, ...(snap.data() as Omit<SchoolClass, 'id'>) };
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `classes/${classId}`);
-  }
+  const localCreated: SchoolClass = {
+    id: classId,
+    principalId: safePrincipalId,
+    classKey: classId,
+    name: payload.name,
+    section: payload.section,
+    examTitle: payload.examTitle,
+    passingPercentage: payload.passingPercentage,
+    resultsLocked: payload.resultsLocked,
+    subjects: payload.subjects,
+    rounds: payload.rounds,
+  };
+
+  dispatchBackgroundWrite(
+    () =>
+      runWithQuotaFailover(
+        { principalId: safePrincipalId, operation: `create classes/${classId}` },
+        (targetDb) => setDoc(doc(targetDb, 'classes', classId), payload)
+      ),
+    OperationType.CREATE,
+    `classes/${classId}`
+  );
+
+  return localCreated;
 }
 
 export async function updateClass(
@@ -889,16 +1110,16 @@ export async function updateClass(
   if (updates.rounds !== undefined) {
     sanitized.rounds = sanitizeRounds(updates.rounds, 12);
   }
-  try {
-    await runWithQuotaFailover(
-      { principalId: tenantId, operation: `update classes/${safeClassId}` },
-      async (targetDb) => {
-        await updateDoc(doc(targetDb, 'classes', safeClassId), sanitized);
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `classes/${safeClassId}`);
-  }
+
+  dispatchBackgroundWrite(
+    () =>
+      runWithQuotaFailover(
+        { principalId: tenantId, operation: `update classes/${safeClassId}` },
+        (targetDb) => updateDoc(doc(targetDb, 'classes', safeClassId), sanitized)
+      ),
+    OperationType.UPDATE,
+    `classes/${safeClassId}`
+  );
 }
 
 export interface DeleteArchiveContext {
@@ -951,81 +1172,82 @@ export async function deleteClass(
 ): Promise<void> {
   const safeClassId = sanitizeId(classId);
   const safePrincipalId = sanitizeId(principalId);
-  try {
-    await runWithQuotaFailover(
-      { principalId: safePrincipalId, operation: `delete classes/${safeClassId}` },
-      async (targetDb, activeDbId) => {
-        const classRef = doc(targetDb, 'classes', safeClassId);
-        const [classSnap, studentsSnap] = await Promise.all([
-          getDoc(classRef),
-          getDocs(
-            query(
-              collection(targetDb, 'classes', safeClassId, 'students'),
-              where('principalId', '==', safePrincipalId),
-              limit(300)
-            )
-          ),
-        ]);
+  dispatchBackgroundWrite(
+    () =>
+      runWithQuotaFailover(
+        { principalId: safePrincipalId, operation: `delete classes/${safeClassId}` },
+        async (targetDb, activeDbId) => {
+          const classRef = doc(targetDb, 'classes', safeClassId);
+          const [classSnap, studentsSnap] = await Promise.all([
+            getDoc(classRef),
+            getDocs(
+              query(
+                collection(targetDb, 'classes', safeClassId, 'students'),
+                where('principalId', '==', safePrincipalId),
+                limit(300)
+              )
+            ),
+          ]);
 
-        // 1. Archive class + all its students in primaryDb/deletedBackups for 15 days
-        if (classSnap.exists() && auth.currentUser) {
-          const classData = classSnap.data() as Record<string, unknown>;
-          const backupId = makeBackupDocId('class', safeClassId);
-          const expiresAt = getBackupExpiryTimestamp();
-          const clsLabelName = sanitizeText(String(classData.name || safeClassId), 60);
-          const clsSection = sanitizeText(String(classData.section || ''), 30);
-          const archivePayload = stripFirestoreValuesForArchive({
-            ...classData,
-            id: safeClassId,
-          }) as Record<string, unknown>;
-          const label = `Class ${clsLabelName}${clsSection ? ` (${clsSection})` : ''} · ${studentsSnap.docs.length} students`.slice(
-            0,
-            160
-          );
+          // 1. Archive class + all its students in primaryDb/deletedBackups for 15 days
+          if (classSnap.exists() && auth.currentUser && navigator.onLine) {
+            const classData = classSnap.data() as Record<string, unknown>;
+            const backupId = makeBackupDocId('class', safeClassId);
+            const expiresAt = getBackupExpiryTimestamp();
+            const clsLabelName = sanitizeText(String(classData.name || safeClassId), 60);
+            const clsSection = sanitizeText(String(classData.section || ''), 30);
+            const archivePayload = stripFirestoreValuesForArchive({
+              ...classData,
+              id: safeClassId,
+            }) as Record<string, unknown>;
+            const label = `Class ${clsLabelName}${clsSection ? ` (${clsSection})` : ''} · ${studentsSnap.docs.length} students`.slice(
+              0,
+              160
+            );
 
-          const archiveOps: BatchOp[] = [
-            (b) =>
-              b.set(doc(primaryDb, 'deletedBackups', backupId), {
-                principalId: safePrincipalId,
-                databaseId: normalizeDatabaseId(activeDbId),
-                ...(context?.academyName ? { academyName: sanitizeText(context.academyName, 120) } : {}),
-                entityType: 'class',
-                entityId: safeClassId,
-                classId: safeClassId,
-                label,
-                itemCount: studentsSnap.docs.length,
-                deletedByUid: auth.currentUser!.uid,
-                deletedByEmail: sanitizeEmail(auth.currentUser!.email || 'unknown', 120),
-                deletedAt: serverTimestamp(),
-                expiresAt,
-                payload: archivePayload,
+            const archiveOps: BatchOp[] = [
+              (b) =>
+                b.set(doc(primaryDb, 'deletedBackups', backupId), {
+                  principalId: safePrincipalId,
+                  databaseId: normalizeDatabaseId(activeDbId),
+                  ...(context?.academyName ? { academyName: sanitizeText(context.academyName, 120) } : {}),
+                  entityType: 'class',
+                  entityId: safeClassId,
+                  classId: safeClassId,
+                  label,
+                  itemCount: studentsSnap.docs.length,
+                  deletedByUid: auth.currentUser!.uid,
+                  deletedByEmail: sanitizeEmail(auth.currentUser!.email || 'unknown', 120),
+                  deletedAt: serverTimestamp(),
+                  expiresAt,
+                  payload: archivePayload,
+                }),
+              ...studentsSnap.docs.map((stuDoc) => (b: ReturnType<typeof writeBatch>) => {
+                const stuData = stripFirestoreValuesForArchive(stuDoc.data()) as Record<string, unknown>;
+                b.set(doc(primaryDb, 'deletedBackups', backupId, 'students', stuDoc.id), {
+                  principalId: safePrincipalId,
+                  classId: safeClassId,
+                  studentId: stuDoc.id,
+                  deletedAt: serverTimestamp(),
+                  expiresAt,
+                  payload: stuData,
+                });
               }),
-            ...studentsSnap.docs.map((stuDoc) => (b: ReturnType<typeof writeBatch>) => {
-              const stuData = stripFirestoreValuesForArchive(stuDoc.data()) as Record<string, unknown>;
-              b.set(doc(primaryDb, 'deletedBackups', backupId, 'students', stuDoc.id), {
-                principalId: safePrincipalId,
-                classId: safeClassId,
-                studentId: stuDoc.id,
-                deletedAt: serverTimestamp(),
-                expiresAt,
-                payload: stuData,
-              });
-            }),
-          ];
-          await commitOpsInBatches(primaryDb, archiveOps);
-        }
+            ];
+            void commitOpsInBatches(primaryDb, archiveOps).catch(() => {});
+          }
 
-        // 2. Delete original class & students
-        const ops: BatchOp[] = [
-          ...studentsSnap.docs.map((d) => (b: ReturnType<typeof writeBatch>) => b.delete(d.ref)),
-          (b) => b.delete(classRef),
-        ];
-        await commitOpsInBatches(targetDb, ops);
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `classes/${safeClassId}`);
-  }
+          // 2. Delete original class & students (non-blocking into IndexedDB cache)
+          const ops: BatchOp[] = [
+            ...studentsSnap.docs.map((d) => (b: ReturnType<typeof writeBatch>) => b.delete(d.ref)),
+            (b) => b.delete(classRef),
+          ];
+          await commitOpsInBatches(targetDb, ops);
+        }
+      ),
+    OperationType.DELETE,
+    `classes/${safeClassId}`
+  );
 }
 
 export async function fetchStudents(
@@ -1058,6 +1280,64 @@ export async function fetchStudents(
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeStudents(
+  classId: string,
+  principalId: string,
+  onData: (students: StudentRecord[]) => void,
+  onError?: (err: unknown) => void,
+  databaseIdOverride?: string
+): Unsubscribe {
+  const safeClassId = sanitizeId(classId);
+  const safePrincipalId = sanitizeId(principalId);
+  const dbId = databaseIdOverride
+    ? normalizeDatabaseId(databaseIdOverride)
+    : getDatabaseIdForPrincipal(safePrincipalId);
+  const targetDb = getDbById(dbId);
+
+  const q = query(
+    collection(targetDb, 'classes', safeClassId, 'students'),
+    where('principalId', '==', safePrincipalId),
+    limit(300)
+  );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: StudentRecord[] = snap.docs
+        .map((d) => {
+          const raw = (d.data() || {}) as Record<string, unknown>;
+          const cleanRoundData = sanitizeRoundData(raw.roundData, 12);
+          return {
+            id: d.id,
+            principalId: raw.principalId ? sanitizeId(String(raw.principalId)) : safePrincipalId,
+            classId: raw.classId ? sanitizeId(String(raw.classId)) : safeClassId,
+            rollNo: sanitizeText(raw.rollNo, 30) || 'N/A',
+            name: sanitizeText(raw.name, 80) || 'Unnamed Student',
+            fatherName: sanitizeText(raw.fatherName, 80),
+            totalDays: sanitizeInt(raw.totalDays, 0, 366, 0),
+            presentDays: sanitizeInt(raw.presentDays, 0, 366, 0),
+            lateDays: sanitizeInt(raw.lateDays, 0, 366, 0),
+            remarks: sanitizeText(raw.remarks, 300),
+            marks: sanitizeMarksMap(raw.marks, 15, 1000),
+            ...(cleanRoundData ? { roundData: cleanRoundData } : {}),
+            absentSubjects: sanitizeIdArray(raw.absentSubjects, 15, 60),
+            isOverallAbsent: Boolean(raw.isOverallAbsent),
+            createdAt: raw.createdAt instanceof Timestamp ? raw.createdAt : undefined,
+            updatedAt: raw.updatedAt instanceof Timestamp ? raw.updatedAt : undefined,
+          };
+        })
+        .sort((a, b) =>
+          String(a?.rollNo || '').localeCompare(String(b?.rollNo || ''), undefined, { numeric: true })
+        );
+      onData(list);
+    },
+    (error) => {
+      if (onError) onError(error);
+      else console.error(`students snapshot error (${safeClassId}):`, error);
+    }
+  );
 }
 
 export interface PaginatedStudentsResult {
@@ -1152,23 +1432,34 @@ export async function addStudent(
     payload.roundData = cleanRoundData;
   }
 
-  try {
-    return await runWithQuotaFailover(
-      { principalId: safePrincipalId, operation: `add student ${safeClassId}/${studentId}` },
-      async (targetDb) => {
-        const ref = doc(targetDb, 'classes', safeClassId, 'students', studentId);
-        await setDoc(ref, payload);
-        const snap = await getDoc(ref);
-        return { id: snap.id, ...(snap.data() as Omit<StudentRecord, 'id'>) };
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(
-      error,
-      OperationType.CREATE,
-      `classes/${safeClassId}/students/${studentId}`
-    );
-  }
+  const localCreated: StudentRecord = {
+    id: studentId,
+    principalId: safePrincipalId,
+    classId: safeClassId,
+    rollNo: payload.rollNo as string,
+    name: payload.name as string,
+    fatherName: payload.fatherName as string,
+    totalDays: payload.totalDays as number,
+    presentDays: payload.presentDays as number,
+    lateDays: payload.lateDays as number,
+    remarks: payload.remarks as string,
+    marks: payload.marks as Record<string, number>,
+    absentSubjects: payload.absentSubjects as string[],
+    isOverallAbsent: Boolean(payload.isOverallAbsent),
+    ...(cleanRoundData ? { roundData: cleanRoundData } : {}),
+  };
+
+  dispatchBackgroundWrite(
+    () =>
+      runWithQuotaFailover(
+        { principalId: safePrincipalId, operation: `add student ${safeClassId}/${studentId}` },
+        (targetDb) => setDoc(doc(targetDb, 'classes', safeClassId, 'students', studentId), payload)
+      ),
+    OperationType.CREATE,
+    `classes/${safeClassId}/students/${studentId}`
+  );
+
+  return localCreated;
 }
 
 export async function addStudentsBatch(
@@ -1231,20 +1522,21 @@ export async function addStudentsBatch(
     return { studentId, payload, local };
   });
 
-  try {
-    await runWithQuotaFailover(
-      { principalId: safePrincipalId, operation: `batch add ${prepared.length} students` },
-      async (targetDb) => {
-        const ops: BatchOp[] = prepared.map((item) => (batch) => {
-          batch.set(doc(targetDb, 'classes', safeClassId, 'students', item.studentId), item.payload);
-        });
-        await commitOpsInBatches(targetDb, ops);
-      }
-    );
-    return prepared.map((p) => p.local);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `classes/${safeClassId}/students`);
-  }
+  dispatchBackgroundWrite(
+    () =>
+      runWithQuotaFailover(
+        { principalId: safePrincipalId, operation: `batch add ${prepared.length} students` },
+        async (targetDb) => {
+          const ops: BatchOp[] = prepared.map((item) => (batch) => {
+            batch.set(doc(targetDb, 'classes', safeClassId, 'students', item.studentId), item.payload);
+          });
+          await commitOpsInBatches(targetDb, ops);
+        }
+      ),
+    OperationType.CREATE,
+    `classes/${safeClassId}/students`
+  );
+  return prepared.map((p) => p.local);
 }
 
 export async function upsertStudentsForScanBatch(
@@ -1315,30 +1607,31 @@ export async function upsertStudentsForScanBatch(
     return { studentId, isUpdate, payload, local };
   });
 
-  try {
-    await runWithQuotaFailover(
-      { principalId: safePrincipalId, operation: `batch upsert ${prepared.length} scan students` },
-      async (targetDb) => {
-        const ops: BatchOp[] = prepared.map((item) => (batch) => {
-          const ref = doc(targetDb, 'classes', safeClassId, 'students', item.studentId);
-          if (item.isUpdate) {
-            batch.update(ref, item.payload);
-          } else {
-            batch.set(ref, {
-              principalId: safePrincipalId,
-              classId: safeClassId,
-              ...item.payload,
-              createdAt: serverTimestamp(),
-            });
-          }
-        });
-        await commitOpsInBatches(targetDb, ops);
-      }
-    );
-    return prepared.map((p) => p.local);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `classes/${safeClassId}/students`);
-  }
+  dispatchBackgroundWrite(
+    () =>
+      runWithQuotaFailover(
+        { principalId: safePrincipalId, operation: `batch upsert ${prepared.length} scan students` },
+        async (targetDb) => {
+          const ops: BatchOp[] = prepared.map((item) => (batch) => {
+            const ref = doc(targetDb, 'classes', safeClassId, 'students', item.studentId);
+            if (item.isUpdate) {
+              batch.update(ref, item.payload);
+            } else {
+              batch.set(ref, {
+                principalId: safePrincipalId,
+                classId: safeClassId,
+                ...item.payload,
+                createdAt: serverTimestamp(),
+              });
+            }
+          });
+          await commitOpsInBatches(targetDb, ops);
+        }
+      ),
+    OperationType.WRITE,
+    `classes/${safeClassId}/students`
+  );
+  return prepared.map((p) => p.local);
 }
 
 export async function saveStudentsBatch(
@@ -1349,37 +1642,38 @@ export async function saveStudentsBatch(
   if (students.length === 0) return;
   const safeClassId = sanitizeId(classId);
   const tenantId = resolveTenantPrincipalId(principalId || students[0]?.principalId);
-  try {
-    await runWithQuotaFailover(
-      { principalId: tenantId, operation: `batch save ${students.length} students` },
-      async (targetDb) => {
-        const ops: BatchOp[] = students.map((s) => (batch) => {
-          const ref = doc(targetDb, 'classes', safeClassId, 'students', sanitizeId(s.id));
-          const cleanRoundData = sanitizeRoundData(compactRoundDataForStorage(s), 12);
-          const updatePayload: Record<string, unknown> = {
-            rollNo: sanitizeText(s.rollNo, 30) || '—',
-            name: sanitizeText(s.name, 80) || 'Student',
-            fatherName: sanitizeText(s.fatherName, 80),
-            totalDays: sanitizeInt(s.totalDays, 0, 366, 0),
-            presentDays: sanitizeInt(s.presentDays, 0, 366, 0),
-            lateDays: sanitizeInt(s.lateDays, 0, 366, 0),
-            remarks: sanitizeText(s.remarks, 300),
-            marks: sanitizeMarksMap(s.marks, 15, 1000),
-            absentSubjects: sanitizeIdArray(s.absentSubjects, 15, 60),
-            isOverallAbsent: Boolean(s.isOverallAbsent),
-            updatedAt: serverTimestamp(),
-          };
-          if (cleanRoundData) {
-            updatePayload.roundData = cleanRoundData;
-          }
-          batch.update(ref, updatePayload);
-        });
-        await commitOpsInBatches(targetDb, ops);
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `classes/${safeClassId}/students`);
-  }
+  dispatchBackgroundWrite(
+    () =>
+      runWithQuotaFailover(
+        { principalId: tenantId, operation: `batch save ${students.length} students` },
+        async (targetDb) => {
+          const ops: BatchOp[] = students.map((s) => (batch) => {
+            const ref = doc(targetDb, 'classes', safeClassId, 'students', sanitizeId(s.id));
+            const cleanRoundData = sanitizeRoundData(compactRoundDataForStorage(s), 12);
+            const updatePayload: Record<string, unknown> = {
+              rollNo: sanitizeText(s.rollNo, 30) || '—',
+              name: sanitizeText(s.name, 80) || 'Student',
+              fatherName: sanitizeText(s.fatherName, 80),
+              totalDays: sanitizeInt(s.totalDays, 0, 366, 0),
+              presentDays: sanitizeInt(s.presentDays, 0, 366, 0),
+              lateDays: sanitizeInt(s.lateDays, 0, 366, 0),
+              remarks: sanitizeText(s.remarks, 300),
+              marks: sanitizeMarksMap(s.marks, 15, 1000),
+              absentSubjects: sanitizeIdArray(s.absentSubjects, 15, 60),
+              isOverallAbsent: Boolean(s.isOverallAbsent),
+              updatedAt: serverTimestamp(),
+            };
+            if (cleanRoundData) {
+              updatePayload.roundData = cleanRoundData;
+            }
+            batch.update(ref, updatePayload);
+          });
+          await commitOpsInBatches(targetDb, ops);
+        }
+      ),
+    OperationType.WRITE,
+    `classes/${safeClassId}/students`
+  );
 }
 
 export async function deleteStudent(
@@ -1391,45 +1685,51 @@ export async function deleteStudent(
   const safeClassId = sanitizeId(classId);
   const safeStudentId = sanitizeId(studentId);
   const tenantId = resolveTenantPrincipalId(principalId);
-  try {
-    await runWithQuotaFailover(
-      { principalId: tenantId, operation: `delete student ${safeStudentId}` },
-      async (targetDb, activeDbId) => {
-        const stuRef = doc(targetDb, 'classes', safeClassId, 'students', safeStudentId);
-        const stuSnap = await getDoc(stuRef);
-        if (stuSnap.exists() && auth.currentUser) {
-          const stuData = stuSnap.data() as Record<string, unknown>;
-          const ownerPrincipalId = sanitizeId(String(stuData.principalId || tenantId));
-          const backupId = makeBackupDocId('student', safeStudentId);
-          const rollNo = sanitizeText(String(stuData.rollNo || '—'), 30);
-          const name = sanitizeText(String(stuData.name || 'Student'), 80);
-          const clsLabel = context?.className ? ` (${sanitizeText(context.className, 40)})` : '';
-          await setDoc(doc(primaryDb, 'deletedBackups', backupId), {
-            principalId: ownerPrincipalId,
-            databaseId: normalizeDatabaseId(activeDbId),
-            ...(context?.academyName ? { academyName: sanitizeText(context.academyName, 120) } : {}),
-            entityType: 'student',
-            entityId: safeStudentId,
-            classId: safeClassId,
-            label: `Roll ${rollNo} · ${name}${clsLabel}`.slice(0, 160),
-            itemCount: 1,
-            deletedByUid: auth.currentUser.uid,
-            deletedByEmail: sanitizeEmail(auth.currentUser.email || 'unknown', 120),
-            deletedAt: serverTimestamp(),
-            expiresAt: getBackupExpiryTimestamp(),
-            payload: stripFirestoreValuesForArchive({ ...stuData, id: safeStudentId }),
-          });
+  dispatchBackgroundWrite(
+    () =>
+      runWithQuotaFailover(
+        { principalId: tenantId, operation: `delete student ${safeStudentId}` },
+        async (targetDb, activeDbId) => {
+          const stuRef = doc(targetDb, 'classes', safeClassId, 'students', safeStudentId);
+          // Archive backup in the background when online without blocking deletion
+          if (navigator.onLine && auth.currentUser) {
+            void getDoc(stuRef)
+              .then((stuSnap) => {
+                if (!stuSnap.exists() || !auth.currentUser) return;
+                const stuData = stuSnap.data() as Record<string, unknown>;
+                const ownerPrincipalId = sanitizeId(String(stuData.principalId || tenantId));
+                const backupId = makeBackupDocId('student', safeStudentId);
+                const rollNo = sanitizeText(String(stuData.rollNo || '—'), 30);
+                const name = sanitizeText(String(stuData.name || 'Student'), 80);
+                const clsLabel = context?.className
+                  ? ` (${sanitizeText(context.className, 40)})`
+                  : '';
+                return setDoc(doc(primaryDb, 'deletedBackups', backupId), {
+                  principalId: ownerPrincipalId,
+                  databaseId: normalizeDatabaseId(activeDbId),
+                  ...(context?.academyName
+                    ? { academyName: sanitizeText(context.academyName, 120) }
+                    : {}),
+                  entityType: 'student',
+                  entityId: safeStudentId,
+                  classId: safeClassId,
+                  label: `Roll ${rollNo} · ${name}${clsLabel}`.slice(0, 160),
+                  itemCount: 1,
+                  deletedByUid: auth.currentUser.uid,
+                  deletedByEmail: sanitizeEmail(auth.currentUser.email || 'unknown', 120),
+                  deletedAt: serverTimestamp(),
+                  expiresAt: getBackupExpiryTimestamp(),
+                  payload: stripFirestoreValuesForArchive({ ...stuData, id: safeStudentId }),
+                });
+              })
+              .catch(() => {});
+          }
+          await deleteDoc(stuRef);
         }
-        await deleteDoc(stuRef);
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(
-      error,
-      OperationType.DELETE,
-      `classes/${safeClassId}/students/${safeStudentId}`
-    );
-  }
+      ),
+    OperationType.DELETE,
+    `classes/${safeClassId}/students/${safeStudentId}`
+  );
 }
 
 export async function fetchTeacherInvites(principalId: string): Promise<TeacherInvite[]> {

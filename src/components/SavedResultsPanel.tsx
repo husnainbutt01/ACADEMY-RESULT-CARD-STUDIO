@@ -16,9 +16,11 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ComputedStudentResult, SchoolClass, SchoolConfig, StudentRecord } from '../types/school';
 import { computeClassResults, getFailStatusLabel } from '../utils/calculations';
+import { ErrorBoundary } from './ErrorBoundary';
+import { PerformanceBarChart } from './PerformanceBarChart';
 
 interface SavedResultsPanelProps {
   schoolConfig: SchoolConfig;
@@ -58,6 +60,13 @@ export function SavedResultsPanel({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
   const [downloadingClassId, setDownloadingClassId] = useState<string | null>(null);
+  const pdfTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pdfTimerRef.current) window.clearTimeout(pdfTimerRef.current);
+    };
+  }, []);
 
   const failStatusText = getFailStatusLabel(schoolConfig.failStatusLabel);
   const failTitleLabel = `${failStatusText.charAt(0)}${failStatusText.slice(1).toLowerCase()}`;
@@ -100,9 +109,9 @@ export function SavedResultsPanel({
         if (statusFilter !== 'all' && r.statusLabel !== statusFilter) continue;
         if (
           q &&
-          !r.student.name.toLowerCase().includes(q) &&
-          !r.student.rollNo.toLowerCase().includes(q) &&
-          !s.schoolClass.name.toLowerCase().includes(q)
+          !String(r?.student?.name || '').toLowerCase().includes(q) &&
+          !String(r?.student?.rollNo || '').toLowerCase().includes(q) &&
+          !String(s?.schoolClass?.name || '').toLowerCase().includes(q)
         ) {
           continue;
         }
@@ -181,7 +190,11 @@ export function SavedResultsPanel({
         // Parent handles PDF error reporting
       })
       .finally(() => {
-        window.setTimeout(() => setDownloadingClassId(null), 500);
+        if (pdfTimerRef.current) window.clearTimeout(pdfTimerRef.current);
+        pdfTimerRef.current = window.setTimeout(() => {
+          setDownloadingClassId(null);
+          pdfTimerRef.current = null;
+        }, 500);
       });
   };
 
@@ -630,7 +643,28 @@ export function SavedResultsPanel({
         )}
       </div>
 
+      {/* Interactive Bar Graph: Class Performance Overview */}
+      <ErrorBoundary
+        variant="section"
+        sectionTitle="Class Performance Bar Graph"
+        resetKeys={[classFilter, statusFilter, search]}
+      >
+        <PerformanceBarChart
+          schoolConfig={schoolConfig}
+          classes={classes}
+          studentsByClass={studentsByClass}
+          classFilter={classFilter}
+          statusFilter={statusFilter}
+          search={search}
+        />
+      </ErrorBoundary>
+
       {/* Searchable All-Students Saved Results Table */}
+      <ErrorBoundary
+        variant="section"
+        sectionTitle="Saved Results Table"
+        resetKeys={[classFilter, statusFilter, page]}
+      >
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
         <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="relative flex-1 max-w-sm">
@@ -832,6 +866,7 @@ export function SavedResultsPanel({
           </div>
         )}
       </div>
+      </ErrorBoundary>
     </div>
   );
 }

@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Camera,
   CheckCircle2,
+  ImageOff,
   Layers,
   Loader2,
   Lock,
@@ -17,11 +18,13 @@ import {
   Upload,
   UserCheck,
   UserPlus,
+  WifiOff,
   X,
   Zap,
 } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { DEFAULT_ACADEMY_SUBJECTS, auth } from '../firebase';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import type {
   RoundConfig,
   SchoolClass,
@@ -31,7 +34,12 @@ import type {
   SubjectConfig,
 } from '../types/school';
 import { calculateGrade, getClassRounds } from '../utils/calculations';
-import { sanitizeNumber, sanitizeText } from '../utils/sanitize';
+import {
+  sanitizeNumber,
+  sanitizeText,
+  validateScanApiResponse,
+  type ValidatedScanApiResponse,
+} from '../utils/sanitize';
 
 interface AIRegisterScannerProps {
   schoolConfig: SchoolConfig;
@@ -587,6 +595,7 @@ export function AIRegisterScanner({
   onRefreshClassStudents,
   onRedirectToSaved,
 }: AIRegisterScannerProps) {
+  const isOnline = useOnlineStatus();
   // Build unified class selector: all existing classes + missing 1st-to-BS presets (Principal)
   const targetOptions = useMemo(() => {
     const existingByNorm = new Map<string, SchoolClass>();
@@ -800,6 +809,7 @@ export function AIRegisterScanner({
   const [scanElapsedSec, setScanElapsedSec] = useState(0);
   const [rotating, setRotating] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
+  const [isInvalidSheetError, setIsInvalidSheetError] = useState(false);
   const [rows, setRows] = useState<EditableScanRow[]>([]);
   const [scanSubjects, setScanSubjects] = useState<SubjectConfig[] | null>(null);
   const [detectedRounds, setDetectedRounds] = useState<DetectedRoundClient[]>([]);
@@ -1044,6 +1054,7 @@ export function AIRegisterScanner({
   const handleFileSelected = async (file: File | undefined) => {
     if (!file) return;
     setScanError(null);
+    setIsInvalidSheetError(false);
     if (!ALLOWED_TYPES.has(file.type)) {
       setScanError('Sirf JPG, PNG, ya WebP images upload karein.');
       return;
@@ -1086,12 +1097,20 @@ export function AIRegisterScanner({
   };
 
   const handleScanWithAI = async () => {
+    if (!isOnline) {
+      setIsInvalidSheetError(false);
+      setScanError(
+        'AI Register Scanner requires an active internet connection. Please reconnect to scan photos — manual entry and Result Card editing remain 100% functional offline.'
+      );
+      return;
+    }
     if (!selectedOption || !imagePreview || isLockedForUser || scanInFlightRef.current) {
       return;
     }
     scanInFlightRef.current = true;
     setScanning(true);
     setScanError(null);
+    setIsInvalidSheetError(false);
 
     try {
       const roundLabel =
@@ -1136,46 +1155,12 @@ export function AIRegisterScanner({
       });
 
       const rawResponseText = await resp.text();
-      type ScanApiResponse = {
-        error?: string;
-        sheetType?: 'class_register' | 'single_student_card';
-        auditChecks?: string[];
-        uncertainCells?: string[];
-        meta?: {
-          durationMs: number;
-          checkedRowTotals: number;
-          matchedRowTotals: number;
-        };
-        detectedSubjects?: Array<{ name: string; maxMarks: number }>;
-        detectedRounds?: Array<{
-          roundKey: string;
-          label: string;
-          month: string;
-          subjectMaxMarks: Record<string, number>;
-        }>;
-        students?: Array<{
-          rollNo: string;
-          name: string;
-          fatherName: string;
-          attendance: string;
-          marks: Record<string, number>;
-          absentSubjects: string[];
-          remarks: string;
-          rounds?: Record<
-            string,
-            {
-              marks: Record<string, number>;
-              absentSubjects: string[];
-              attendance: string;
-            }
-          >;
-        }>;
-      };
 
-      let data: ScanApiResponse | null = null;
+      let data: ValidatedScanApiResponse | null = null;
       if (rawResponseText.trim()) {
         try {
-          data = JSON.parse(rawResponseText) as ScanApiResponse;
+          const parsedRaw: unknown = JSON.parse(rawResponseText);
+          data = validateScanApiResponse(parsedRaw);
         } catch {
           data = null;
         }
@@ -1214,10 +1199,21 @@ export function AIRegisterScanner({
         );
       }
 
+      if (data.isValidResultSheet === false) {
+        setIsInvalidSheetError(true);
+        setScanError(
+          (data.errorMessage || '').trim() ||
+            'This image does not appear to be a valid school result register or marks sheet. Please upload a clear, well-lit photo of a school result register containing student names, roll numbers, and subject marks.'
+        );
+        return;
+      }
+
       const extracted = Array.isArray(data.students) ? data.students : [];
       if (extracted.length === 0) {
+        setIsInvalidSheetError(true);
         setScanError(
-          'Is photo se koi student row extract nahi hui. Zyada roshan aur seedhi photo dobara upload karein.'
+          (data.errorMessage || '').trim() ||
+            'No readable student marks were found in this photo. Please upload a clear, well-lit photo of a school result register or marks sheet containing student names, roll numbers, and subject marks.'
         );
         return;
       }
@@ -2343,16 +2339,27 @@ export function AIRegisterScanner({
                   <div className="flex flex-wrap gap-2.5">
                     <button
                       type="button"
-                      disabled={scanning || rotating || saving || isLockedForUser}
+                      disabled={!isOnline || scanning || rotating || saving || isLockedForUser}
                       aria-busy={scanning}
-                      aria-label="Scan register photo with AI"
+                      aria-label={
+                        !isOnline
+                          ? 'AI Register Scanner unavailable offline'
+                          : 'Scan register photo with AI'
+                      }
                       onClick={handleScanWithAI}
                       className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white rounded-xl shadow-md hover:opacity-95 disabled:opacity-60 disabled:cursor-not-allowed"
                       style={{
-                        background: 'linear-gradient(135deg, #39d24a 0%, #08b93a 100%)',
+                        background: !isOnline
+                          ? '#64748b'
+                          : 'linear-gradient(135deg, #39d24a 0%, #08b93a 100%)',
                       }}
                     >
-                      {scanning ? (
+                      {!isOnline ? (
+                        <>
+                          <WifiOff className="w-4 h-4" />
+                          Offline — Internet Required
+                        </>
+                      ) : scanning ? (
                         <>
                           <Loader2 className="w-4 h-4 animate-spin" />
                           Scanning... {scanElapsedSec.toFixed(1)}s
@@ -2411,14 +2418,94 @@ export function AIRegisterScanner({
             )}
           </div>
 
+          {!isOnline && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="p-4 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-950 flex items-start gap-3"
+            >
+              <WifiOff className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="font-bold text-amber-950">You are currently offline</p>
+                <p className="text-amber-900 leading-relaxed">
+                  The AI Register Scanner needs an active internet connection to read register photos. You can continue adding, editing, and deleting student results 100% offline using Method 1 (Manual Marksheet) or Method 3 (Result Card Editor).
+                </p>
+              </div>
+            </div>
+          )}
+
           {scanError && (
             <div
               role="alert"
               aria-live="assertive"
-              className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs font-semibold text-red-700 flex items-start gap-2"
+              className={`p-4 sm:p-5 rounded-2xl border flex flex-col sm:flex-row sm:items-start gap-3.5 ${
+                isInvalidSheetError
+                  ? 'bg-amber-50 border-amber-300 text-amber-950'
+                  : 'bg-red-50 border-red-200 text-red-900'
+              }`}
             >
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{scanError}</span>
+              <div
+                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                  isInvalidSheetError
+                    ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                    : 'bg-red-100 text-red-700 border border-red-200'
+                }`}
+              >
+                {isInvalidSheetError ? (
+                  <ImageOff className="w-5 h-5" />
+                ) : (
+                  <AlertTriangle className="w-5 h-5" />
+                )}
+              </div>
+              <div className="flex-1 min-w-0 space-y-2.5">
+                <div>
+                  <h4
+                    className={`text-sm font-extrabold ${
+                      isInvalidSheetError ? 'text-amber-950' : 'text-red-900'
+                    }`}
+                  >
+                    {isInvalidSheetError
+                      ? 'Could Not Detect a Result Register'
+                      : 'Scan Could Not Complete'}
+                  </h4>
+                  <p
+                    className={`text-xs sm:text-sm leading-relaxed mt-1 ${
+                      isInvalidSheetError ? 'text-amber-900' : 'text-red-800'
+                    }`}
+                  >
+                    {scanError}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isLockedForUser || scanning}
+                    onClick={() => {
+                      setScanError(null);
+                      setIsInvalidSheetError(false);
+                      uploadInputRef.current?.click();
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white rounded-xl shadow-sm transition-colors disabled:opacity-50 ${
+                      isInvalidSheetError
+                        ? 'bg-amber-700 hover:bg-amber-800'
+                        : 'bg-red-700 hover:bg-red-800'
+                    }`}
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Try Again / Upload Register Photo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScanError(null);
+                      setIsInvalidSheetError(false);
+                    }}
+                    className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
             </div>
           )}
         </div>
