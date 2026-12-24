@@ -3,6 +3,7 @@ import {
   CalendarClock,
   ClipboardCheck,
   ClipboardList,
+  FilePenLine,
   FileText,
   Settings,
   ShieldCheck,
@@ -19,6 +20,7 @@ import type { SchoolConfig, StaffUser } from '../types/school';
 export type DashboardCardAction =
   | 'method1'
   | 'method2'
+  | 'method3'
   | 'saved'
   | 'subusers'
   | 'activities'
@@ -176,26 +178,26 @@ export function DashboardHome({
         )}
       </div>
 
-      {/* Exact 2x3 Vibrant Colorful Dashboard Grid matching user's photo on White Background */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
+      {/* Top 3-Column Result Generation Methods Row */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5 mb-4 sm:mb-5">
         {/* Card 1: Generate Result — Method 1 (Bright Blue-Indigo) */}
         <button
           type="button"
           onClick={() => onNavigate('method1')}
-          className="grad-method1 group relative overflow-hidden rounded-2xl p-6 text-left text-white shadow-[0_12px_28px_-10px_rgba(61,90,241,0.55)] hover:shadow-[0_16px_34px_-10px_rgba(61,90,241,0.72)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 min-h-[168px] flex flex-col justify-between"
+          className="grad-method1 group relative overflow-hidden rounded-2xl p-5 sm:p-6 text-left text-white shadow-[0_12px_28px_-10px_rgba(61,90,241,0.55)] hover:shadow-[0_16px_34px_-10px_rgba(61,90,241,0.72)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 min-h-[164px] flex flex-col justify-between"
         >
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -top-14 -right-12 w-48 h-48 rounded-full bg-white/10"
+            className="pointer-events-none absolute -top-14 -right-12 w-44 h-44 rounded-full bg-white/10"
           />
-          <div className="relative z-10 w-13 h-13 rounded-2xl bg-white/25 backdrop-blur-sm flex items-center justify-center group-hover:scale-105 transition-transform duration-200">
+          <div className="relative z-10 w-12 h-12 rounded-2xl bg-white/25 backdrop-blur-sm flex items-center justify-center group-hover:scale-105 transition-transform duration-200">
             <FileText className="w-6 h-6 text-white" strokeWidth={2.2} />
           </div>
-          <div className="relative z-10 mt-6">
-            <h2 className="text-2xl sm:text-[26px] font-extrabold tracking-tight leading-tight text-white">
+          <div className="relative z-10 mt-5">
+            <h2 className="text-xl sm:text-[23px] font-extrabold tracking-tight leading-tight text-white">
               Generate Result
             </h2>
-            <p className="text-sm text-white/90 font-medium mt-1">Method 1</p>
+            <p className="text-xs sm:text-sm text-white/90 font-medium mt-1">Method 1</p>
           </div>
         </button>
 
@@ -203,24 +205,51 @@ export function DashboardHome({
         <button
           type="button"
           onClick={() => onNavigate('method2')}
-          className="grad-method2 group relative overflow-hidden rounded-2xl p-6 text-left text-white shadow-[0_12px_28px_-10px_rgba(44,203,70,0.52)] hover:shadow-[0_16px_34px_-10px_rgba(44,203,70,0.68)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 min-h-[168px] flex flex-col justify-between"
+          className="grad-method2 group relative overflow-hidden rounded-2xl p-5 sm:p-6 text-left text-white shadow-[0_12px_28px_-10px_rgba(44,203,70,0.52)] hover:shadow-[0_16px_34px_-10px_rgba(44,203,70,0.68)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 min-h-[164px] flex flex-col justify-between"
         >
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -top-14 -right-12 w-48 h-48 rounded-full bg-white/12"
+            className="pointer-events-none absolute -top-14 -right-12 w-44 h-44 rounded-full bg-white/12"
           />
-          <div className="relative z-10 w-13 h-13 rounded-2xl bg-white/25 backdrop-blur-sm flex items-center justify-center group-hover:scale-105 transition-transform duration-200">
+          <div className="relative z-10 w-12 h-12 rounded-2xl bg-white/25 backdrop-blur-sm flex items-center justify-center group-hover:scale-105 transition-transform duration-200">
             <FileText className="w-6 h-6 text-white" strokeWidth={2.2} />
           </div>
-          <div className="relative z-10 mt-6">
-            <h2 className="text-2xl sm:text-[26px] font-extrabold tracking-tight leading-tight text-white">
+          <div className="relative z-10 mt-5">
+            <h2 className="text-xl sm:text-[23px] font-extrabold tracking-tight leading-tight text-white">
               Generate Result
             </h2>
-            <p className="text-sm text-white/90 font-medium mt-1">
+            <p className="text-xs sm:text-sm text-white/90 font-medium mt-1">
               Method 2 (AI Register Scanner)
             </p>
           </div>
         </button>
+
+        {/* Card 3: Method 3 — Generate / Edit Result Card (Vibrant Pink-Violet-Indigo) */}
+        <button
+          type="button"
+          onClick={() => onNavigate('method3')}
+          className="grad-method3 group relative overflow-hidden rounded-2xl p-5 sm:p-6 text-left text-white shadow-[0_12px_28px_-10px_rgba(168,85,247,0.52)] hover:shadow-[0_16px_34px_-10px_rgba(168,85,247,0.72)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 min-h-[164px] flex flex-col justify-between"
+        >
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-14 -right-12 w-44 h-44 rounded-full bg-white/12"
+          />
+          <div className="relative z-10 w-12 h-12 rounded-2xl bg-white/25 backdrop-blur-sm flex items-center justify-center group-hover:scale-105 transition-transform duration-200">
+            <FilePenLine className="w-6 h-6 text-white" strokeWidth={2.2} />
+          </div>
+          <div className="relative z-10 mt-5">
+            <h2 className="text-xl sm:text-[23px] font-extrabold tracking-tight leading-tight text-white">
+              Method 3
+            </h2>
+            <p className="text-xs sm:text-sm text-white/90 font-medium mt-1">
+              Generate / Edit Result Card
+            </p>
+          </div>
+        </button>
+      </div>
+
+      {/* Bottom 2x2 Vibrant Management Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
 
         {/* Card 3: Saved Results (Vibrant Amber-Orange) */}
         <button

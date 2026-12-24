@@ -3,8 +3,12 @@ import {
   BookOpen,
   Building2,
   Check,
+  Eye,
+  EyeOff,
+  KeyRound,
   Lock,
   Plus,
+  RefreshCw,
   Save,
   Trash2,
   Unlock,
@@ -41,7 +45,12 @@ interface PrincipalPanelProps {
     >
   ) => Promise<void>;
   onDeleteClass: (classId: string) => Promise<void>;
-  onCreateInvite: (email: string, teacherName: string, assignedClassIds: string[]) => Promise<void>;
+  onCreateInvite: (
+    email: string,
+    password: string,
+    teacherName: string,
+    assignedClassIds: string[]
+  ) => Promise<void>;
   onUpdateInvite: (
     inviteId: string,
     updates: Partial<Pick<TeacherInvite, 'email' | 'teacherName' | 'assignedClassIds' | 'active'>>
@@ -132,11 +141,22 @@ export function PrincipalPanel({
   const [subjectDrafts, setSubjectDrafts] = useState<Record<string, SubjectConfig[]>>({});
   const [savingSubjects, setSavingSubjects] = useState(false);
 
-  // New Teacher Invite state
+  // New Teacher Sub-User Account state (Email + Password)
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteName, setInviteName] = useState('');
+  const [invitePassword, setInvitePassword] = useState('');
+  const [showInvitePassword, setShowInvitePassword] = useState(false);
   const [inviteClassIds, setInviteClassIds] = useState<string[]>([]);
   const [creatingInvite, setCreatingInvite] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [inviteSuccess, setInviteSuccess] = useState<string | null>(null);
+
+  const generateTeacherPassword = (len = 10): string => {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789@#';
+    const bytes = new Uint8Array(len);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => chars[b % chars.length]).join('');
+  };
 
   const currentSubjects = activeEditingClass
     ? subjectDrafts[activeEditingClass.id] ?? activeEditingClass.subjects
@@ -243,13 +263,49 @@ export function PrincipalPanel({
   };
 
   const handleCreateTeacherInvite = async () => {
-    if (!inviteEmail.trim() || !inviteName.trim()) return;
+    const cleanEmail = inviteEmail.trim().toLowerCase();
+    const cleanName = inviteName.trim();
+    const cleanPassword = invitePassword;
+    setInviteError(null);
+    setInviteSuccess(null);
+
+    if (!cleanName || !cleanEmail) {
+      setInviteError('Teacher ka naam aur valid email darj karein.');
+      return;
+    }
+    if (cleanPassword.length < 6) {
+      setInviteError('Password kam az kam 6 characters ka hona chahiye.');
+      return;
+    }
+    if (classes.length > 0 && inviteClassIds.length === 0) {
+      setInviteError('Teacher ke liye kam az kam 1 class select karein.');
+      return;
+    }
+
     setCreatingInvite(true);
     try {
-      await onCreateInvite(inviteEmail.trim().toLowerCase(), inviteName.trim(), inviteClassIds);
+      await onCreateInvite(cleanEmail, cleanPassword, cleanName, inviteClassIds);
+      setInviteSuccess(
+        `Account ban gaya! Teacher (${cleanEmail}) ab apne email aur set kiye gaye password se login karke assigned class manage kar sakta hai.`
+      );
       setInviteEmail('');
       setInviteName('');
+      setInvitePassword('');
+      setShowInvitePassword(false);
       setInviteClassIds([]);
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      if (raw.includes('auth/email-already-in-use')) {
+        setInviteError('Ye email pehle se registered hai. Doosra email istemal karein.');
+      } else if (raw.includes('auth/invalid-email')) {
+        setInviteError('Valid email address darj karein.');
+      } else if (raw.includes('auth/weak-password')) {
+        setInviteError('Password kamzor hai — kam az kam 6 characters rakhein.');
+      } else if (raw.includes('permission')) {
+        setInviteError('Permission error: Sirf Principal naye teacher accounts bana sakte hain.');
+      } else {
+        setInviteError(raw || 'Teacher account banane mein masla aaya.');
+      }
     } finally {
       setCreatingInvite(false);
     }
@@ -823,43 +879,89 @@ export function PrincipalPanel({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
             <div className="border-b border-slate-200 pb-3">
-              <h2 className="text-lg font-bold text-slate-900">Assign Class Teacher</h2>
-              <p className="text-xs text-slate-500">
-                Teachers sign in with their Google email and can ONLY see and edit their assigned classes.
+              <h2 className="text-lg font-bold text-slate-900">Create Class Teacher Account</h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Teacher ka email aur password set karein taake wo is login se apni assigned classes manage kar sakein.
               </p>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label htmlFor="teacher-name-input" className="block text-xs font-semibold text-slate-800 mb-1">
                 Teacher Name
               </label>
               <input
+                id="teacher-name-input"
                 type="text"
                 placeholder="e.g. Sir Kamran Ali"
                 value={inviteName}
                 onChange={(e) => setInviteName(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+                className="w-full px-3 py-2 text-sm text-slate-900 border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Teacher Google Email
+              <label htmlFor="teacher-email-input" className="block text-xs font-semibold text-slate-800 mb-1">
+                Teacher Email
               </label>
               <input
+                id="teacher-email-input"
                 type="email"
-                placeholder="teacher@gmail.com"
+                autoComplete="off"
+                placeholder="teacher@school.com"
                 value={inviteEmail}
                 onChange={(e) => setInviteEmail(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+                className="w-full px-3 py-2 text-sm text-slate-900 border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-2">
-                Allowed Classes
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor="teacher-password-input" className="block text-xs font-semibold text-slate-800">
+                  Login Password (min 6 characters)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInvitePassword(generateTeacherPassword(10));
+                    setShowInvitePassword(true);
+                  }}
+                  aria-label="Generate random teacher password"
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-[#3d5af1] hover:underline"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Generate
+                </button>
+              </div>
+              <div className="relative">
+                <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+                <input
+                  id="teacher-password-input"
+                  type={showInvitePassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  placeholder="Kam az kam 6 characters"
+                  value={invitePassword}
+                  onChange={(e) => setInvitePassword(e.target.value)}
+                  className="w-full pl-9 pr-10 py-2 text-sm text-slate-900 font-mono-num border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowInvitePassword((prev) => !prev)}
+                  aria-label={showInvitePassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-900"
+                >
+                  {showInvitePassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Ye email aur password teacher ko share karein taake wo login karke sirf apni class manage kare.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-800 mb-2">
+                Allowed Classes ({inviteClassIds.length} selected)
               </label>
-              <div className="space-y-2 max-h-48 overflow-y-auto border border-slate-200 rounded-lg p-3">
+              <div className="space-y-2 max-h-48 overflow-y-auto border border-slate-300 rounded-lg p-3">
                 {classes.map((cls) => {
                   const checked = inviteClassIds.includes(cls.id);
                   return (
@@ -883,17 +985,46 @@ export function PrincipalPanel({
                     </label>
                   );
                 })}
+                {classes.length === 0 && (
+                  <p className="text-xs text-slate-500">Pehle kam az kam ek class create karein.</p>
+                )}
               </div>
             </div>
+
+            {inviteError && (
+              <div
+                role="alert"
+                className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs font-semibold text-red-700"
+              >
+                {inviteError}
+              </div>
+            )}
+
+            {inviteSuccess && (
+              <div
+                role="status"
+                className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 flex items-start gap-2"
+              >
+                <Check className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{inviteSuccess}</span>
+              </div>
+            )}
 
             <button
               type="button"
               onClick={handleCreateTeacherInvite}
-              disabled={creatingInvite || !inviteEmail.trim() || !inviteName.trim()}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors disabled:opacity-50"
+              aria-busy={creatingInvite}
+              disabled={
+                creatingInvite ||
+                !inviteEmail.trim() ||
+                !inviteName.trim() ||
+                invitePassword.length < 6 ||
+                (classes.length > 0 && inviteClassIds.length === 0)
+              }
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <UserPlus className="w-4 h-4" />
-              {creatingInvite ? 'Adding Teacher...' : 'Grant Teacher Access'}
+              {creatingInvite ? 'Creating Account...' : 'Create Teacher Login Account'}
             </button>
           </div>
 
@@ -904,7 +1035,7 @@ export function PrincipalPanel({
               </h3>
               {teacherInvites.length === 0 ? (
                 <p className="text-sm text-slate-500 py-4">
-                  No teachers added yet. Add a teacher on the left so they can log in with Google and manage their assigned class.
+                  Abhi koi teacher account nahi bana. Left side form se email, password aur class select karke teacher account banayein.
                 </p>
               ) : (
                 <div className="divide-y divide-slate-200">

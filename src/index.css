@@ -63,6 +63,10 @@
   background: linear-gradient(135deg, #65ea52 0%, #2ccb46 54%, #12b035 100%);
   color: #ffffff;
 }
+.grad-method3 {
+  background: linear-gradient(135deg, #ec4899 0%, #a855f7 52%, #6366f1 100%);
+  color: #ffffff;
+}
 .grad-saved {
   background: linear-gradient(135deg, #ffc107 0%, #ff9800 55%, #f57c00 100%);
   color: #ffffff;

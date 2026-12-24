@@ -23,6 +23,11 @@ import { CertificateModal } from './components/CertificateModal';
 import { ClassMarksheet } from './components/ClassMarksheet';
 import { DashboardHome, type DashboardCardAction } from './components/DashboardHome';
 import { HiddenAdminPanel } from './components/HiddenAdminPanel';
+import {
+  Method3ResultCardEditor,
+  type Method3SavePayload,
+  type Method3SaveResult,
+} from './components/Method3ResultCardEditor';
 import { PrincipalPanel } from './components/PrincipalPanel';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAStatus';
 import { QuickClassModal } from './components/QuickClassModal';
@@ -55,10 +60,12 @@ import {
   getEffectivePrincipalId,
   isStaffAccountDeactivated,
   isStaffAccountExpired,
+  provisionStaffAccountWithExpiry,
   saveSchoolConfig,
   saveStudentsBatch,
   syncStaffUser,
   updateClass,
+  updateStaffAccountAccess,
   updateTeacherInvite,
   upsertStudentsForScanBatch,
 } from './services/schoolService';
@@ -111,6 +118,7 @@ type WorkspaceTab =
   | 'select-class'
   | 'marksheet'
   | 'method2'
+  | 'method3'
   | 'saved'
   | 'cards'
   | 'analytics'
@@ -1010,6 +1018,20 @@ export default function App() {
     );
   };
 
+  const handleRefreshClassStudents = async (classId: string): Promise<StudentRecord[]> => {
+    const targetCls = classes.find((c) => c.id === classId);
+    const tenantPrincipalId = targetCls?.principalId || getEffectivePrincipalId(staffUser);
+    if (!canUseCloud || !tenantPrincipalId) {
+      return studentsByClass[classId] || [];
+    }
+    const latest = await fetchStudents(classId, tenantPrincipalId);
+    setStudentsByClass((prev) => {
+      cacheStudentsForClass(classId, latest);
+      return { ...prev, [classId]: latest };
+    });
+    return latest;
+  };
+
   const handleSaveScannedBatch = async (
     classId: string,
     roundLabel: string,
@@ -1081,6 +1103,96 @@ export default function App() {
     showToast(`${items.length} students saved to Class ${clsName} (${roundLabel})!`);
   };
 
+  const handleSaveMethod3Result = async (
+    payload: Method3SavePayload
+  ): Promise<Method3SaveResult> => {
+    if (!assertCanMutateClass(payload.classId)) {
+      throw new Error('Unauthorized or class is locked.');
+    }
+    const targetCls = classes.find((c) => c.id === payload.classId);
+    if (!targetCls) {
+      throw new Error('Selected class was not found.');
+    }
+    const tenantPrincipalId = targetCls.principalId || getEffectivePrincipalId(staffUser);
+
+    const metaUpdates: Partial<Pick<SchoolClass, 'subjects' | 'rounds'>> = {
+      ...(payload.subjectsChanged ? { subjects: payload.nextSubjects } : {}),
+      ...(payload.roundsChanged ? { rounds: payload.nextRounds } : {}),
+    };
+    if (Object.keys(metaUpdates).length > 0) {
+      await handleUpdateClass(payload.classId, metaUpdates);
+    }
+    const updatedClass: SchoolClass = {
+      ...targetCls,
+      ...metaUpdates,
+    };
+
+    let savedStudent: StudentRecord;
+    if (canUseCloud) {
+      const savedRows = await upsertStudentsForScanBatch(
+        payload.classId,
+        [
+          {
+            existingId: payload.existingStudentId,
+            student: payload.student,
+          },
+        ],
+        tenantPrincipalId
+      );
+      if (!savedRows[0]) {
+        throw new Error('Failed to save student result.');
+      }
+      savedStudent = savedRows[0];
+      setStudentsByClass((prev) => {
+        const existingList = prev[payload.classId] || [];
+        const byId = new Map(existingList.map((s) => [s.id, s]));
+        byId.set(savedStudent.id, savedStudent);
+        const merged = Array.from(byId.values()).sort((a, b) =>
+          a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
+        );
+        cacheStudentsForClass(payload.classId, merged);
+        return { ...prev, [payload.classId]: merged };
+      });
+      markLastSyncedNow();
+    } else {
+      const stamp = Date.now().toString(36);
+      savedStudent = {
+        ...payload.student,
+        principalId: tenantPrincipalId,
+        id: payload.existingStudentId || `stu_local_${stamp}`,
+        classId: payload.classId,
+      };
+      setStudentsByClass((prev) => {
+        const existingList = prev[payload.classId] || [];
+        const byId = new Map(existingList.map((s) => [s.id, s]));
+        byId.set(savedStudent.id, savedStudent);
+        const merged = Array.from(byId.values()).sort((a, b) =>
+          a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
+        );
+        cacheStudentsForClass(payload.classId, merged);
+        return { ...prev, [payload.classId]: merged };
+      });
+      if (payload.existingStudentId) {
+        enqueuePendingOp('saveStudents', { classId: payload.classId, students: [savedStudent] });
+      } else {
+        enqueuePendingOp('addStudent', { classId: payload.classId, student: payload.student });
+      }
+      setPendingCount(loadPendingOps().length);
+    }
+
+    logAction(
+      'marks',
+      payload.existingStudentId
+        ? 'Updated Result Card (Method 3)'
+        : 'Created Result Card (Method 3)',
+      `${savedStudent.name} (Roll ${savedStudent.rollNo}) in Class ${updatedClass.name}`,
+      !canUseCloud
+    );
+    showToast('Result saved successfully!');
+
+    return { savedStudent, updatedClass };
+  };
+
   const handleDeleteStudent = async (studentId: string) => {
     if (!activeClassId || !assertCanMutateClass(activeClassId)) return;
     const stu = (studentsByClass[activeClassId] || []).find((s) => s.id === studentId);
@@ -1116,15 +1228,43 @@ export default function App() {
 
   const handleCreateInvite = async (
     email: string,
+    password: string,
     teacherName: string,
     assignedClassIds: string[]
   ) => {
     if (!assertPrincipalAccess('teacher invite create') || !staffUser) return;
-    const created = await createTeacherInvite(email, teacherName, assignedClassIds, staffUser.uid);
-    const next = [...teacherInvites, created];
-    setTeacherInvites(next);
-    cacheTeacherInvites(next);
-    logAction('user', 'Created Sub User Account', `${teacherName} (${email})`);
+    const cleanEmail = email.trim().toLowerCase();
+
+    // 1. Provision real Firebase Auth Email/Password account + Firestore users/{uid} doc
+    const createdAccount = await provisionStaffAccountWithExpiry({
+      email: cleanEmail,
+      password,
+      displayName: teacherName,
+      academyName: schoolConfig.schoolName,
+      role: 'teacher',
+      ownerPrincipalId: staffUser.uid,
+      assignedClassIds,
+      validityDays: 0,
+    });
+
+    const nextUsers = [
+      ...staffUsers.filter((u) => u.uid !== createdAccount.uid),
+      createdAccount,
+    ];
+    setStaffUsers(nextUsers);
+    cacheStaffUsers(nextUsers);
+
+    // 2. Also record the invite entry so Authorized Teachers controls (pause / class toggle / delete) stay synced
+    try {
+      const created = await createTeacherInvite(cleanEmail, teacherName, assignedClassIds, staffUser.uid);
+      const next = [...teacherInvites, created];
+      setTeacherInvites(next);
+      cacheTeacherInvites(next);
+    } catch {
+      // Auth account + users/{uid} profile are already active; invite list sync is non-blocking
+    }
+
+    logAction('user', 'Created Sub User Account', `${teacherName} (${cleanEmail})`);
   };
 
   const handleUpdateInvite = async (
@@ -1132,10 +1272,36 @@ export default function App() {
     updates: Partial<Pick<TeacherInvite, 'email' | 'teacherName' | 'assignedClassIds' | 'active'>>
   ) => {
     if (!assertPrincipalAccess('teacher invite update')) return;
+    const target = teacherInvites.find((inv) => inv.id === inviteId);
     await updateTeacherInvite(inviteId, updates);
     const next = teacherInvites.map((inv) => (inv.id === inviteId ? { ...inv, ...updates } : inv));
     setTeacherInvites(next);
     cacheTeacherInvites(next);
+
+    // Sync assigned classes & active/paused status directly onto the teacher's users/{uid} profile
+    if (target) {
+      const matchedUser = staffUsers.find(
+        (u) => u.role === 'teacher' && u.email.toLowerCase() === target.email.toLowerCase()
+      );
+      if (matchedUser) {
+        const accessUpdates: { assignedClassIds?: string[]; accountActive?: boolean } = {};
+        if (Array.isArray(updates.assignedClassIds)) {
+          accessUpdates.assignedClassIds = updates.assignedClassIds;
+        }
+        if (typeof updates.active === 'boolean') {
+          accessUpdates.accountActive = updates.active;
+        }
+        if (Object.keys(accessUpdates).length > 0) {
+          await updateStaffAccountAccess(matchedUser.uid, accessUpdates).catch(() => {});
+          const nextUsers = staffUsers.map((u) =>
+            u.uid === matchedUser.uid ? { ...u, ...accessUpdates } : u
+          );
+          setStaffUsers(nextUsers);
+          cacheStaffUsers(nextUsers);
+        }
+      }
+    }
+
     logAction('user', 'Updated Sub User Access', `Updated permissions for ${inviteId}`);
   };
 
@@ -1148,6 +1314,22 @@ export default function App() {
     const next = teacherInvites.filter((inv) => inv.id !== inviteId);
     setTeacherInvites(next);
     cacheTeacherInvites(next);
+
+    // Immediately deactivate matching teacher login account so access is revoked right away
+    if (target) {
+      const matchedUser = staffUsers.find(
+        (u) => u.role === 'teacher' && u.email.toLowerCase() === target.email.toLowerCase()
+      );
+      if (matchedUser) {
+        await updateStaffAccountAccess(matchedUser.uid, { accountActive: false }).catch(() => {});
+        const nextUsers = staffUsers.map((u) =>
+          u.uid === matchedUser.uid ? { ...u, accountActive: false } : u
+        );
+        setStaffUsers(nextUsers);
+        cacheStaffUsers(nextUsers);
+      }
+    }
+
     logAction('user', 'Removed Sub User', target?.teacherName || inviteId);
   };
 
@@ -1181,6 +1363,8 @@ export default function App() {
       setActiveTab('select-class');
     } else if (action === 'method2') {
       setActiveTab('method2');
+    } else if (action === 'method3') {
+      setActiveTab('method3');
     } else if (action === 'saved') {
       setActiveTab('saved');
     } else if (action === 'subusers') {
@@ -1718,10 +1902,22 @@ export default function App() {
             onCreateClass={handleCreateClass}
             onUpdateClassMeta={(cid, updates) => handleUpdateClass(cid, updates)}
             onSaveScannedBatch={handleSaveScannedBatch}
+            onRefreshClassStudents={handleRefreshClassStudents}
             onRedirectToSaved={(cid) => {
               setActiveClassId(cid);
               setActiveTab('saved');
             }}
+          />
+        ) : activeTab === 'method3' ? (
+          <Method3ResultCardEditor
+            schoolConfig={schoolConfig}
+            classes={classes}
+            studentsByClass={studentsByClass}
+            isPrincipal={isPrincipal}
+            onBackToDashboard={() => setActiveTab('dashboard')}
+            onCreateClass={handleCreateClass}
+            onRefreshClassStudents={handleRefreshClassStudents}
+            onSaveResult={handleSaveMethod3Result}
           />
         ) : activeTab === 'saved' ? (
           <SavedResultsPanel

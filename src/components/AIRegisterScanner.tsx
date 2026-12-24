@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   Camera,
   CheckCircle2,
   Layers,
@@ -14,6 +15,8 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  UserCheck,
+  UserPlus,
   X,
   Zap,
 } from 'lucide-react';
@@ -27,7 +30,7 @@ import type {
   StudentRoundData,
   SubjectConfig,
 } from '../types/school';
-import { getClassRounds } from '../utils/calculations';
+import { calculateGrade, getClassRounds } from '../utils/calculations';
 import { sanitizeNumber, sanitizeText } from '../utils/sanitize';
 
 interface AIRegisterScannerProps {
@@ -51,6 +54,7 @@ interface AIRegisterScannerProps {
       student: Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'>;
     }>
   ) => Promise<void>;
+  onRefreshClassStudents?: (classId: string) => Promise<StudentRecord[]>;
   onRedirectToSaved: (classId: string) => void;
 }
 
@@ -103,6 +107,177 @@ function normalizeClassKey(name: string): string {
   if (n === 'bs3' || n === 'bsiii' || n === 'bssemester3' || n === 'bsyear3') return 'bs3';
   if (n === 'bs4' || n === 'bsiv' || n === 'bssemester4' || n === 'bsyear4') return 'bs4';
   return n;
+}
+
+function normalizeRollKey(raw: string): string {
+  const cleaned = String(raw || '').trim().toLowerCase().replace(/\s+/g, '');
+  if (!cleaned) return '';
+  if (/^\d+$/.test(cleaned)) {
+    const stripped = cleaned.replace(/^0+/, '');
+    return stripped || '0';
+  }
+  return cleaned;
+}
+
+function normalizeNameKey(raw: string): string {
+  return String(raw || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function normalizeSubjectKey(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+interface StudentMatchResult {
+  student: StudentRecord;
+  matchedBy: 'roll' | 'name';
+}
+
+function buildStudentMatcher(students: StudentRecord[]) {
+  const byRoll = new Map<string, StudentRecord[]>();
+  const byName = new Map<string, StudentRecord[]>();
+
+  for (const stu of students) {
+    const rk = normalizeRollKey(stu.rollNo);
+    if (rk) {
+      const list = byRoll.get(rk);
+      if (list) list.push(stu);
+      else byRoll.set(rk, [stu]);
+    }
+    const nk = normalizeNameKey(stu.name);
+    if (nk) {
+      const list = byName.get(nk);
+      if (list) list.push(stu);
+      else byName.set(nk, [stu]);
+    }
+  }
+
+  return (rollNo: string, name: string): StudentMatchResult | null => {
+    const rk = normalizeRollKey(rollNo);
+    const nk = normalizeNameKey(name);
+
+    if (rk) {
+      const rollMatches = byRoll.get(rk);
+      if (rollMatches && rollMatches.length === 1) {
+        return { student: rollMatches[0], matchedBy: 'roll' };
+      }
+      if (rollMatches && rollMatches.length > 1) {
+        if (nk) {
+          const nameDisambig = rollMatches.find((s) => normalizeNameKey(s.name) === nk);
+          if (nameDisambig) return { student: nameDisambig, matchedBy: 'roll' };
+        }
+        return { student: rollMatches[0], matchedBy: 'roll' };
+      }
+    }
+
+    // Secondary check: match by studentName only if uniquely matched in class
+    if (nk) {
+      const nameMatches = byName.get(nk);
+      if (nameMatches && nameMatches.length === 1) {
+        return { student: nameMatches[0], matchedBy: 'name' };
+      }
+    }
+
+    return null;
+  };
+}
+
+function getExistingRoundSnapshot(
+  existing: StudentRecord | undefined,
+  targetRoundId: string,
+  firstRoundId: string
+): StudentRoundData | undefined {
+  if (!existing) return undefined;
+  if (existing.roundData && existing.roundData[targetRoundId]) {
+    return existing.roundData[targetRoundId];
+  }
+  // Backward compatibility when roundData is compacted for single-round classes
+  if (targetRoundId === firstRoundId) {
+    return {
+      marks: { ...(existing.marks || {}) },
+      absentSubjects: [...(existing.absentSubjects || [])],
+      isOverallAbsent: Boolean(existing.isOverallAbsent),
+      totalDays: Number(existing.totalDays) || 0,
+      presentDays: Number(existing.presentDays) || 0,
+      lateDays: Number(existing.lateDays) || 0,
+      remarks: existing.remarks || '',
+    };
+  }
+  return undefined;
+}
+
+function mergeClassSubjects(
+  existingSubjects: SubjectConfig[],
+  scannedSubjects: SubjectConfig[],
+  passingPct: number,
+  updateExistingMax: boolean
+): { mergedSubjects: SubjectConfig[]; idRemap: Record<string, string> } {
+  const merged = existingSubjects.map((s) => ({ ...s }));
+  const idRemap: Record<string, string> = {};
+
+  for (const sc of scannedSubjects) {
+    const scNorm = normalizeSubjectKey(sc.name);
+    const matchIdx = merged.findIndex(
+      (ex) => ex.id === sc.id || (scNorm && normalizeSubjectKey(ex.name) === scNorm)
+    );
+    if (matchIdx !== -1) {
+      const ex = merged[matchIdx];
+      idRemap[sc.id] = ex.id;
+      if (updateExistingMax && sc.maxMarks > 0) {
+        const nextMax = Math.max(1, Math.round(sc.maxMarks));
+        merged[matchIdx] = {
+          ...ex,
+          maxMarks: nextMax,
+          passMarks: Math.ceil((nextMax * passingPct) / 100),
+        };
+      }
+    } else if (merged.length < 15) {
+      const usedIds = new Set(merged.map((m) => m.id));
+      let nextId = sc.id;
+      if (usedIds.has(nextId)) {
+        nextId = makeSubjectSlugId(sc.name, usedIds);
+      }
+      const nextMax = Math.max(1, Math.round(sc.maxMarks || 100));
+      merged.push({
+        id: nextId,
+        name: sc.name,
+        maxMarks: nextMax,
+        passMarks: Math.ceil((nextMax * passingPct) / 100),
+      });
+      idRemap[sc.id] = nextId;
+    } else {
+      idRemap[sc.id] = sc.id;
+    }
+  }
+
+  return { mergedSubjects: merged, idRemap };
+}
+
+interface RowMergePreview {
+  existing: StudentRecord | null;
+  matchedBy: 'roll' | 'name' | null;
+  addingSubjects: string[];
+  updatingSubjects: string[];
+  keptSubjects: Array<{ id: string; name: string; obtained: number; maxMarks: number; isAbsent: boolean }>;
+  mergedObtained: number;
+  mergedMax: number;
+  mergedPct: number;
+  mergedGrade: string;
+}
+
+interface SavedBatchSummary {
+  classId: string;
+  className: string;
+  roundLabel: string;
+  totalSaved: number;
+  newCount: number;
+  updatedCount: number;
+  subjectNames: string[];
+  addedSubjectNames: string[];
+  savedAt: string;
 }
 
 interface DetectedRoundClient {
@@ -409,6 +584,7 @@ export function AIRegisterScanner({
   onCreateClass,
   onUpdateClassMeta,
   onSaveScannedBatch,
+  onRefreshClassStudents,
   onRedirectToSaved,
 }: AIRegisterScannerProps) {
   // Build unified class selector: all existing classes + missing 1st-to-BS presets (Principal)
@@ -615,6 +791,7 @@ export function AIRegisterScanner({
   } | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadSectionRef = useRef<HTMLDivElement | null>(null);
   const scanInFlightRef = useRef(false);
   const saveInFlightRef = useRef(false);
 
@@ -640,6 +817,7 @@ export function AIRegisterScanner({
   } | null>(null);
   const [syncPhotoSubjects, setSyncPhotoSubjects] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [savedSummary, setSavedSummary] = useState<SavedBatchSummary | null>(null);
 
   useEffect(() => {
     if (!scanning) {
@@ -690,14 +868,178 @@ export function AIRegisterScanner({
     [activeTableSubjects]
   );
 
-  const existingByRoll = useMemo(() => {
-    const map = new Map<string, StudentRecord>();
-    if (!selectedExistingClass) return map;
-    for (const stu of studentsByClass[selectedExistingClass.id] || []) {
-      map.set(stu.rollNo.trim().toLowerCase(), stu);
+  const existingStudentsList = useMemo(
+    () => (selectedExistingClass ? studentsByClass[selectedExistingClass.id] || [] : []),
+    [selectedExistingClass, studentsByClass]
+  );
+
+  const matchExistingStudent = useMemo(
+    () => buildStudentMatcher(existingStudentsList),
+    [existingStudentsList]
+  );
+
+  const previewMergeContext = useMemo(() => {
+    const passingPct =
+      selectedExistingClass?.passingPercentage ||
+      (selectedOption?.isBS ? 40 : schoolConfig.passingPercentage || 33);
+    const firstRoundId = rounds[0]?.id || 'round_1';
+    const focusDetected = activeDetectedRound || detectedRounds[0] || null;
+    const focusKey = focusDetected?.roundKey || firstRoundId;
+    const mappedTarget = focusDetected ? roundMappings[focusDetected.roundKey] : undefined;
+    const targetRoundId =
+      mappedTarget && mappedTarget !== '__skip__' && mappedTarget !== '__new__'
+        ? mappedTarget
+        : firstRoundId;
+    const isNewRoundTarget = mappedTarget === '__new__';
+
+    const existingClassSubjects = selectedExistingClass ? selectedExistingClass.subjects : [];
+    const { mergedSubjects, idRemap } = mergeClassSubjects(
+      existingClassSubjects,
+      activeTableSubjects,
+      passingPct,
+      syncPhotoSubjects
+    );
+    const scannedCanonicalIds = new Set(
+      activeTableSubjects
+        .filter((sub) => {
+          const max = focusDetected?.subjectMaxMarks?.[sub.id] ?? sub.maxMarks;
+          return max > 0;
+        })
+        .map((sub) => idRemap[sub.id] || sub.id)
+    );
+
+    const byRowKey: Record<string, RowMergePreview> = {};
+    let newCount = 0;
+    let updateCount = 0;
+    const allAddingNames = new Set<string>();
+    const allUpdatingNames = new Set<string>();
+
+    for (const r of rows) {
+      const match = matchExistingStudent(r.rollNo, r.name);
+      const existing = match?.student || null;
+      const entry = r.rounds[focusKey] || EMPTY_ROUND_ENTRY;
+      const prevRound =
+        existing && !isNewRoundTarget
+          ? getExistingRoundSnapshot(existing, targetRoundId, firstRoundId)
+          : undefined;
+      const prevMarks = prevRound?.marks || {};
+      const prevAbsent = new Set(prevRound?.absentSubjects || []);
+
+      const addingSubjects: string[] = [];
+      const updatingSubjects: string[] = [];
+      const keptSubjects: RowMergePreview['keptSubjects'] = [];
+
+      const mergedMarks: Record<string, number> = { ...prevMarks };
+      const mergedAbsent = new Set<string>(prevAbsent);
+
+      for (const sub of activeTableSubjects) {
+        const subMax = focusDetected?.subjectMaxMarks?.[sub.id] ?? sub.maxMarks;
+        if (subMax <= 0) continue;
+        const canonId = idRemap[sub.id] || sub.id;
+        const isAbs = entry.absentSubjectIds.includes(sub.id);
+        const obt = isAbs ? 0 : Math.max(0, Number(entry.marks[sub.id]) || 0);
+
+        const hadSavedValue =
+          existing !== null &&
+          !isNewRoundTarget &&
+          ((Object.prototype.hasOwnProperty.call(prevMarks, canonId) && Number(prevMarks[canonId]) > 0) ||
+            prevAbsent.has(canonId));
+
+        if (existing) {
+          if (hadSavedValue) {
+            updatingSubjects.push(sub.name);
+            allUpdatingNames.add(sub.name);
+          } else {
+            addingSubjects.push(sub.name);
+            allAddingNames.add(sub.name);
+          }
+        }
+
+        mergedMarks[canonId] = obt;
+        if (isAbs) mergedAbsent.add(canonId);
+        else mergedAbsent.delete(canonId);
+      }
+
+      if (existing && !isNewRoundTarget) {
+        for (const clsSub of existingClassSubjects) {
+          if (scannedCanonicalIds.has(clsSub.id)) continue;
+          const hasMark =
+            Object.prototype.hasOwnProperty.call(prevMarks, clsSub.id) &&
+            Number(prevMarks[clsSub.id]) > 0;
+          const isAbs = prevAbsent.has(clsSub.id);
+          if (!hasMark && !isAbs) continue;
+          keptSubjects.push({
+            id: clsSub.id,
+            name: clsSub.name,
+            obtained: isAbs ? 0 : Math.max(0, Number(prevMarks[clsSub.id]) || 0),
+            maxMarks: Math.max(0, Number(clsSub.maxMarks) || 0),
+            isAbsent: isAbs,
+          });
+        }
+      }
+
+      // Compute combined totals across kept + newly scanned subjects
+      let mergedObtained = 0;
+      let mergedMax = 0;
+      const targetRoundConfig = rounds.find((rr) => rr.id === targetRoundId);
+      for (const mSub of mergedSubjects) {
+        const isScanned = scannedCanonicalIds.has(mSub.id);
+        const isKept = keptSubjects.some((ks) => ks.id === mSub.id);
+        if (!isScanned && !isKept) continue;
+        const scannedSource = activeTableSubjects.find((s) => (idRemap[s.id] || s.id) === mSub.id);
+        const maxVal = isScanned && scannedSource
+          ? focusDetected?.subjectMaxMarks?.[scannedSource.id] ?? scannedSource.maxMarks
+          : Math.max(0, Number(targetRoundConfig?.subjectMaxMarks?.[mSub.id] ?? mSub.maxMarks) || 0);
+        if (maxVal <= 0) continue;
+        const isAbs = mergedAbsent.has(mSub.id);
+        mergedMax += maxVal;
+        mergedObtained += isAbs ? 0 : Math.min(maxVal, Math.max(0, Number(mergedMarks[mSub.id]) || 0));
+      }
+
+      const mergedPct = mergedMax > 0 ? Number(((mergedObtained / mergedMax) * 100).toFixed(1)) : 0;
+      const mergedGrade =
+        mergedMax > 0
+          ? calculateGrade(mergedPct, passingPct, schoolConfig.gradingScale, schoolConfig.failGradeLabel)
+          : '—';
+
+      if (existing) updateCount += 1;
+      else newCount += 1;
+
+      byRowKey[r.rowKey] = {
+        existing,
+        matchedBy: match?.matchedBy || null,
+        addingSubjects,
+        updatingSubjects,
+        keptSubjects,
+        mergedObtained,
+        mergedMax,
+        mergedPct,
+        mergedGrade,
+      };
     }
-    return map;
-  }, [selectedExistingClass, studentsByClass]);
+
+    return {
+      byRowKey,
+      newCount,
+      updateCount,
+      allAddingNames: Array.from(allAddingNames),
+      allUpdatingNames: Array.from(allUpdatingNames),
+    };
+  }, [
+    activeDetectedRound,
+    activeTableSubjects,
+    detectedRounds,
+    matchExistingStudent,
+    roundMappings,
+    rounds,
+    rows,
+    schoolConfig.failGradeLabel,
+    schoolConfig.gradingScale,
+    schoolConfig.passingPercentage,
+    selectedExistingClass,
+    selectedOption?.isBS,
+    syncPhotoSubjects,
+  ]);
 
   const handleFileSelected = async (file: File | undefined) => {
     if (!file) return;
@@ -712,6 +1054,7 @@ export function AIRegisterScanner({
         name: file.name || 'register_photo.jpg',
         ...compressed,
       });
+      setSavedSummary(null);
       resetScanState(false);
     } catch (err) {
       setScanError(err instanceof Error ? err.message : 'Image load nahi ho saki.');
@@ -884,8 +1227,8 @@ export function AIRegisterScanner({
         (selectedOption.isBS ? 40 : schoolConfig.passingPercentage || 33);
 
       // Build SubjectConfig list from photo's detectedSubjects (preserving existing IDs when names match)
-      const existingByLowerName = new Map(
-        baseSubjects.map((s) => [s.name.trim().toLowerCase(), s])
+      const existingByNormName = new Map(
+        baseSubjects.map((s) => [normalizeSubjectKey(s.name), s])
       );
       const usedIds = new Set<string>(baseSubjects.map((s) => s.id));
       const rawDetected = Array.isArray(data.detectedSubjects) ? data.detectedSubjects : [];
@@ -896,11 +1239,11 @@ export function AIRegisterScanner({
       for (const ds of rawDetected) {
         const cleanName = sanitizeText(ds.name, 60);
         if (!cleanName) continue;
-        const lower = cleanName.toLowerCase();
-        if (seenNames.has(lower)) continue;
-        seenNames.add(lower);
+        const norm = normalizeSubjectKey(cleanName);
+        if (!norm || seenNames.has(norm)) continue;
+        seenNames.add(norm);
 
-        const existingSub = existingByLowerName.get(lower);
+        const existingSub = existingByNormName.get(norm);
         const rawDsMax = Number(ds.maxMarks);
         const maxMarks =
           Number.isFinite(rawDsMax) && rawDsMax > 0
@@ -1340,7 +1683,7 @@ export function AIRegisterScanner({
             id: newId,
             label: cleanLabel,
             month: cleanMonth,
-            subjectMaxMarks: { ...dr.subjectMaxMarks },
+            subjectMaxMarks: {},
           });
           resolvedMappings.push({
             detected: dr,
@@ -1352,15 +1695,6 @@ export function AIRegisterScanner({
           const existingIdx = nextRounds.findIndex((r) => r.id === mapped);
           if (existingIdx !== -1) {
             const existingRound = nextRounds[existingIdx];
-            if (syncPhotoSubjects) {
-              nextRounds[existingIdx] = {
-                ...existingRound,
-                subjectMaxMarks: {
-                  ...(existingRound.subjectMaxMarks || {}),
-                  ...dr.subjectMaxMarks,
-                },
-              };
-            }
             resolvedMappings.push({
               detected: dr,
               targetRoundId: existingRound.id,
@@ -1378,52 +1712,81 @@ export function AIRegisterScanner({
       }
 
       const firstRoundId = nextRounds[0]?.id || 'round_1';
-      const isSingleRoundSave = resolvedMappings.length === 1;
-      const singleTargetsFirstOrGeneral =
-        isSingleRoundSave &&
-        (selectedRoundId === 'general' || resolvedMappings[0].targetRoundId === firstRoundId);
+      const passingPct =
+        targetClass?.passingPercentage ||
+        (selectedOption.isBS ? 40 : schoolConfig.passingPercentage || 33);
 
-      // Prepare class subjects (never overwrite existing base maxMarks on multi-round saves)
-      let nextSubjects: SubjectConfig[];
-      if (!wasExistingClass) {
-        nextSubjects = (subjectsToSave.length > 0 ? subjectsToSave : baseSubjects).map((s) => ({
-          ...s,
-          maxMarks: Math.max(1, s.maxMarks || 100),
-          passMarks: Math.ceil((Math.max(1, s.maxMarks || 100) * (selectedOption.isBS ? 40 : schoolConfig.passingPercentage || 33)) / 100),
-        }));
-      } else if (singleTargetsFirstOrGeneral && syncPhotoSubjects && scanSubjects && scanSubjects.length > 0) {
-        const drMaxMap = resolvedMappings[0].detected.subjectMaxMarks || {};
-        nextSubjects = subjectsToSave.map((s) => ({
-          ...s,
-          maxMarks: Math.max(1, s.maxMarks || 100),
-          passMarks: Math.ceil((Math.max(1, s.maxMarks || 100) * (targetClass?.passingPercentage || schoolConfig.passingPercentage || 33)) / 100),
-        }));
-        // Preserve explicit 0 overrides on round 1 when a test was not held in that round
-        const r0 = nextRounds[0];
-        if (r0) {
-          const cleaned = { ...(r0.subjectMaxMarks || {}) };
-          for (const s of nextSubjects) {
-            if (drMaxMap[s.id] === 0) {
-              cleaned[s.id] = 0;
+      // Fetch latest students directly from Firestore before merging so multi-subject upserts never overwrite stale data
+      let latestClassStudents: StudentRecord[] = targetClass
+        ? studentsByClass[targetClass.id] || []
+        : [];
+      if (wasExistingClass && targetClass && onRefreshClassStudents) {
+        try {
+          const fresh = await onRefreshClassStudents(targetClass.id);
+          if (Array.isArray(fresh)) {
+            latestClassStudents = fresh;
+          }
+        } catch {
+          // Gracefully fall back to cached in-memory students if refresh fails
+        }
+      }
+      const latestMatcher = buildStudentMatcher(latestClassStudents);
+
+      // Resolve canonical class subjects by MERGING (never deleting previously saved subjects!)
+      const existingClassSubjects = wasExistingClass && targetClass ? targetClass.subjects : [];
+      const { mergedSubjects: nextSubjects, idRemap } = wasExistingClass
+        ? mergeClassSubjects(
+            existingClassSubjects,
+            subjectsToSave,
+            passingPct,
+            syncPhotoSubjects
+          )
+        : mergeClassSubjects([], subjectsToSave.length > 0 ? subjectsToSave : baseSubjects, passingPct, true);
+
+      const finalSubjects =
+        nextSubjects.length > 0 ? nextSubjects : DEFAULT_ACADEMY_SUBJECTS.map((s) => ({ ...s }));
+
+      const existingSubIds = new Set(existingClassSubjects.map((s) => s.id));
+      const addedSubjectNames = finalSubjects
+        .filter((s) => !existingSubIds.has(s.id))
+        .map((s) => s.name);
+
+      // Update each resolved round's subjectMaxMarks using canonical merged subject IDs (preserving existing other subjects!)
+      const remappedMappings = resolvedMappings.map((m) => {
+        const canonMaxMarks: Record<string, number> = {};
+        for (const sub of activeTableSubjects) {
+          const canonId = idRemap[sub.id] || sub.id;
+          const val = m.detected.subjectMaxMarks[sub.id] ?? sub.maxMarks;
+          canonMaxMarks[canonId] = val;
+        }
+        return { ...m, canonMaxMarks };
+      });
+
+      for (const m of remappedMappings) {
+        const rIdx = nextRounds.findIndex((r) => r.id === m.targetRoundId);
+        if (rIdx === -1) continue;
+        const rObj = nextRounds[rIdx];
+        if (m.isNew) {
+          nextRounds[rIdx] = {
+            ...rObj,
+            subjectMaxMarks: { ...m.canonMaxMarks },
+          };
+        } else if (syncPhotoSubjects) {
+          const mergedMax = { ...(rObj.subjectMaxMarks || {}) };
+          for (const [cid, val] of Object.entries(m.canonMaxMarks)) {
+            if (val === 0) {
+              mergedMax[cid] = 0;
             } else {
-              delete cleaned[s.id];
+              const baseSub = finalSubjects.find((s) => s.id === cid);
+              if (baseSub && baseSub.maxMarks === val) {
+                delete mergedMax[cid];
+              } else {
+                mergedMax[cid] = val;
+              }
             }
           }
-          nextRounds[0] = { ...r0, subjectMaxMarks: cleaned };
+          nextRounds[rIdx] = { ...rObj, subjectMaxMarks: mergedMax };
         }
-      } else {
-        const mergedById = new Map<string, SubjectConfig>();
-        for (const s of targetClass!.subjects) {
-          mergedById.set(s.id, { ...s });
-        }
-        if (syncPhotoSubjects) {
-          for (const s of subjectsToSave) {
-            if (!mergedById.has(s.id) && mergedById.size < 15) {
-              mergedById.set(s.id, { ...s });
-            }
-          }
-        }
-        nextSubjects = Array.from(mergedById.values());
       }
 
       if (!targetClass && selectedOption.isPreset && selectedOption.presetName) {
@@ -1431,11 +1794,9 @@ export function AIRegisterScanner({
           name: selectedOption.presetName,
           section: '',
           examTitle: 'Monthly Student Personal Report',
-          passingPercentage: selectedOption.isBS
-            ? 40
-            : schoolConfig.passingPercentage || 33,
+          passingPercentage: passingPct,
           resultsLocked: false,
-          subjects: nextSubjects,
+          subjects: finalSubjects,
           rounds: nextRounds,
         });
         setSelectedOptionValue(targetClass.id);
@@ -1444,26 +1805,30 @@ export function AIRegisterScanner({
         throw new Error('Could not resolve target class.');
       }
 
-      if (wasExistingClass && (syncPhotoSubjects || resolvedMappings.some((m) => m.isNew))) {
+      if (wasExistingClass && (syncPhotoSubjects || addedSubjectNames.length > 0 || remappedMappings.some((m) => m.isNew))) {
         await onUpdateClassMeta(targetClass.id, {
-          subjects: nextSubjects,
+          subjects: finalSubjects,
           rounds: nextRounds,
         });
       }
 
       const roundDisplayLabel =
-        resolvedMappings.length === 1
+        remappedMappings.length === 1
           ? selectedRoundId === 'general'
             ? 'General Exam'
-            : resolvedMappings[0].targetLabel
-          : `${resolvedMappings.length} rounds (${resolvedMappings.map((m) => m.targetLabel).join(', ')})`;
+            : remappedMappings[0].targetLabel
+          : `${remappedMappings.length} rounds (${remappedMappings.map((m) => m.targetLabel).join(', ')})`;
+
+      let savedNewCount = 0;
+      let savedUpdatedCount = 0;
 
       const items = rows
         .filter((r) => r.name.trim() || r.rollNo.trim())
         .map((r) => {
-          const existing = r.rollNo.trim()
-            ? existingByRoll.get(r.rollNo.trim().toLowerCase())
-            : undefined;
+          const match = latestMatcher(r.rollNo, r.name);
+          const existing = match?.student;
+          if (existing) savedUpdatedCount += 1;
+          else savedNewCount += 1;
 
           const mergedRoundData: Record<string, StudentRoundData> = {
             ...(existing?.roundData || {}),
@@ -1472,43 +1837,58 @@ export function AIRegisterScanner({
           let primaryEntry: StudentRoundData | null = null;
           let primaryIsFirstRound = false;
 
-          for (const m of resolvedMappings) {
+          for (const m of remappedMappings) {
             const ed = r.rounds[m.detected.roundKey] || EMPTY_ROUND_ENTRY;
-            const prevRound = existing?.roundData?.[m.targetRoundId];
+            const prevRound = getExistingRoundSnapshot(existing, m.targetRoundId, firstRoundId);
             const parsedAtt = parseAttendanceString(
               ed.attendance,
               prevRound?.totalDays || 0
             );
 
-            const cleanMarks: Record<string, number> = {};
-            const heldSubjectIds: string[] = [];
+            // Start from existing marks & absent flags so previously saved subjects are NEVER wiped out!
+            const mergedMarks: Record<string, number> = { ...(prevRound?.marks || {}) };
+            const mergedAbsentSet = new Set<string>(prevRound?.absentSubjects || []);
+            const touchedSubjectIds = new Set<string>();
+
             for (const sub of activeTableSubjects) {
-              const subMax = m.detected.subjectMaxMarks[sub.id] ?? sub.maxMarks;
+              const canonId = idRemap[sub.id] || sub.id;
+              const subMax = m.canonMaxMarks[canonId] ?? sub.maxMarks;
               if (subMax <= 0) {
-                // Test not conducted in this round -> strictly 0 / 0 (not absent)
-                cleanMarks[sub.id] = 0;
+                // Only write 0 if this subject has no existing saved marks in this round
+                if (!Object.prototype.hasOwnProperty.call(mergedMarks, canonId)) {
+                  mergedMarks[canonId] = 0;
+                }
                 continue;
               }
-              heldSubjectIds.push(sub.id);
+              touchedSubjectIds.add(canonId);
               const abs = ed.absentSubjectIds.includes(sub.id);
-              cleanMarks[sub.id] = abs ? 0 : Math.max(0, Number(ed.marks[sub.id]) || 0);
+              mergedMarks[canonId] = abs ? 0 : Math.max(0, Number(ed.marks[sub.id]) || 0);
+              if (abs) mergedAbsentSet.add(canonId);
+              else mergedAbsentSet.delete(canonId);
             }
 
-            const cleanAbsentIds = ed.absentSubjectIds.filter((id) => heldSubjectIds.includes(id));
+            // Compute isOverallAbsent across all recorded/held subjects for this round
+            const roundSubjectKeys = Object.keys(mergedMarks).filter((sid) => {
+              const val = mergedMarks[sid];
+              return touchedSubjectIds.has(sid) || mergedAbsentSet.has(sid) || Number(val) > 0;
+            });
             const isOverallAbsent =
-              heldSubjectIds.length > 0 && cleanAbsentIds.length >= heldSubjectIds.length;
+              roundSubjectKeys.length > 0 &&
+              roundSubjectKeys.every((sid) => mergedAbsentSet.has(sid));
 
             const roundEntry: StudentRoundData = {
-              marks: cleanMarks,
-              absentSubjects: cleanAbsentIds,
+              marks: mergedMarks,
+              absentSubjects: Array.from(mergedAbsentSet),
               isOverallAbsent,
-              totalDays: parsedAtt.totalDays,
-              presentDays: parsedAtt.presentDays,
+              totalDays: parsedAtt.totalDays > 0 ? parsedAtt.totalDays : prevRound?.totalDays || 0,
+              presentDays:
+                parsedAtt.presentDays > 0 || ed.attendance.trim()
+                  ? parsedAtt.presentDays
+                  : prevRound?.presentDays || 0,
               lateDays: prevRound?.lateDays ?? 0,
               remarks: r.remarks.trim() || prevRound?.remarks || '',
             };
 
-            // Save EACH round strictly under its own roundId — NEVER sum across rounds!
             mergedRoundData[m.targetRoundId] = roundEntry;
 
             if (!primaryEntry || m.targetRoundId === firstRoundId) {
@@ -1520,6 +1900,17 @@ export function AIRegisterScanner({
           const shouldSyncTopLevel =
             Boolean(primaryEntry) &&
             (!existing || primaryIsFirstRound || selectedRoundId === 'general');
+
+          // Merge top-level marks safely so single-round & compacted records keep every subject intact
+          const topLevelMarks: Record<string, number> =
+            shouldSyncTopLevel && primaryEntry
+              ? { ...(existing?.marks || {}), ...primaryEntry.marks }
+              : existing?.marks || primaryEntry?.marks || {};
+
+          const topLevelAbsent: string[] =
+            shouldSyncTopLevel && primaryEntry
+              ? primaryEntry.absentSubjects
+              : existing?.absentSubjects || primaryEntry?.absentSubjects || [];
 
           const studentPayload: Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'> = {
             rollNo: r.rollNo.trim() || existing?.rollNo || '—',
@@ -1535,14 +1926,8 @@ export function AIRegisterScanner({
                 : existing?.presentDays || 0,
             lateDays: existing?.lateDays ?? 0,
             remarks: r.remarks.trim() || existing?.remarks || '',
-            marks:
-              shouldSyncTopLevel && primaryEntry
-                ? primaryEntry.marks
-                : existing?.marks || primaryEntry?.marks || {},
-            absentSubjects:
-              shouldSyncTopLevel && primaryEntry
-                ? primaryEntry.absentSubjects
-                : existing?.absentSubjects || primaryEntry?.absentSubjects || [],
+            marks: topLevelMarks,
+            absentSubjects: topLevelAbsent,
             isOverallAbsent:
               shouldSyncTopLevel && primaryEntry
                 ? primaryEntry.isOverallAbsent
@@ -1557,13 +1942,39 @@ export function AIRegisterScanner({
         });
 
       await onSaveScannedBatch(targetClass.id, roundDisplayLabel, items);
-      onRedirectToSaved(targetClass.id);
+
+      // Show confirmation banner with "Scan Next Subject for Same Class" instead of navigating away immediately
+      setSavedSummary({
+        classId: targetClass.id,
+        className: selectedClassDisplayName,
+        roundLabel: roundDisplayLabel,
+        totalSaved: items.length,
+        newCount: savedNewCount,
+        updatedCount: savedUpdatedCount,
+        subjectNames: activeTableSubjects.map((s) => s.name),
+        addedSubjectNames,
+        savedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      });
+      setImagePreview(null);
+      resetScanState(true);
+      uploadSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     } catch (err) {
       setScanError(err instanceof Error ? err.message : 'Results save karne mein error aaya.');
     } finally {
       saveInFlightRef.current = false;
       setSaving(false);
     }
+  };
+
+  const handleScanNextSubject = () => {
+    setSavedSummary(null);
+    setScanError(null);
+    setImagePreview(null);
+    resetScanState(true);
+    uploadSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    window.setTimeout(() => {
+      uploadInputRef.current?.click();
+    }, 250);
   };
 
   return (
@@ -1628,6 +2039,7 @@ export function AIRegisterScanner({
                 value={selectedOption?.value || ''}
                 onChange={(e) => {
                   setSelectedOptionValue(e.target.value);
+                  setSavedSummary(null);
                   resetScanState(true);
                   setScanError(null);
                 }}
@@ -1762,10 +2174,62 @@ export function AIRegisterScanner({
 
       {/* Step 2: Upload Register Photo / Mobile Camera Capture */}
       {selectedOption && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4 shadow-sm">
-          <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
-            2. Upload Register Photo or Capture with Camera
-          </h3>
+        <div
+          ref={uploadSectionRef}
+          className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4 shadow-sm"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+              2. Upload Register Photo or Capture with Camera
+            </h3>
+            {existingStudentsList.length > 0 && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 text-[11px] font-bold">
+                <UserCheck className="w-3.5 h-3.5" />
+                {existingStudentsList.length} existing student{existingStudentsList.length === 1 ? '' : 's'} in Class {selectedClassDisplayName} — new subjects will merge automatically
+              </span>
+            )}
+          </div>
+
+          {savedSummary && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="rounded-2xl border border-emerald-300 bg-emerald-50 p-4 sm:p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4"
+            >
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-emerald-950 font-extrabold text-sm sm:text-base">
+                  <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                  <span>
+                    Saved to Firestore! ({savedSummary.totalSaved} student{savedSummary.totalSaved === 1 ? '' : 's'} in Class {savedSummary.className})
+                  </span>
+                </div>
+                <p className="text-xs text-emerald-900 leading-relaxed">
+                  <strong>{savedSummary.newCount}</strong> New ·{' '}
+                  <strong>{savedSummary.updatedCount}</strong> Merged/Updated · Subjects:{' '}
+                  <strong>{savedSummary.subjectNames.join(', ')}</strong> ·{' '}
+                  <span className="text-emerald-800">{savedSummary.roundLabel}</span> · Saved at {savedSummary.savedAt}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleScanNextSubject}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow-sm transition-colors"
+                >
+                  <Upload className="w-4 h-4" />
+                  Scan Next Subject for Same Class
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRedirectToSaved(savedSummary.classId)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs sm:text-sm font-bold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl transition-colors"
+                >
+                  View Saved Results
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
 
           <div
             onDragOver={(e) => {
@@ -1975,6 +2439,23 @@ export function AIRegisterScanner({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {previewMergeContext.newCount > 0 && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-900 text-xs font-bold border border-emerald-200">
+                  <UserPlus className="w-3.5 h-3.5" />
+                  {previewMergeContext.newCount} New Student{previewMergeContext.newCount > 1 ? 's' : ''}
+                </span>
+              )}
+              {previewMergeContext.updateCount > 0 && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-100 text-blue-900 text-xs font-bold border border-blue-200">
+                  <UserCheck className="w-3.5 h-3.5" />
+                  {previewMergeContext.updateCount} Updating Existing
+                  {previewMergeContext.allAddingNames.length > 0
+                    ? ` (+ Adding ${previewMergeContext.allAddingNames.slice(0, 3).join(', ')})`
+                    : previewMergeContext.allUpdatingNames.length > 0
+                      ? ` (Updating ${previewMergeContext.allUpdatingNames.slice(0, 3).join(', ')})`
+                      : ''}
+                </span>
+              )}
               {roundWarnings.totalWarnRows > 0 && (
                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 text-xs font-bold">
                   <AlertTriangle className="w-3.5 h-3.5" />
@@ -2273,7 +2754,20 @@ export function AIRegisterScanner({
                         }
                       >
                         <td className="py-1.5 px-2 text-center font-mono-num text-slate-500 border-r border-slate-200">
-                          {idx + 1}
+                          <div>{idx + 1}</div>
+                          {(() => {
+                            const mp = previewMergeContext.byRowKey[r.rowKey];
+                            const isUpd = Boolean(mp?.existing);
+                            return (
+                              <div
+                                className={`text-[9px] font-bold uppercase ${
+                                  isUpd ? 'text-blue-700' : 'text-emerald-700'
+                                }`}
+                              >
+                                {isUpd ? 'Merge' : 'New'}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="py-1.5 px-1.5 border-r border-slate-200">
                           <input
@@ -2373,6 +2867,7 @@ export function AIRegisterScanner({
                     <th className="py-2.5 px-2.5 w-10 text-center">#</th>
                     <th className="py-2.5 px-2 min-w-[78px]">Roll No</th>
                     <th className="py-2.5 px-2 min-w-[140px]">Student Name</th>
+                    <th className="py-2.5 px-2 min-w-[175px]">Match Status</th>
                     <th className="py-2.5 px-2 min-w-[125px]">Father Name</th>
                     <th className="py-2.5 px-2 min-w-[82px]">Attend.</th>
                     {activeTableSubjects.map((sub) => {
@@ -2429,9 +2924,8 @@ export function AIRegisterScanner({
                       : missingRoll
                         ? 'bg-amber-50/80'
                         : 'bg-white hover:bg-slate-50/60';
-                    const existsInClass =
-                      r.rollNo.trim().length > 0 &&
-                      existingByRoll.has(r.rollNo.trim().toLowerCase());
+                    const mp = previewMergeContext.byRowKey[r.rowKey];
+                    const existsInClass = Boolean(mp?.existing);
 
                     const rowTotalMax = activeDetectedRound
                       ? getRoundTotalMax(activeDetectedRound.roundKey)
@@ -2451,18 +2945,6 @@ export function AIRegisterScanner({
                       <tr key={r.rowKey} className={rowBg}>
                         <td className="py-2 px-2 text-center font-mono-num text-slate-500">
                           <div>{idx + 1}</div>
-                          <div
-                            className={`text-[9px] font-bold uppercase ${
-                              existsInClass ? 'text-blue-700' : 'text-emerald-700'
-                            }`}
-                            title={
-                              existsInClass
-                                ? 'Will update existing student by Roll No'
-                                : 'Will add as new student'
-                            }
-                          >
-                            {existsInClass ? 'Upd' : 'New'}
-                          </div>
                         </td>
                         <td className="py-2 px-1.5">
                           <input
@@ -2485,6 +2967,43 @@ export function AIRegisterScanner({
                             placeholder="Student name"
                             className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white font-semibold text-xs focus:outline-none focus:border-emerald-600"
                           />
+                        </td>
+                        <td className="py-2 px-1.5 align-top">
+                          {existsInClass && mp ? (
+                            <div className="space-y-1">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-100 border border-blue-200 text-blue-900 text-[10px] font-bold leading-tight">
+                                <UserCheck className="w-3 h-3 shrink-0" />
+                                <span>
+                                  Updating Existing Result
+                                  {mp.addingSubjects.length > 0
+                                    ? ` (+ Adding ${mp.addingSubjects.join(', ')})`
+                                    : mp.updatingSubjects.length > 0
+                                      ? ` (Updating ${mp.updatingSubjects.join(', ')})`
+                                      : ''}
+                                </span>
+                              </span>
+                              {mp.keptSubjects.length > 0 && (
+                                <p className="text-[10px] text-slate-600 leading-snug">
+                                  Kept:{' '}
+                                  {mp.keptSubjects
+                                    .slice(0, 4)
+                                    .map((ks) => `${ks.name} ${ks.isAbsent ? 'ABS' : `${ks.obtained}/${ks.maxMarks}`}`)
+                                    .join(' · ')}
+                                  {mp.keptSubjects.length > 4 ? ` +${mp.keptSubjects.length - 4}` : ''}
+                                </p>
+                              )}
+                              {mp.matchedBy === 'name' && (
+                                <p className="text-[9px] font-semibold text-indigo-700">
+                                  Matched by student name
+                                </p>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 border border-emerald-200 text-emerald-900 text-[10px] font-bold">
+                              <UserPlus className="w-3 h-3 shrink-0" />
+                              New Student
+                            </span>
+                          )}
                         </td>
                         <td className="py-2 px-1.5">
                           <input
@@ -2548,6 +3067,14 @@ export function AIRegisterScanner({
                             {rowTotalObt}/{rowTotalMax}
                           </div>
                           <div className="text-[10px] text-slate-500">{rowPct}%</div>
+                          {existsInClass && mp && mp.keptSubjects.length > 0 && (
+                            <div
+                              className="mt-1 pt-1 border-t border-slate-200 text-[10px] font-bold text-blue-800 whitespace-nowrap"
+                              title="Combined total across kept + newly scanned subjects"
+                            >
+                              All: {mp.mergedObtained}/{mp.mergedMax} ({mp.mergedPct}% · {mp.mergedGrade})
+                            </div>
+                          )}
                         </td>
                         <td className="py-2 px-1.5">
                           <input
@@ -2628,12 +3155,12 @@ export function AIRegisterScanner({
               {saving ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Saving to Firestore...
+                  Saving &amp; Merging in Firestore...
                 </>
               ) : (
                 <>
                   <Save className="w-4 h-4" />
-                  Save All Results to Class ({rows.length})
+                  Save / Apply to Result ({rows.length})
                 </>
               )}
             </button>
