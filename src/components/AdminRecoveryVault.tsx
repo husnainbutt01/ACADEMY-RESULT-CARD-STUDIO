@@ -13,10 +13,13 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { PRIMARY_DATABASE_ID, normalizeDatabaseId } from '../firebase';
 import {
+  ADMIN_VAULT_EXTRA_DAYS,
   DELETED_BACKUP_RETENTION_DAYS,
+  SCHOOL_TRASH_RETENTION_DAYS,
   buildAllAcademiesBackupPayload,
   fetchDeletedBackups,
   getBackupRemainingText,
+  getSchoolTrashStatus,
   permanentlyDeleteBackup,
   purgeExpiredDeletedBackups,
   restoreAllAcademiesFromBackup,
@@ -159,7 +162,7 @@ export function AdminRecoveryVault({
     try {
       const count = await purgeExpiredDeletedBackups(items);
       await loadVault();
-      flash(`${count} expired (>15 days) backup record(s) clean ho gaye.`);
+      flash(`${count} expired (>${DELETED_BACKUP_RETENTION_DAYS} days) backup record(s) clean ho gaye.`);
     } catch (error) {
       setErr(error instanceof Error ? error.message : 'Cleanup fail ho gaya.');
     } finally {
@@ -235,7 +238,7 @@ export function AdminRecoveryVault({
               All Academies Backup &amp; {DELETED_BACKUP_RETENTION_DAYS}-Day Recovery Vault
             </h2>
             <p className="text-xs text-slate-500">
-              Koi bhi academy data delete kare to wo {DELETED_BACKUP_RETENTION_DAYS} days tak yahan mehfooz rehta hai (sirf Owner ke liye).
+              Deleted data pehle {SCHOOL_TRASH_RETENTION_DAYS} days school Trash Bin mein aur uske baad {ADMIN_VAULT_EXTRA_DAYS} days yahan Admin Panel mein mehfooz rehta hai (kul {DELETED_BACKUP_RETENTION_DAYS} days).
             </p>
           </div>
         </div>
@@ -248,7 +251,7 @@ export function AdminRecoveryVault({
               tab === 'trash' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
             }`}
           >
-            15-Day Recycle Bin ({items.length})
+            {DELETED_BACKUP_RETENTION_DAYS}-Day Recycle Bin ({items.length})
           </button>
           <button
             type="button"
@@ -334,14 +337,14 @@ export function AdminRecoveryVault({
 
           {loading ? (
             <div className="py-10 text-center text-xs font-semibold text-slate-500">
-              Loading 15-day deleted backups...
+              Loading {DELETED_BACKUP_RETENTION_DAYS}-day deleted backups...
             </div>
           ) : filteredItems.length === 0 ? (
             <div className="py-10 text-center border border-dashed border-slate-200 rounded-2xl space-y-1">
               <ArchiveRestore className="w-7 h-7 text-slate-300 mx-auto" />
               <p className="text-xs font-bold text-slate-700">No deleted backups found</p>
               <p className="text-[11px] text-slate-500">
-                Jab koi school student, class, invite, ya account delete karega, wo 15 days ke liye yahan show hoga.
+                Jab koi school student, class, invite, ya account delete karega, wo {SCHOOL_TRASH_RETENTION_DAYS} days school Trash Bin + {ADMIN_VAULT_EXTRA_DAYS} days Admin Vault ({DELETED_BACKUP_RETENTION_DAYS} days total) ke liye yahan show hoga.
               </p>
             </div>
           ) : (
@@ -352,7 +355,7 @@ export function AdminRecoveryVault({
                     <th className="py-2.5 px-4">Type &amp; Deleted Item</th>
                     <th className="py-2.5 px-3">Academy / Shard</th>
                     <th className="py-2.5 px-3">Deleted By</th>
-                    <th className="py-2.5 px-3">15-Day Timer</th>
+                    <th className="py-2.5 px-3">Stage &amp; {DELETED_BACKUP_RETENTION_DAYS}-Day Timer</th>
                     <th className="py-2.5 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
@@ -360,6 +363,7 @@ export function AdminRecoveryVault({
                   {filteredItems.map((rec) => {
                     const badge = ENTITY_BADGE[rec.entityType];
                     const rem = getBackupRemainingText(rec.expiresAt);
+                    const trashStatus = getSchoolTrashStatus(rec);
                     const isBusy = busyId === rec.id;
                     const shardLabel =
                       normalizeDatabaseId(rec.databaseId) === PRIMARY_DATABASE_ID
@@ -389,14 +393,33 @@ export function AdminRecoveryVault({
                             {rec.deletedByEmail}
                           </p>
                         </td>
-                        <td className="py-3 px-3">
+                        <td className="py-3 px-3 space-y-1">
+                          <div>
+                            {trashStatus.stage === 'restored' ? (
+                              <span className="inline-block px-2 py-0.5 text-[10px] font-bold rounded-md bg-blue-50 text-blue-700 border border-blue-200">
+                                Restored by School
+                              </span>
+                            ) : trashStatus.stage === 'school-trash' ? (
+                              <span className="inline-block px-2 py-0.5 text-[10px] font-bold rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                School Trash ({trashStatus.schoolLabel})
+                              </span>
+                            ) : trashStatus.stage === 'admin-vault' ? (
+                              <span className="inline-block px-2 py-0.5 text-[10px] font-bold rounded-md bg-amber-50 text-amber-800 border border-amber-200">
+                                Admin Vault Only
+                              </span>
+                            ) : (
+                              <span className="inline-block px-2 py-0.5 text-[10px] font-bold rounded-md bg-red-50 text-red-700 border border-red-200">
+                                Expired
+                              </span>
+                            )}
+                          </div>
                           <span
                             className={`inline-flex items-center gap-1 text-[11px] font-mono-num font-bold ${
-                              rem.expired ? 'text-red-700' : 'text-emerald-700'
+                              rem.expired ? 'text-red-700' : 'text-slate-600'
                             }`}
                           >
                             <Clock className="w-3 h-3" />
-                            {rem.label}
+                            Admin: {rem.label}
                           </span>
                         </td>
                         <td className="py-3 px-4 text-right">

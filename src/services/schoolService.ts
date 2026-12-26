@@ -47,7 +47,10 @@ import {
   selectTargetDatabaseForNewPrincipal,
 } from '../firebase';
 import type {
+  ActivityCategory,
   AdminLockDoc,
+  AuditLogEntry,
+  DailySnapshotRecord,
   DeletedBackupEntityType,
   DeletedBackupRecord,
   SchoolClass,
@@ -57,6 +60,11 @@ import type {
   TeacherInvite,
   UserRole,
 } from '../types/school';
+import {
+  compressSnapshotJson,
+  decompressSnapshotJson,
+  formatSnapshotDateKey,
+} from '../utils/snapshotCompress';
 import type {
   AcademyBackupPayload,
   AllAcademiesBackupPayload,
@@ -586,6 +594,8 @@ export async function saveSchoolConfig(
     principalSignatureDataUrl: sanitizeLogoUrl(config.principalSignatureDataUrl || '', 60000),
     teacherSignatureDataUrl: sanitizeLogoUrl(config.teacherSignatureDataUrl || '', 60000),
     schoolStampDataUrl: sanitizeLogoUrl(config.schoolStampDataUrl || '', 60000),
+    showPrincipalSignature: config.showPrincipalSignature !== false,
+    showSchoolStamp: config.showSchoolStamp !== false,
     cardTheme:
       config.cardTheme === 'modern-blue' || config.cardTheme === 'formal-green'
         ? config.cardTheme
@@ -675,6 +685,8 @@ export function subscribeSchoolConfig(
           teacherSignatureLabel:
             sanitizeText(raw.teacherSignatureLabel, 60) ||
             DEFAULT_SCHOOL_CONFIG.teacherSignatureLabel,
+          showPrincipalSignature: raw.showPrincipalSignature !== false,
+          showSchoolStamp: raw.showSchoolStamp !== false,
         };
         cacheSchoolConfigForPrincipal(safePrincipalId, cfg);
         onData(cfg);
@@ -749,10 +761,16 @@ export async function ensureInitialAcademySeed(user: StaffUser): Promise<boolean
     await runWithQuotaFailover(
       { principalId: safePrincipalId, databaseId: user.databaseId, operation: `seed class ${classId}` },
       async (targetDb) => {
-        const classRef = doc(targetDb, 'classes', classId);
-        const classSnap = await getDoc(classRef);
-        if (classSnap.exists()) return;
+        const existingClassesSnap = await getDocs(
+          query(
+            collection(targetDb, 'classes'),
+            where('principalId', '==', safePrincipalId),
+            limit(1)
+          )
+        );
+        if (!existingClassesSnap.empty) return;
 
+        const classRef = doc(targetDb, 'classes', classId);
         const batch = writeBatch(targetDb);
         batch.set(classRef, {
           principalId: safePrincipalId,
@@ -1127,7 +1145,10 @@ export interface DeleteArchiveContext {
   className?: string;
 }
 
-export const DELETED_BACKUP_RETENTION_DAYS = 15;
+export const SCHOOL_TRASH_RETENTION_DAYS = 7;
+export const ADMIN_VAULT_EXTRA_DAYS = 30;
+export const DELETED_BACKUP_RETENTION_DAYS =
+  SCHOOL_TRASH_RETENTION_DAYS + ADMIN_VAULT_EXTRA_DAYS; // 37 days total
 
 function stripFirestoreValuesForArchive(value: unknown): unknown {
   if (value === null || value === undefined) return null;
@@ -1188,6 +1209,14 @@ export async function deleteClass(
               )
             ),
           ]);
+
+          // Strict client-side tenant ownership check before archiving or deleting
+          if (classSnap.exists()) {
+            const existingOwner = String((classSnap.data() as Record<string, unknown>).principalId || '');
+            if (existingOwner && existingOwner !== safePrincipalId) {
+              throw new Error('Access denied: Cannot delete another school class.');
+            }
+          }
 
           // 1. Archive class + all its students in primaryDb/deletedBackups for 15 days
           if (classSnap.exists() && auth.currentUser && navigator.onLine) {
@@ -1698,6 +1727,7 @@ export async function deleteStudent(
                 if (!stuSnap.exists() || !auth.currentUser) return;
                 const stuData = stuSnap.data() as Record<string, unknown>;
                 const ownerPrincipalId = sanitizeId(String(stuData.principalId || tenantId));
+                if (tenantId && ownerPrincipalId !== tenantId) return;
                 const backupId = makeBackupDocId('student', safeStudentId);
                 const rollNo = sanitizeText(String(stuData.rollNo || '—'), 30);
                 const name = sanitizeText(String(stuData.name || 'Student'), 80);
@@ -2398,7 +2428,83 @@ export async function migrateLegacyDocsToOwner(ownerUid: string): Promise<{
   };
 }
 
-// --- 15-Day Deleted-Data Recovery Vault (Website Owner Admin Panel ONLY) ---
+// --- 37-Day Deleted-Data Trash Bin (7d School Trash + 30d Admin-Only Vault) ---
+
+export function getSchoolTrashStatus(record: Pick<DeletedBackupRecord, 'deletedAt' | 'expiresAt' | 'restoredAt'>): {
+  inSchoolTrash: boolean;
+  schoolExpired: boolean;
+  schoolLabel: string;
+  stage: 'restored' | 'school-trash' | 'admin-vault' | 'expired';
+  adminRemaining: { expired: boolean; label: string };
+} {
+  const adminRemaining = getBackupRemainingText(record.expiresAt);
+  const deletedMs = timestampToMillis(record.deletedAt);
+  const schoolWindowMs = SCHOOL_TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+  const schoolExpMs = deletedMs ? deletedMs + schoolWindowMs : 0;
+  const diffSchoolMs = schoolExpMs ? schoolExpMs - Date.now() : 0;
+  const schoolExpired = !deletedMs ? false : diffSchoolMs <= 0;
+
+  let schoolLabel = `${SCHOOL_TRASH_RETENTION_DAYS}d`;
+  if (deletedMs) {
+    if (diffSchoolMs <= 0) {
+      schoolLabel = 'Moved to Admin Vault';
+    } else {
+      const totalHours = Math.ceil(diffSchoolMs / (1000 * 60 * 60));
+      const days = Math.floor(totalHours / 24);
+      const hours = totalHours % 24;
+      schoolLabel = days >= 1 ? `${days}d ${hours}h left` : `${Math.max(1, hours)}h left`;
+    }
+  }
+
+  let stage: 'restored' | 'school-trash' | 'admin-vault' | 'expired' = 'school-trash';
+  if (record.restoredAt) {
+    stage = 'restored';
+  } else if (adminRemaining.expired) {
+    stage = 'expired';
+  } else if (schoolExpired) {
+    stage = 'admin-vault';
+  }
+
+  const inSchoolTrash = !record.restoredAt && !schoolExpired && !adminRemaining.expired;
+  return { inSchoolTrash, schoolExpired, schoolLabel, stage, adminRemaining };
+}
+
+export function subscribeSchoolTrashBin(
+  staffUser: StaffUser,
+  onData: (records: DeletedBackupRecord[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const safePrincipalId = sanitizeId(staffUser.principalId || staffUser.uid);
+  const colRef = collection(primaryDb, 'deletedBackups');
+  const q =
+    staffUser.role === 'teacher'
+      ? query(
+          colRef,
+          where('principalId', '==', safePrincipalId),
+          where('deletedByUid', '==', sanitizeId(staffUser.uid)),
+          limit(150)
+        )
+      : query(colRef, where('principalId', '==', safePrincipalId), limit(150));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const records = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<DeletedBackupRecord, 'id'>) }))
+        .filter((rec) => {
+          if (rec.entityType === 'user') return false;
+          if (staffUser.role === 'teacher' && rec.entityType !== 'student') return false;
+          return getSchoolTrashStatus(rec).inSchoolTrash;
+        })
+        .sort((a, b) => (timestampToMillis(b.deletedAt) || 0) - (timestampToMillis(a.deletedAt) || 0));
+      onData(records);
+    },
+    (error) => {
+      if (onError) onError(error);
+      else console.error('School trash snapshot error:', error);
+    }
+  );
+}
 
 export async function fetchDeletedBackups(): Promise<DeletedBackupRecord[]> {
   try {
@@ -2416,7 +2522,7 @@ export function getBackupRemainingText(expiresAt: unknown): {
   label: string;
 } {
   const expMs = timestampToMillis(expiresAt);
-  if (!expMs) return { expired: false, label: '15d' };
+  if (!expMs) return { expired: false, label: `${DELETED_BACKUP_RETENTION_DAYS}d` };
   const diffMs = expMs - Date.now();
   if (diffMs <= 0) return { expired: true, label: 'Expired' };
   const totalHours = Math.ceil(diffMs / (1000 * 60 * 60));
@@ -2452,10 +2558,23 @@ export async function purgeExpiredDeletedBackups(
   return expired.length;
 }
 
-export async function restoreDeletedBackup(record: DeletedBackupRecord): Promise<{
+export async function restoreDeletedBackup(
+  record: DeletedBackupRecord,
+  options?: { keepInAdminVault?: boolean; restoredByUid?: string }
+): Promise<{
   restoredCount: number;
   message: string;
 }> {
+  const finalizeBackupAfterRestore = async () => {
+    if (options?.keepInAdminVault && options?.restoredByUid) {
+      await updateDoc(doc(primaryDb, 'deletedBackups', record.id), {
+        restoredAt: serverTimestamp(),
+        restoredByUid: sanitizeId(options.restoredByUid),
+      });
+    } else {
+      await permanentlyDeleteBackup(record.id);
+    }
+  };
   const safePrincipalId = sanitizeId(record.principalId);
   const safeDbId = normalizeDatabaseId(record.databaseId);
   const targetDb = getDbById(safeDbId);
@@ -2495,7 +2614,7 @@ export async function restoreDeletedBackup(record: DeletedBackupRecord): Promise
     };
     if (cleanRoundData) stuPayload.roundData = cleanRoundData;
     await setDoc(doc(targetDb, 'classes', safeClassId, 'students', safeStudentId), stuPayload);
-    await permanentlyDeleteBackup(record.id);
+    await finalizeBackupAfterRestore();
     return { restoredCount: 1, message: `Student "${stuPayload.name}" wapas restore ho gaya!` };
   }
 
@@ -2563,7 +2682,7 @@ export async function restoreDeletedBackup(record: DeletedBackupRecord): Promise
     });
 
     await commitOpsInBatches(targetDb, ops);
-    await permanentlyDeleteBackup(record.id);
+    await finalizeBackupAfterRestore();
     return {
       restoredCount: 1 + stuCount,
       message: `Class "${String(p.name || safeClassId)}" (${stuCount} students ke sath) restore ho gayi!`,
@@ -2581,7 +2700,7 @@ export async function restoreDeletedBackup(record: DeletedBackupRecord): Promise
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    await permanentlyDeleteBackup(record.id);
+    await finalizeBackupAfterRestore();
     return { restoredCount: 1, message: `Teacher invite "${String(p.email || safeInviteId)}" restore ho gaya!` };
   }
 
@@ -2609,7 +2728,7 @@ export async function restoreDeletedBackup(record: DeletedBackupRecord): Promise
     userPayload.academyName = sanitizeText(p.academyName, 120);
   }
   await setDoc(doc(primaryDb, 'users', safeUid), userPayload);
-  await permanentlyDeleteBackup(record.id);
+  await finalizeBackupAfterRestore();
   return {
     restoredCount: 1,
     message: `Account record "${String(p.email || safeUid)}" wapas restore ho gaya!`,
@@ -2716,4 +2835,519 @@ export async function restoreAllAcademiesFromBackup(
 
   return { academiesRestored, classesRestored, studentsRestored, invitesRestored };
 }
+
+// ============================================================================
+// Activity Audit Log (Multi-User Real-Time Cloud Sync: "Kisne Kab Kya Badla?")
+// ============================================================================
+
+function sanitizeAuditText(raw: string, maxLen: number, fallback: string): string {
+  const cleaned = sanitizeText(raw, maxLen).replace(/<\s*(script|iframe|object|embed|style)\b/gi, '');
+  return cleaned || fallback;
+}
+
+export function recordAuditLog(
+  staffUser: StaffUser | null | undefined,
+  entry: {
+    category: ActivityCategory;
+    action: string;
+    detail: string;
+  }
+): void {
+  if (!staffUser?.uid) return;
+  if (auth.currentUser && auth.currentUser.uid !== staffUser.uid) return;
+
+  const principalId = getEffectivePrincipalId(staffUser);
+  if (!principalId) return;
+  const safePrincipalId = sanitizeId(principalId);
+  const safeActorUid = sanitizeId(staffUser.uid);
+  const logId = sanitizeId(
+    `log_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+  );
+  const safeAction = sanitizeAuditText(entry.action, 100, 'Activity').slice(0, 100);
+  const safeDetail = sanitizeAuditText(entry.detail, 400, safeAction).slice(0, 400);
+  const safeActorName = sanitizeAuditText(staffUser.displayName || '', 100, '').slice(0, 100);
+  const safeActorEmail = sanitizeEmail(staffUser.email || '', 120);
+  const safeRole: UserRole =
+    staffUser.role === 'principal' || staffUser.role === 'teacher' ? staffUser.role : 'pending';
+
+  const path = `schoolConfig/${safePrincipalId}/auditLogs/${logId}`;
+  dispatchBackgroundWrite(
+    () =>
+      runWithQuotaFailover(
+        { principalId: safePrincipalId, databaseId: staffUser.databaseId, operation: `create ${path}` },
+        (targetDb) =>
+          setDoc(doc(targetDb, 'schoolConfig', safePrincipalId, 'auditLogs', logId), {
+            principalId: safePrincipalId,
+            category: entry.category,
+            action: safeAction,
+            detail: safeDetail,
+            actorUid: safeActorUid,
+            actorName: safeActorName,
+            actorEmail: safeActorEmail,
+            actorRole: safeRole,
+            createdAt: serverTimestamp(),
+          })
+      ),
+    OperationType.CREATE,
+    path
+  );
+}
+
+export function subscribeAuditLogs(
+  staffUser: StaffUser,
+  onData: (logs: AuditLogEntry[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const principalId = getEffectivePrincipalId(staffUser);
+  if (!principalId) {
+    onData([]);
+    return () => {};
+  }
+  const safePrincipalId = sanitizeId(principalId);
+  const dbId = staffUser.databaseId
+    ? normalizeDatabaseId(staffUser.databaseId)
+    : getDatabaseIdForPrincipal(safePrincipalId);
+  const targetDb = getDbById(dbId);
+  const colRef = collection(targetDb, 'schoolConfig', safePrincipalId, 'auditLogs');
+
+  // Principals & website owner see all school logs; teachers see only their own logs (matches rules)
+  const q =
+    staffUser.role === 'teacher' && !isWebsiteOwnerEmail(staffUser.email)
+      ? query(colRef, where('actorUid', '==', sanitizeId(staffUser.uid)), limit(120))
+      : query(colRef, limit(120));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: AuditLogEntry[] = snap.docs
+        .map((d) => {
+          const raw = (d.data() || {}) as Record<string, unknown>;
+          const catRaw = String(raw.category || 'marks');
+          const category: ActivityCategory =
+            catRaw === 'marks' ||
+            catRaw === 'result' ||
+            catRaw === 'class' ||
+            catRaw === 'user' ||
+            catRaw === 'settings' ||
+            catRaw === 'offline'
+              ? catRaw
+              : 'marks';
+          const roleRaw = String(raw.actorRole || 'teacher');
+          const actorRole: UserRole =
+            roleRaw === 'principal' || roleRaw === 'teacher' || roleRaw === 'pending'
+              ? roleRaw
+              : 'teacher';
+          return {
+            id: d.id,
+            principalId: sanitizeId(String(raw.principalId || safePrincipalId)),
+            category,
+            action: sanitizeText(raw.action, 100) || 'Activity',
+            detail: sanitizeText(raw.detail, 400) || '',
+            actorUid: sanitizeId(String(raw.actorUid || '')),
+            actorName: sanitizeText(raw.actorName, 100) || '',
+            actorEmail: sanitizeEmail(String(raw.actorEmail || ''), 120),
+            actorRole,
+            createdAt: raw.createdAt instanceof Timestamp ? raw.createdAt : undefined,
+          };
+        })
+        .sort((a, b) => (timestampToMillis(b.createdAt) || 0) - (timestampToMillis(a.createdAt) || 0));
+      onData(list);
+    },
+    (err) => {
+      if (onError) onError(err);
+      else console.error('auditLogs snapshot error:', err);
+    }
+  );
+}
+
+// ============================================================================
+// Automated Daily Cloud Backup Snapshots (Compressed, 24h auto + 1-click restore)
+// ============================================================================
+
+export { formatSnapshotDateKey };
+export const DAILY_SNAPSHOT_KEEP_COUNT = 14;
+const MAX_SNAPSHOT_PAYLOAD_CHARS = 700_000;
+
+export interface DailySnapshotPayload {
+  version: 1;
+  createdAtIso: string;
+  schoolConfigMeta: Omit<
+    SchoolConfig,
+    'updatedAt' | 'logoDataUrl' | 'principalSignatureDataUrl' | 'teacherSignatureDataUrl' | 'schoolStampDataUrl'
+  >;
+  classes: Array<Omit<SchoolClass, 'createdAt' | 'updatedAt'>>;
+  studentsByClass: Record<string, Array<Omit<StudentRecord, 'createdAt' | 'updatedAt'>>>;
+}
+
+function getLastSnapshotStorageKey(principalId: string): string {
+  return `rc_last_snap_${sanitizeId(principalId)}`;
+}
+
+function buildCompactSnapshotPayload(
+  schoolConfig: SchoolConfig,
+  classes: SchoolClass[],
+  studentsByClass: Record<string, StudentRecord[]>
+): { payload: DailySnapshotPayload; classCount: number; studentCount: number } {
+  const {
+    updatedAt: _cfgUpdated,
+    logoDataUrl: _logo,
+    principalSignatureDataUrl: _pSig,
+    teacherSignatureDataUrl: _tSig,
+    schoolStampDataUrl: _stamp,
+    ...schoolConfigMeta
+  } = schoolConfig;
+
+  const cleanClasses = classes.map(({ createdAt: _c, updatedAt: _u, ...rest }) => rest);
+  const cleanStudentsByClass: DailySnapshotPayload['studentsByClass'] = {};
+  let studentCount = 0;
+
+  for (const cls of classes) {
+    const list = Array.isArray(studentsByClass[cls.id]) ? studentsByClass[cls.id] : [];
+    cleanStudentsByClass[cls.id] = list.map(({ createdAt: _sc, updatedAt: _su, ...rest }) => rest);
+    studentCount += list.length;
+  }
+
+  return {
+    payload: {
+      version: 1,
+      createdAtIso: new Date().toISOString(),
+      schoolConfigMeta,
+      classes: cleanClasses,
+      studentsByClass: cleanStudentsByClass,
+    },
+    classCount: cleanClasses.length,
+    studentCount,
+  };
+}
+
+export async function createDailyCloudSnapshot(params: {
+  principalId: string;
+  staffUser: StaffUser;
+  schoolConfig: SchoolConfig;
+  classes: SchoolClass[];
+  studentsByClass: Record<string, StudentRecord[]>;
+  trigger: 'auto' | 'manual';
+  dateKey?: string;
+}): Promise<DailySnapshotRecord> {
+  const safePrincipalId = sanitizeId(params.principalId);
+  const dateKey = params.dateKey && /^\d{4}-\d{2}-\d{2}$/.test(params.dateKey)
+    ? params.dateKey
+    : formatSnapshotDateKey();
+
+  const { payload, classCount, studentCount } = buildCompactSnapshotPayload(
+    params.schoolConfig,
+    params.classes,
+    params.studentsByClass
+  );
+  const { encoding, compressedPayload, sizeBytes } = await compressSnapshotJson(payload);
+
+  if (compressedPayload.length > MAX_SNAPSHOT_PAYLOAD_CHARS) {
+    throw new Error(
+      `Snapshot size bohot bara hai (${Math.round(compressedPayload.length / 1024)} KB). Device JSON backup use karein.`
+    );
+  }
+
+  const recordData = {
+    dateKey,
+    principalId: safePrincipalId,
+    encoding,
+    compressedPayload,
+    classCount: Math.min(100, Math.max(0, classCount)),
+    studentCount: Math.min(5000, Math.max(0, studentCount)),
+    sizeBytes: Math.min(MAX_SNAPSHOT_PAYLOAD_CHARS, Math.max(0, sizeBytes)),
+    createdByUid: sanitizeId(params.staffUser.uid),
+    createdByEmail: sanitizeEmail(params.staffUser.email || '', 120),
+    trigger: params.trigger,
+    createdAt: serverTimestamp(),
+  };
+
+  const path = `schoolConfig/${safePrincipalId}/dailySnapshots/${dateKey}`;
+  await runWithQuotaFailover(
+    {
+      principalId: safePrincipalId,
+      databaseId: params.staffUser.databaseId,
+      operation: `write ${path}`,
+    },
+    async (targetDb) => {
+      await setDoc(doc(targetDb, 'schoolConfig', safePrincipalId, 'dailySnapshots', dateKey), recordData);
+
+      // Best-effort prune of snapshots older than DAILY_SNAPSHOT_KEEP_COUNT (14 days)
+      try {
+        const snapList = await getDocs(
+          query(collection(targetDb, 'schoolConfig', safePrincipalId, 'dailySnapshots'), limit(40))
+        );
+        const sortedIds = snapList.docs
+          .map((d) => d.id)
+          .sort((a, b) => b.localeCompare(a));
+        const toDelete = sortedIds.slice(DAILY_SNAPSHOT_KEEP_COUNT);
+        await Promise.all(
+          toDelete.map((oldKey) =>
+            deleteDoc(doc(targetDb, 'schoolConfig', safePrincipalId, 'dailySnapshots', oldKey)).catch(() => {})
+          )
+        );
+      } catch {
+        // Non-fatal prune failure
+      }
+    }
+  );
+
+  try {
+    localStorage.setItem(getLastSnapshotStorageKey(safePrincipalId), dateKey);
+  } catch {
+    // Ignore storage quota errors
+  }
+
+  recordAuditLog(params.staffUser, {
+    category: 'settings',
+    action: params.trigger === 'auto' ? 'Auto Daily Cloud Backup' : 'Manual Cloud Backup',
+    detail: `Saved compressed snapshot ${dateKey} (${classCount} classes, ${studentCount} students, ${(sizeBytes / 1024).toFixed(1)} KB)`,
+  });
+
+  return {
+    id: dateKey,
+    dateKey,
+    principalId: safePrincipalId,
+    encoding,
+    compressedPayload,
+    classCount,
+    studentCount,
+    sizeBytes,
+    createdByUid: recordData.createdByUid,
+    createdByEmail: recordData.createdByEmail,
+    trigger: params.trigger,
+  };
+}
+
+export async function ensureDailyCloudSnapshotIfNeeded(params: {
+  principalId: string;
+  staffUser: StaffUser;
+  schoolConfig: SchoolConfig;
+  classes: SchoolClass[];
+  studentsByClass: Record<string, StudentRecord[]>;
+}): Promise<DailySnapshotRecord | null> {
+  if (params.staffUser.role !== 'principal' && !isWebsiteOwnerEmail(params.staffUser.email)) {
+    return null;
+  }
+  if (!params.classes || params.classes.length === 0) return null;
+
+  const safePrincipalId = sanitizeId(params.principalId);
+  const todayKey = formatSnapshotDateKey();
+  const storageKey = getLastSnapshotStorageKey(safePrincipalId);
+
+  try {
+    if (localStorage.getItem(storageKey) === todayKey) {
+      return null;
+    }
+  } catch {
+    // Continue to Firestore existence check
+  }
+
+  const dbId = params.staffUser.databaseId
+    ? normalizeDatabaseId(params.staffUser.databaseId)
+    : getDatabaseIdForPrincipal(safePrincipalId);
+  const targetDb = getDbById(dbId);
+
+  try {
+    const existing = await getDoc(
+      doc(targetDb, 'schoolConfig', safePrincipalId, 'dailySnapshots', todayKey)
+    );
+    if (existing.exists()) {
+      try {
+        localStorage.setItem(storageKey, todayKey);
+      } catch {
+        // Ignore
+      }
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  try {
+    return await createDailyCloudSnapshot({
+      ...params,
+      trigger: 'auto',
+      dateKey: todayKey,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeDailySnapshots(
+  principalId: string,
+  onData: (snapshots: DailySnapshotRecord[]) => void,
+  onError?: (err: unknown) => void,
+  databaseIdOverride?: string
+): Unsubscribe {
+  if (!principalId) {
+    onData([]);
+    return () => {};
+  }
+  const safePrincipalId = sanitizeId(principalId);
+  const dbId = databaseIdOverride
+    ? normalizeDatabaseId(databaseIdOverride)
+    : getDatabaseIdForPrincipal(safePrincipalId);
+  const targetDb = getDbById(dbId);
+
+  const q = query(
+    collection(targetDb, 'schoolConfig', safePrincipalId, 'dailySnapshots'),
+    limit(30)
+  );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: DailySnapshotRecord[] = snap.docs
+        .map((d) => {
+          const raw = (d.data() || {}) as Record<string, unknown>;
+          const encoding: 'gzip-b64' | 'json' = raw.encoding === 'json' ? 'json' : 'gzip-b64';
+          const trigger: 'auto' | 'manual' = raw.trigger === 'manual' ? 'manual' : 'auto';
+          return {
+            id: d.id,
+            dateKey: String(raw.dateKey || d.id),
+            principalId: sanitizeId(String(raw.principalId || safePrincipalId)),
+            encoding,
+            compressedPayload: typeof raw.compressedPayload === 'string' ? raw.compressedPayload : '',
+            classCount: Number(raw.classCount) || 0,
+            studentCount: Number(raw.studentCount) || 0,
+            sizeBytes: Number(raw.sizeBytes) || 0,
+            createdByUid: sanitizeId(String(raw.createdByUid || '')),
+            createdByEmail: sanitizeEmail(String(raw.createdByEmail || ''), 120),
+            trigger,
+            createdAt: raw.createdAt instanceof Timestamp ? raw.createdAt : undefined,
+          };
+        })
+        .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+      onData(list);
+    },
+    (err) => {
+      if (onError) onError(err);
+      else console.error('dailySnapshots snapshot error:', err);
+    }
+  );
+}
+
+export async function restoreFromDailySnapshot(
+  principalId: string,
+  snapshot: DailySnapshotRecord,
+  staffUser: StaffUser
+): Promise<{ classesRestored: number; studentsRestored: number }> {
+  const safePrincipalId = sanitizeId(principalId);
+  const payload = await decompressSnapshotJson<DailySnapshotPayload>(
+    snapshot.encoding,
+    snapshot.compressedPayload
+  );
+
+  if (!payload || !Array.isArray(payload.classes)) {
+    throw new Error('Snapshot format invalid hai.');
+  }
+
+  const ops: BatchOp[] = [];
+  let classesRestored = 0;
+  let studentsRestored = 0;
+
+  await runWithQuotaFailover(
+    {
+      principalId: safePrincipalId,
+      databaseId: staffUser.databaseId,
+      operation: `restore snapshot ${snapshot.dateKey}`,
+    },
+    async (targetDb) => {
+      for (const cls of payload.classes) {
+        if (!cls?.id) continue;
+        const safeClassId = sanitizeId(cls.id);
+        const cleanSubjects = sanitizeSubjects(cls.subjects, 15);
+        const cleanRounds = sanitizeRounds(cls.rounds, 12);
+        const classDocData: Record<string, unknown> = {
+          principalId: safePrincipalId,
+          classKey: safeClassId,
+          name: sanitizeText(cls.name, 60) || 'Class',
+          section: sanitizeText(cls.section, 30),
+          examTitle: sanitizeText(cls.examTitle, 100) || 'Monthly Report',
+          passingPercentage: sanitizeInt(cls.passingPercentage, 1, 90, 33),
+          resultsLocked: Boolean(cls.resultsLocked),
+          subjects: cleanSubjects.length > 0 ? cleanSubjects : DEFAULT_ACADEMY_SUBJECTS,
+          ...(cleanRounds.length > 0 ? { rounds: cleanRounds } : {}),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        ops.push((b) => b.set(doc(targetDb, 'classes', safeClassId), classDocData));
+        classesRestored += 1;
+
+        const stuList = Array.isArray(payload.studentsByClass?.[cls.id])
+          ? payload.studentsByClass[cls.id]
+          : [];
+        for (const stu of stuList) {
+          if (!stu?.id) continue;
+          const safeStuId = sanitizeId(stu.id);
+          const cleanMarks = sanitizeMarksMap(stu.marks, 15);
+          const cleanAbsent = sanitizeIdArray(stu.absentSubjects, 15, 64);
+          const rawRoundData = sanitizeRoundData(stu.roundData, 12);
+          const stuPayload: Record<string, unknown> = {
+            principalId: safePrincipalId,
+            classId: safeClassId,
+            rollNo: sanitizeText(stu.rollNo, 30) || '0',
+            name: sanitizeText(stu.name, 80) || 'Student',
+            fatherName: sanitizeText(stu.fatherName, 80),
+            totalDays: sanitizeInt(stu.totalDays, 0, 366, 0),
+            presentDays: sanitizeInt(stu.presentDays, 0, 366, 0),
+            lateDays: sanitizeInt(stu.lateDays, 0, 366, 0),
+            remarks: sanitizeText(stu.remarks, 300),
+            marks: cleanMarks,
+            absentSubjects: cleanAbsent,
+            isOverallAbsent: Boolean(stu.isOverallAbsent),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (rawRoundData && Object.keys(rawRoundData).length > 0) {
+            stuPayload.roundData = rawRoundData;
+          }
+          ops.push((b) =>
+            b.set(doc(targetDb, 'classes', safeClassId, 'students', safeStuId), stuPayload)
+          );
+          studentsRestored += 1;
+        }
+      }
+
+      await commitOpsInBatches(targetDb, ops);
+    }
+  );
+
+  recordAuditLog(staffUser, {
+    category: 'settings',
+    action: 'Restored Daily Cloud Snapshot',
+    detail: `Restored ${classesRestored} classes & ${studentsRestored} students from ${snapshot.dateKey}`,
+  });
+
+  return { classesRestored, studentsRestored };
+}
+
+export async function deleteDailySnapshot(
+  principalId: string,
+  dateKey: string,
+  databaseIdOverride?: string
+): Promise<void> {
+  const safePrincipalId = sanitizeId(principalId);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+    throw new Error('Invalid snapshot date.');
+  }
+  await runWithQuotaFailover(
+    {
+      principalId: safePrincipalId,
+      databaseId: databaseIdOverride,
+      operation: `delete dailySnapshots/${dateKey}`,
+    },
+    (targetDb) => deleteDoc(doc(targetDb, 'schoolConfig', safePrincipalId, 'dailySnapshots', dateKey))
+  );
+  try {
+    const storageKey = getLastSnapshotStorageKey(safePrincipalId);
+    if (localStorage.getItem(storageKey) === dateKey) {
+      localStorage.removeItem(storageKey);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
 

@@ -74,6 +74,11 @@ service cloud.firestore {
         get(/databases/$(database)/documents/classes/$(classId)).data.resultsLocked == false;
     }
 
+    function parentClassMatchesPrincipal(classId, targetPrincipalId) {
+      return exists(/databases/$(database)/documents/classes/$(classId)) &&
+        get(/databases/$(database)/documents/classes/$(classId)).data.principalId == targetPrincipalId;
+    }
+
     function hasTokenEmail() {
       return isSignedIn() &&
         request.auth.token.email is string &&
@@ -108,7 +113,65 @@ service cloud.firestore {
       return val is string &&
         val.size() >= minLen &&
         val.size() <= maxLen &&
-        !val.matches('(?is).*<\\s*(script|iframe|object|embed|style)\\b.*');
+        !val.matches('(?is).*(<\\s*(script|iframe|object|embed|style|img|svg|link|meta)\\b|\\bon[a-z]+\\s*=|\\b(javascript|vbscript)\\s*:|data\\s*:\\s*(text/html|image/svg)).*');
+    }
+
+    function isValidMarkValue(m) {
+      return m is number && m >= 0 && m <= 1000;
+    }
+
+    function isValidMarkValuesList(vals) {
+      return (vals.size() <= 0 || isValidMarkValue(vals[0])) &&
+        (vals.size() <= 1 || isValidMarkValue(vals[1])) &&
+        (vals.size() <= 2 || isValidMarkValue(vals[2])) &&
+        (vals.size() <= 3 || isValidMarkValue(vals[3])) &&
+        (vals.size() <= 4 || isValidMarkValue(vals[4])) &&
+        (vals.size() <= 5 || isValidMarkValue(vals[5])) &&
+        (vals.size() <= 6 || isValidMarkValue(vals[6])) &&
+        (vals.size() <= 7 || isValidMarkValue(vals[7])) &&
+        (vals.size() <= 8 || isValidMarkValue(vals[8])) &&
+        (vals.size() <= 9 || isValidMarkValue(vals[9])) &&
+        (vals.size() <= 10 || isValidMarkValue(vals[10])) &&
+        (vals.size() <= 11 || isValidMarkValue(vals[11])) &&
+        (vals.size() <= 12 || isValidMarkValue(vals[12])) &&
+        (vals.size() <= 13 || isValidMarkValue(vals[13])) &&
+        (vals.size() <= 14 || isValidMarkValue(vals[14]));
+    }
+
+    function isValidMarksMap(marksMap) {
+      return marksMap is map &&
+        marksMap.keys().size() <= 15 &&
+        isValidMarkValuesList(marksMap.values());
+    }
+
+    function isValidSubjectItem(s) {
+      return s is map &&
+        s.keys().hasAll(['name', 'maxMarks']) &&
+        s.keys().hasOnly(['id', 'name', 'maxMarks', 'passMarks']) &&
+        (!('id' in s) || isValidId(s.id)) &&
+        isSafePlainText(s.name, 1, 60) &&
+        s.maxMarks is number && s.maxMarks >= 1 && s.maxMarks <= 1000 &&
+        (!('passMarks' in s) || (s.passMarks is number && s.passMarks >= 0 && s.passMarks <= s.maxMarks));
+    }
+
+    function isValidSubjectsList(subs) {
+      return subs is list &&
+        subs.size() >= 1 && subs.size() <= 15 &&
+        isValidSubjectItem(subs[0]) &&
+        (subs.size() <= 1 || isValidSubjectItem(subs[1])) &&
+        (subs.size() <= 2 || isValidSubjectItem(subs[2])) &&
+        (subs.size() <= 3 || isValidSubjectItem(subs[3])) &&
+        (subs.size() <= 4 || isValidSubjectItem(subs[4])) &&
+        (subs.size() <= 5 || isValidSubjectItem(subs[5])) &&
+        (subs.size() <= 6 || isValidSubjectItem(subs[6])) &&
+        (subs.size() <= 7 || isValidSubjectItem(subs[7])) &&
+        (subs.size() <= 8 || isValidSubjectItem(subs[8])) &&
+        (subs.size() <= 9 || isValidSubjectItem(subs[9])) &&
+        (subs.size() <= 10 || isValidSubjectItem(subs[10])) &&
+        (subs.size() <= 11 || isValidSubjectItem(subs[11])) &&
+        (subs.size() <= 12 || isValidSubjectItem(subs[12])) &&
+        (subs.size() <= 13 || isValidSubjectItem(subs[13])) &&
+        (subs.size() <= 14 || isValidSubjectItem(subs[14]));
     }
 
     // --- Validation Blueprints ---
@@ -123,6 +186,7 @@ service cloud.firestore {
           'logoDataUrl', 'passingPercentage', 'failStatusLabel', 'failGradeLabel', 'gradingScale',
           'globalResultsLocked', 'principalSignatureLabel', 'teacherSignatureLabel',
           'principalSignatureDataUrl', 'teacherSignatureDataUrl', 'schoolStampDataUrl',
+          'showPrincipalSignature', 'showSchoolStamp',
           'cardTheme', 'resultStyle', 'updatedAt'
         ]) &&
         isValidId(data.principalId) &&
@@ -136,15 +200,17 @@ service cloud.firestore {
         (!('principalSignatureDataUrl' in data) || isValidSafeImage(data.principalSignatureDataUrl, 60000)) &&
         (!('teacherSignatureDataUrl' in data) || isValidSafeImage(data.teacherSignatureDataUrl, 60000)) &&
         (!('schoolStampDataUrl' in data) || isValidSafeImage(data.schoolStampDataUrl, 60000)) &&
+        (!('showPrincipalSignature' in data) || data.showPrincipalSignature is bool) &&
+        (!('showSchoolStamp' in data) || data.showSchoolStamp is bool) &&
         (!('cardTheme' in data) || data.cardTheme in ['classic', 'modern-blue', 'formal-green']) &&
         (!('resultStyle' in data) || data.resultStyle in ['standard', 'compact', 'transcript']) &&
         data.passingPercentage is number && data.passingPercentage >= 1 && data.passingPercentage <= 90 &&
-        (!('failStatusLabel' in data) || (data.failStatusLabel is string && data.failStatusLabel.size() >= 1 && data.failStatusLabel.size() <= 24)) &&
-        (!('failGradeLabel' in data) || (data.failGradeLabel is string && data.failGradeLabel.size() >= 1 && data.failGradeLabel.size() <= 8)) &&
+        (!('failStatusLabel' in data) || isSafePlainText(data.failStatusLabel, 1, 24)) &&
+        (!('failGradeLabel' in data) || isSafePlainText(data.failGradeLabel, 1, 8)) &&
         (!('gradingScale' in data) || (data.gradingScale is list && data.gradingScale.size() >= 1 && data.gradingScale.size() <= 10 && data.gradingScale[0] is map)) &&
         data.globalResultsLocked is bool &&
-        data.principalSignatureLabel is string && data.principalSignatureLabel.size() >= 1 && data.principalSignatureLabel.size() <= 60 &&
-        data.teacherSignatureLabel is string && data.teacherSignatureLabel.size() >= 1 && data.teacherSignatureLabel.size() <= 60 &&
+        isSafePlainText(data.principalSignatureLabel, 1, 60) &&
+        isSafePlainText(data.teacherSignatureLabel, 1, 60) &&
         data.updatedAt is timestamp;
     }
 
@@ -161,8 +227,8 @@ service cloud.firestore {
         (!('principalId' in data) || isValidId(data.principalId)) &&
         (!('databaseId' in data) || (data.databaseId is string && data.databaseId.size() >= 1 && data.databaseId.size() <= 100 && data.databaseId.matches('^[a-zA-Z0-9_\\-]+$'))) &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
-        data.displayName is string && data.displayName.size() <= 80 &&
-        (!('academyName' in data) || (data.academyName is string && data.academyName.size() <= 120)) &&
+        isSafePlainText(data.displayName, 0, 80) &&
+        (!('academyName' in data) || isSafePlainText(data.academyName, 0, 120)) &&
         data.role in ['principal', 'teacher', 'pending'] &&
         (!('inviteId' in data) || (data.inviteId is string && data.inviteId.size() <= 128)) &&
         data.assignedClassIds is list && data.assignedClassIds.size() <= 20 &&
@@ -184,7 +250,7 @@ service cloud.firestore {
         ]) &&
         isValidId(data.principalId) &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
-        data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 80 &&
+        isSafePlainText(data.teacherName, 1, 80) &&
         data.assignedClassIds is list && data.assignedClassIds.size() <= 20 &&
         (data.assignedClassIds.size() == 0 || data.assignedClassIds[0] is string) &&
         data.active is bool &&
@@ -221,10 +287,7 @@ service cloud.firestore {
         isSafePlainText(data.examTitle, 1, 100) &&
         data.passingPercentage is number && data.passingPercentage >= 1 && data.passingPercentage <= 90 &&
         data.resultsLocked is bool &&
-        data.subjects is list && data.subjects.size() >= 1 && data.subjects.size() <= 15 &&
-        data.subjects[0] is map &&
-        ('name' in data.subjects[0] && isSafePlainText(data.subjects[0].name, 1, 60)) &&
-        ('maxMarks' in data.subjects[0] && data.subjects[0].maxMarks is number && data.subjects[0].maxMarks >= 1 && data.subjects[0].maxMarks <= 1000) &&
+        isValidSubjectsList(data.subjects) &&
         (!('rounds' in data) || (data.rounds is list && data.rounds.size() <= 12 && (data.rounds.size() == 0 || data.rounds[0] is map))) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -251,8 +314,7 @@ service cloud.firestore {
         data.presentDays is number && data.presentDays >= 0 && data.presentDays <= 366 &&
         data.lateDays is number && data.lateDays >= 0 && data.lateDays <= 366 &&
         isSafePlainText(data.remarks, 0, 300) &&
-        data.marks is map && data.marks.keys().size() <= 15 &&
-        (data.marks.values().size() == 0 || (data.marks.values()[0] is number && data.marks.values()[0] >= 0 && data.marks.values()[0] <= 1000)) &&
+        isValidMarksMap(data.marks) &&
         (!('roundData' in data) || (data.roundData is map && data.roundData.keys().size() <= 12)) &&
         data.absentSubjects is list && data.absentSubjects.size() <= 15 &&
         (data.absentSubjects.size() == 0 || data.absentSubjects[0] is string) &&
@@ -269,7 +331,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'principalId', 'databaseId', 'academyName', 'entityType', 'entityId',
           'classId', 'label', 'itemCount', 'deletedByUid', 'deletedByEmail',
-          'deletedAt', 'expiresAt', 'payload'
+          'deletedAt', 'expiresAt', 'restoredAt', 'restoredByUid', 'payload'
         ]) &&
         isValidId(data.principalId) &&
         data.databaseId is string && data.databaseId.size() >= 1 && data.databaseId.size() <= 100 &&
@@ -278,12 +340,14 @@ service cloud.firestore {
         data.entityType in ['student', 'class', 'invite', 'user'] &&
         isValidId(data.entityId) &&
         (!('classId' in data) || isValidId(data.classId)) &&
-        data.label is string && data.label.size() >= 1 && data.label.size() <= 160 &&
+        isSafePlainText(data.label, 1, 160) &&
         data.itemCount is number && data.itemCount >= 0 && data.itemCount <= 300 &&
         isValidId(data.deletedByUid) &&
         data.deletedByEmail is string && data.deletedByEmail.size() <= 120 &&
         data.deletedAt is timestamp &&
         data.expiresAt is timestamp &&
+        (!('restoredAt' in data) || data.restoredAt is timestamp) &&
+        (!('restoredByUid' in data) || isValidId(data.restoredByUid)) &&
         data.payload is map && data.payload.keys().size() <= 40;
     }
 
@@ -301,6 +365,53 @@ service cloud.firestore {
         data.deletedAt is timestamp &&
         data.expiresAt is timestamp &&
         data.payload is map && data.payload.keys().size() <= 25;
+    }
+
+    function isValidAuditLog(data, configId) {
+      return data.keys().hasAll([
+          'principalId', 'category', 'action', 'detail',
+          'actorUid', 'actorName', 'actorEmail', 'actorRole', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'principalId', 'category', 'action', 'detail',
+          'actorUid', 'actorName', 'actorEmail', 'actorRole', 'createdAt'
+        ]) &&
+        isValidId(data.principalId) &&
+        data.principalId == configId &&
+        data.category in ['marks', 'result', 'class', 'user', 'settings', 'offline'] &&
+        isSafePlainText(data.action, 1, 100) &&
+        isSafePlainText(data.detail, 1, 400) &&
+        isValidId(data.actorUid) &&
+        isSafePlainText(data.actorName, 0, 100) &&
+        data.actorEmail is string && data.actorEmail.size() <= 120 &&
+        data.actorRole in ['principal', 'teacher', 'pending'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDailySnapshot(data, configId, dateKey) {
+      return data.keys().hasAll([
+          'dateKey', 'principalId', 'encoding', 'compressedPayload',
+          'classCount', 'studentCount', 'sizeBytes',
+          'createdByUid', 'createdByEmail', 'trigger', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'dateKey', 'principalId', 'encoding', 'compressedPayload',
+          'classCount', 'studentCount', 'sizeBytes',
+          'createdByUid', 'createdByEmail', 'trigger', 'createdAt'
+        ]) &&
+        data.dateKey == dateKey &&
+        dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        isValidId(data.principalId) &&
+        data.principalId == configId &&
+        data.encoding in ['gzip-b64', 'json'] &&
+        data.compressedPayload is string && data.compressedPayload.size() >= 2 && data.compressedPayload.size() <= 700000 &&
+        data.classCount is number && data.classCount >= 0 && data.classCount <= 100 &&
+        data.studentCount is number && data.studentCount >= 0 && data.studentCount <= 5000 &&
+        data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 700000 &&
+        isValidId(data.createdByUid) &&
+        data.createdByEmail is string && data.createdByEmail.size() <= 120 &&
+        data.trigger in ['auto', 'manual'] &&
+        data.createdAt is timestamp;
     }
 
     // --- Collection Rules ---
@@ -330,6 +441,61 @@ service cloud.firestore {
             (!('principalId' in existing()) || existing().principalId == request.auth.uid))
         );
       allow delete: if false;
+
+      // 1a. Append-only Activity Audit Log (marks changes, deletes, restores)
+      match /auditLogs/{logId} {
+        allow get: if isValidId(configId) && isValidId(logId) && (
+          isWebsiteOwner() ||
+          (isPrincipal() && configId == request.auth.uid) ||
+          (isTeacher() && configId == getUserData().principalId && existing().actorUid == request.auth.uid)
+        );
+        allow list: if isValidId(configId) && (
+          isWebsiteOwner() ||
+          (isPrincipal() && configId == request.auth.uid) ||
+          (isTeacher() && configId == getUserData().principalId && existing().actorUid == request.auth.uid)
+        );
+        allow create: if isValidId(configId) && isValidId(logId) &&
+          isSignedIn() &&
+          isValidAuditLog(incoming(), configId) &&
+          incoming().actorUid == request.auth.uid &&
+          incoming().createdAt == request.time && (
+            isWebsiteOwner() ||
+            (isPrincipal() && configId == request.auth.uid) ||
+            (isTeacher() && configId == getUserData().principalId)
+          );
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      // 1b. Automated Daily Cloud Backup Snapshots (Principal & Owner only)
+      match /dailySnapshots/{dateKey} {
+        allow get: if isValidId(configId) && (
+          isWebsiteOwner() ||
+          (isPrincipal() && configId == request.auth.uid)
+        );
+        allow list: if isValidId(configId) && (
+          isWebsiteOwner() ||
+          (isPrincipal() && configId == request.auth.uid)
+        );
+        allow create: if isValidId(configId) &&
+          isValidDailySnapshot(incoming(), configId, dateKey) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().createdAt == request.time && (
+            isWebsiteOwner() ||
+            (isPrincipal() && configId == request.auth.uid)
+          );
+        allow update: if isValidId(configId) &&
+          isValidDailySnapshot(incoming(), configId, dateKey) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().createdAt == request.time && (
+            isWebsiteOwner() ||
+            (isPrincipal() && configId == request.auth.uid)
+          );
+        allow delete: if isValidId(configId) && (
+          isWebsiteOwner() ||
+          (isPrincipal() && configId == request.auth.uid)
+        );
+      }
     }
 
     // 2. Single Master Admin Panel Password Lock (Website Owner ONLY — no principalId needed)
@@ -354,7 +520,7 @@ service cloud.firestore {
       allow get: if isValidId(userId) && isSignedIn() && (
         isWebsiteOwner() ||
         request.auth.uid == userId ||
-        (isPrincipal() && (resource == null || resource.data.principalId == request.auth.uid))
+        (isPrincipal() && resource != null && resource.data.principalId == request.auth.uid)
       );
       allow list: if isWebsiteOwner() || (
         isPrincipal() && resource.data.principalId == request.auth.uid
@@ -418,7 +584,7 @@ service cloud.firestore {
     match /teacherInvites/{inviteId} {
       allow get: if isValidId(inviteId) && isSignedIn() && (
         isWebsiteOwner() ||
-        (isPrincipal() && (resource == null || resource.data.principalId == request.auth.uid)) ||
+        (isPrincipal() && resource != null && resource.data.principalId == request.auth.uid) ||
         (hasTokenEmail() && resource != null && resource.data.email == request.auth.token.email)
       );
       allow list: if isWebsiteOwner() ||
@@ -458,7 +624,7 @@ service cloud.firestore {
     match /classes/{classId} {
       allow get: if isValidId(classId) && (
         isWebsiteOwner() ||
-        (isPrincipal() && (resource == null || resource.data.principalId == request.auth.uid)) ||
+        (isPrincipal() && resource != null && resource.data.principalId == request.auth.uid) ||
         (isTeacherForClass(classId) && resource != null && resource.data.principalId == getUserData().principalId)
       );
       allow list: if isWebsiteOwner() ||
@@ -508,8 +674,14 @@ service cloud.firestore {
       match /students/{studentId} {
         allow get: if isValidId(classId) && isValidId(studentId) && (
           isWebsiteOwner() ||
-          (isPrincipal() && (resource == null || resource.data.principalId == request.auth.uid)) ||
-          (isTeacherForClass(classId) && resource != null && resource.data.principalId == getUserData().principalId)
+          (isPrincipal() &&
+            resource != null &&
+            resource.data.principalId == request.auth.uid &&
+            parentClassMatchesPrincipal(classId, request.auth.uid)) ||
+          (isTeacherForClass(classId) &&
+            resource != null &&
+            resource.data.principalId == getUserData().principalId &&
+            parentClassMatchesPrincipal(classId, getUserData().principalId))
         );
         allow list: if isValidId(classId) && (
           isWebsiteOwner() ||
@@ -521,8 +693,7 @@ service cloud.firestore {
           isValidStudentRecord(incoming(), classId) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
-          exists(/databases/$(database)/documents/classes/$(classId)) &&
-          incoming().principalId == get(/databases/$(database)/documents/classes/$(classId)).data.principalId && (
+          parentClassMatchesPrincipal(classId, incoming().principalId) && (
             isWebsiteOwner() ||
             (isPrincipal() && incoming().principalId == request.auth.uid) ||
             (isTeacherForClass(classId) &&
@@ -535,7 +706,8 @@ service cloud.firestore {
           isValidStudentRecord(incoming(), classId) &&
           incoming().createdAt == existing().createdAt &&
           incoming().classId == existing().classId &&
-          incoming().updatedAt == request.time && (
+          incoming().updatedAt == request.time &&
+          parentClassMatchesPrincipal(classId, existing().principalId) && (
             (isWebsiteOwner() &&
               (!('principalId' in existing()) || incoming().principalId == existing().principalId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
@@ -555,21 +727,33 @@ service cloud.firestore {
               ))
           );
 
-        allow delete: if isValidId(classId) && isValidId(studentId) && (
-          isWebsiteOwner() ||
-          (isPrincipal() && existing().principalId == request.auth.uid) ||
-          (isTeacherForClass(classId) &&
-            existing().principalId == getUserData().principalId &&
-            isGlobalResultsUnlocked(existing().principalId) &&
-            isClassResultsUnlocked(classId))
-        );
+        allow delete: if isValidId(classId) && isValidId(studentId) &&
+          parentClassMatchesPrincipal(classId, existing().principalId) && (
+            isWebsiteOwner() ||
+            (isPrincipal() && existing().principalId == request.auth.uid) ||
+            (isTeacherForClass(classId) &&
+              existing().principalId == getUserData().principalId &&
+              isGlobalResultsUnlocked(existing().principalId) &&
+              isClassResultsUnlocked(classId))
+          );
       }
     }
 
-    // 7. 15-Day Deleted-Data Recovery Vault (Owner-only Read/List/Delete; Immutable Snapshots)
+    // 7. 37-Day Deleted-Data Trash Bin & Recovery Vault (7d School Trash + 30d Admin-Only Vault)
     match /deletedBackups/{backupId} {
-      allow get: if isValidId(backupId) && isWebsiteOwner();
-      allow list: if isWebsiteOwner();
+      allow get: if isValidId(backupId) && (
+        isWebsiteOwner() ||
+        (isPrincipal() && existing().principalId == request.auth.uid) ||
+        (isTeacher() &&
+          existing().principalId == getUserData().principalId &&
+          existing().deletedByUid == request.auth.uid)
+      );
+
+      allow list: if isWebsiteOwner() ||
+        (isPrincipal() && existing().principalId == request.auth.uid) ||
+        (isTeacher() &&
+          existing().principalId == getUserData().principalId &&
+          existing().deletedByUid == request.auth.uid);
 
       allow create: if isValidId(backupId) &&
         isSignedIn() &&
@@ -577,7 +761,9 @@ service cloud.firestore {
         incoming().deletedByUid == request.auth.uid &&
         incoming().deletedAt == request.time &&
         incoming().expiresAt > request.time &&
-        incoming().expiresAt <= request.time + duration.value(16, 'd') && (
+        incoming().expiresAt <= request.time + duration.value(38, 'd') &&
+        !('restoredAt' in incoming()) &&
+        !('restoredByUid' in incoming()) && (
           isWebsiteOwner() ||
           (isPrincipal() && incoming().principalId == request.auth.uid) ||
           (isTeacher() &&
@@ -587,20 +773,45 @@ service cloud.firestore {
             incoming().principalId == getUserData().principalId)
         );
 
-      allow update: if false;
+      // Immutable snapshot: only one-time marking of restoredAt/restoredByUid is permitted
+      allow update: if isValidId(backupId) &&
+        isSignedIn() &&
+        !('restoredAt' in existing()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['restoredAt', 'restoredByUid']) &&
+        incoming().restoredAt == request.time &&
+        incoming().restoredByUid == request.auth.uid && (
+          isWebsiteOwner() ||
+          (isPrincipal() &&
+            existing().principalId == request.auth.uid &&
+            request.time <= existing().deletedAt + duration.value(7, 'd')) ||
+          (isTeacher() &&
+            existing().entityType == 'student' &&
+            existing().principalId == getUserData().principalId &&
+            existing().deletedByUid == request.auth.uid &&
+            request.time <= existing().deletedAt + duration.value(7, 'd'))
+        );
+
+      // Permanent purge strictly restricted to Website Owner
       allow delete: if isValidId(backupId) && isWebsiteOwner();
 
       // Archived students belonging to a deleted class (prevents 1MB parent doc overflow)
       match /students/{studentId} {
-        allow get: if isValidId(backupId) && isValidId(studentId) && isWebsiteOwner();
-        allow list: if isValidId(backupId) && isWebsiteOwner();
+        allow get: if isValidId(backupId) && isValidId(studentId) && (
+          isWebsiteOwner() ||
+          (isPrincipal() && existing().principalId == request.auth.uid)
+        );
+
+        allow list: if isValidId(backupId) && (
+          isWebsiteOwner() ||
+          (isPrincipal() && existing().principalId == request.auth.uid)
+        );
 
         allow create: if isValidId(backupId) && isValidId(studentId) &&
           isSignedIn() &&
           isValidDeletedBackupStudent(incoming(), studentId) &&
           incoming().deletedAt == request.time &&
           incoming().expiresAt > request.time &&
-          incoming().expiresAt <= request.time + duration.value(16, 'd') &&
+          incoming().expiresAt <= request.time + duration.value(38, 'd') &&
           getAfter(/databases/$(database)/documents/deletedBackups/$(backupId)).data.principalId == incoming().principalId && (
             isWebsiteOwner() ||
             (isPrincipal() && incoming().principalId == request.auth.uid)

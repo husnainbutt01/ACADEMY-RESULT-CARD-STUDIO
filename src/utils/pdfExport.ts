@@ -111,7 +111,8 @@ function drawPersonalReportLandscapePage(
   doc: jsPDF,
   schoolConfig: SchoolConfig,
   schoolClass: SchoolClass,
-  res: ComputedStudentResult
+  res: ComputedStudentResult,
+  assets?: CardAssets
 ) {
   const s = res.student;
   const report = buildPersonalReportData(schoolClass, res);
@@ -189,6 +190,8 @@ function drawPersonalReportLandscapePage(
   if (s.rollNo) {
     doc.text(`Roll No: ${s.rollNo}`, marginX + 100, y + 9.8);
   }
+  const posText = res.position !== null ? `${res.positionLabel} Position` : '—';
+  doc.text(`Class Position: ${posText}`, marginX + 165, y + 9.8);
   y += bioH;
 
   // 5. Attendance & Remarks Dotted Bar
@@ -366,8 +369,104 @@ function drawPersonalReportLandscapePage(
   doc.setTextColor(0, 0, 0);
   doc.setDrawColor(0, 0, 0);
 
+  let bottomY = y + totalRowH;
+
+  // 7b. Summary KPI Strip (Total Marks | Percentage | Grade | Class Position | Status)
+  const kpiBandH = 8.5;
+  const kpiColW = totalW / 5;
+  const pdfKpis = [
+    { label: 'Total Marks', value: `${formatReportNumber(report.grandTotalObt)} / ${formatReportNumber(report.grandTotalMax)}` },
+    { label: 'Percentage', value: report.grandTotalMax > 0 ? `${res.percentage}%` : '—' },
+    { label: 'Grade', value: res.grade || '—' },
+    { label: 'Class Position', value: res.position !== null ? `${res.positionLabel}` : '—' },
+    { label: 'Result Status', value: res.displayStatusLabel || res.statusLabel },
+  ];
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(0, 0, 0);
+  doc.setLineWidth(0.35);
+  pdfKpis.forEach((item, idx) => {
+    const kx = marginX + idx * kpiColW;
+    doc.rect(kx, bottomY, kpiColW, kpiBandH, 'FD');
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.2);
+    doc.setTextColor(71, 85, 105);
+    doc.text(item.label.toUpperCase(), kx + kpiColW / 2, bottomY + 3.0, { align: 'center' });
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.2);
+    doc.setTextColor(0, 0, 0);
+    doc.text(item.value, kx + kpiColW / 2, bottomY + 6.9, { align: 'center' });
+  });
+  bottomY += kpiBandH;
+
+  // 8. Official School Stamp & Principal Signature Footer (no teacher signature)
+  const showStamp = schoolConfig.showSchoolStamp !== false;
+  const showPrincipal = schoolConfig.showPrincipalSignature !== false;
+  if (showStamp || showPrincipal) {
+    const sigBandH = 22;
+    const sigLineY = bottomY + 15.5;
+    doc.setDrawColor(0, 0, 0);
+    doc.setTextColor(0, 0, 0);
+    doc.setLineWidth(0.35);
+    doc.line(marginX, bottomY, marginX + totalW, bottomY);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+
+    if (showStamp && showPrincipal) {
+      // Left-center: Official School Stamp
+      const stampCenterX = marginX + totalW * 0.28;
+      if (assets?.schoolStamp) {
+        drawFittedImage(doc, assets.schoolStamp, stampCenterX - 15, bottomY + 1.5, 30, 14.5, true);
+      }
+      doc.line(stampCenterX - 24, sigLineY, stampCenterX + 24, sigLineY);
+      doc.text('Official School Stamp', stampCenterX, sigLineY + 4.2, { align: 'center' });
+
+      // Right-center: Principal Signature
+      const principalCenterX = marginX + totalW * 0.72;
+      if (assets?.principalSig) {
+        drawFittedImage(
+          doc,
+          assets.principalSig,
+          principalCenterX - 22,
+          bottomY + 2,
+          44,
+          14,
+          true
+        );
+      }
+      doc.line(principalCenterX - 26, sigLineY, principalCenterX + 26, sigLineY);
+      doc.text(
+        schoolConfig.principalSignatureLabel || 'Principal Signature',
+        principalCenterX,
+        sigLineY + 4.2,
+        { align: 'center' }
+      );
+    } else if (showStamp) {
+      const centerX = pageW / 2;
+      if (assets?.schoolStamp) {
+        drawFittedImage(doc, assets.schoolStamp, centerX - 15, bottomY + 1.5, 30, 14.5, true);
+      }
+      doc.line(centerX - 24, sigLineY, centerX + 24, sigLineY);
+      doc.text('Official School Stamp', centerX, sigLineY + 4.2, { align: 'center' });
+    } else if (showPrincipal) {
+      const centerX = pageW / 2;
+      if (assets?.principalSig) {
+        drawFittedImage(doc, assets.principalSig, centerX - 22, bottomY + 2, 44, 14, true);
+      }
+      doc.line(centerX - 26, sigLineY, centerX + 26, sigLineY);
+      doc.text(
+        schoolConfig.principalSignatureLabel || 'Principal Signature',
+        centerX,
+        sigLineY + 4.2,
+        { align: 'center' }
+      );
+    }
+
+    bottomY += sigBandH;
+  }
+
   // Outer crisp 2px-equivalent border frame around entire card
-  const fullH = y + totalRowH - startY;
+  const fullH = bottomY - startY;
   doc.setLineWidth(0.65);
   doc.rect(marginX, startY, totalW, fullH);
 }
@@ -378,8 +477,12 @@ export async function downloadSingleStudentPdf(
   result: ComputedStudentResult,
   autoPrint = false
 ): Promise<void> {
+  const assets =
+    schoolConfig.showSchoolStamp !== false || schoolConfig.showPrincipalSignature !== false
+      ? await preloadCardAssets(schoolConfig)
+      : undefined;
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
-  drawPersonalReportLandscapePage(doc, schoolConfig, schoolClass, result);
+  drawPersonalReportLandscapePage(doc, schoolConfig, schoolClass, result, assets);
   if (autoPrint) {
     doc.autoPrint();
   }
@@ -394,10 +497,14 @@ export async function downloadClassBulkPdf(
   autoPrint = false
 ): Promise<void> {
   if (results.length === 0) return;
+  const assets =
+    schoolConfig.showSchoolStamp !== false || schoolConfig.showPrincipalSignature !== false
+      ? await preloadCardAssets(schoolConfig)
+      : undefined;
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   results.forEach((res, idx) => {
     if (idx > 0) doc.addPage('a4', 'landscape');
-    drawPersonalReportLandscapePage(doc, schoolConfig, schoolClass, res);
+    drawPersonalReportLandscapePage(doc, schoolConfig, schoolClass, res, assets);
   });
   if (autoPrint) {
     doc.autoPrint();

@@ -12,29 +12,72 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { AccountActivitiesPanel } from './components/AccountActivitiesPanel';
-import { AccountSettingsPanel } from './components/AccountSettingsPanel';
-import { AIRegisterScanner } from './components/AIRegisterScanner';
-import { AnalyticsLists } from './components/AnalyticsLists';
 import { AuthGate } from './components/AuthGate';
-import { CertificateModal } from './components/CertificateModal';
-import { ClassMarksheet } from './components/ClassMarksheet';
+import type { ChartTabId } from './components/ChartsHub';
 import { DashboardHome, type DashboardCardAction } from './components/DashboardHome';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { HiddenAdminPanel } from './components/HiddenAdminPanel';
-import {
-  Method3ResultCardEditor,
-  type Method3SavePayload,
-  type Method3SaveResult,
+import type {
+  Method3SavePayload,
+  Method3SaveResult,
 } from './components/Method3ResultCardEditor';
-import { PrincipalPanel } from './components/PrincipalPanel';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAStatus';
-import { QuickClassModal } from './components/QuickClassModal';
-import { ResultCardPreview, SingleResultCardSheet } from './components/ResultCardPreview';
-import { SavedResultsPanel } from './components/SavedResultsPanel';
-import { SelectClassPage } from './components/SelectClassPage';
+
+const AccountActivitiesPanel = lazy(() =>
+  import('./components/AccountActivitiesPanel').then((m) => ({ default: m.AccountActivitiesPanel }))
+);
+const AccountSettingsPanel = lazy(() =>
+  import('./components/AccountSettingsPanel').then((m) => ({ default: m.AccountSettingsPanel }))
+);
+const AIRegisterScanner = lazy(() =>
+  import('./components/AIRegisterScanner').then((m) => ({ default: m.AIRegisterScanner }))
+);
+const AnalyticsLists = lazy(() =>
+  import('./components/AnalyticsLists').then((m) => ({ default: m.AnalyticsLists }))
+);
+const CertificateModal = lazy(() =>
+  import('./components/CertificateModal').then((m) => ({ default: m.CertificateModal }))
+);
+const ChartsHub = lazy(() =>
+  import('./components/ChartsHub').then((m) => ({ default: m.ChartsHub }))
+);
+const ClassMarksheet = lazy(() =>
+  import('./components/ClassMarksheet').then((m) => ({ default: m.ClassMarksheet }))
+);
+const HiddenAdminPanel = lazy(() =>
+  import('./components/HiddenAdminPanel').then((m) => ({ default: m.HiddenAdminPanel }))
+);
+const Method3ResultCardEditor = lazy(() =>
+  import('./components/Method3ResultCardEditor').then((m) => ({ default: m.Method3ResultCardEditor }))
+);
+const PrincipalPanel = lazy(() =>
+  import('./components/PrincipalPanel').then((m) => ({ default: m.PrincipalPanel }))
+);
+const QuickClassModal = lazy(() =>
+  import('./components/QuickClassModal').then((m) => ({ default: m.QuickClassModal }))
+);
+const ResultCardPreview = lazy(() =>
+  import('./components/ResultCardPreview').then((m) => ({ default: m.ResultCardPreview }))
+);
+const SingleResultCardSheet = lazy(() =>
+  import('./components/ResultCardPreview').then((m) => ({ default: m.SingleResultCardSheet }))
+);
+const SavedResultsPanel = lazy(() =>
+  import('./components/SavedResultsPanel').then((m) => ({ default: m.SavedResultsPanel }))
+);
+const SelectClassPage = lazy(() =>
+  import('./components/SelectClassPage').then((m) => ({ default: m.SelectClassPage }))
+);
+
+function SectionLoadingFallback() {
+  return (
+    <div className="w-full py-16 flex flex-col items-center justify-center gap-3 text-slate-500">
+      <div className="w-7 h-7 rounded-full border-2 border-slate-200 border-t-indigo-600 animate-spin" />
+      <p className="text-xs font-medium">Loading...</p>
+    </div>
+  );
+}
 import {
   DEFAULT_CREST_PATH,
   DEFAULT_SCHOOL_CONFIG,
@@ -52,6 +95,7 @@ import {
   deleteClass,
   deleteStudent,
   deleteTeacherInvite,
+  ensureDailyCloudSnapshotIfNeeded,
   ensureInitialAcademySeed,
   fetchClassesForUser,
   fetchSchoolConfig,
@@ -62,6 +106,7 @@ import {
   isStaffAccountDeactivated,
   isStaffAccountExpired,
   provisionStaffAccountWithExpiry,
+  recordAuditLog,
   saveSchoolConfig,
   saveStudentsBatch,
   subscribeClassesForUser,
@@ -114,7 +159,7 @@ import {
   markLastSyncedNow,
   savePendingOps,
 } from './utils/offlineStore';
-import { downloadClassBulkPdf, downloadSingleStudentPdf } from './utils/pdfExport';
+
 import { sanitizeLogoUrl } from './utils/sanitize';
 
 type WorkspaceTab =
@@ -124,12 +169,64 @@ type WorkspaceTab =
   | 'method2'
   | 'method3'
   | 'saved'
+  | 'charts'
   | 'cards'
   | 'analytics'
   | 'principal'
   | 'activities'
   | 'settings'
   | 'admin-hidden';
+
+const TAB_TO_PATH: Record<WorkspaceTab, string> = {
+  dashboard: '/dashboard',
+  'select-class': '/classes',
+  marksheet: '/marksheet',
+  method2: '/scanner',
+  method3: '/editor',
+  saved: '/saved',
+  charts: '/charts',
+  cards: '/cards',
+  analytics: '/analytics',
+  principal: '/sub-users',
+  activities: '/activities',
+  settings: '/settings',
+  'admin-hidden': '/admin',
+};
+
+const PATH_TO_TAB: Record<string, WorkspaceTab> = {
+  '/': 'dashboard',
+  '/login': 'dashboard',
+  '/dashboard': 'dashboard',
+  '/classes': 'select-class',
+  '/select-class': 'select-class',
+  '/marksheet': 'marksheet',
+  '/scanner': 'method2',
+  '/method2': 'method2',
+  '/editor': 'method3',
+  '/method3': 'method3',
+  '/saved': 'saved',
+  '/charts': 'charts',
+  '/cards': 'cards',
+  '/analytics': 'analytics',
+  '/sub-users': 'principal',
+  '/principal': 'principal',
+  '/activities': 'activities',
+  '/settings': 'settings',
+  '/admin': 'admin-hidden',
+};
+
+function normalizePathname(raw: string): string {
+  const clean = (raw || '/').split('?')[0].split('#')[0].toLowerCase().replace(/\/+$/, '');
+  return clean || '/';
+}
+
+function getTabFromLocation(): WorkspaceTab {
+  if (typeof window === 'undefined') return 'dashboard';
+  const hash = window.location.hash.toLowerCase();
+  if (hash === '#admin-panel' || hash === '#admin') return 'admin-hidden';
+  const path = normalizePathname(window.location.pathname);
+  return PATH_TO_TAB[path] || 'dashboard';
+}
 
 const CLASS_ORDER = [
   'playgroup',
@@ -181,7 +278,25 @@ export default function App() {
   const [syncing, setSyncing] = useState(false);
 
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('dashboard');
+  const [activeTab, setActiveTabState] = useState<WorkspaceTab>(() => getTabFromLocation());
+  const setActiveTab = useCallback((tab: WorkspaceTab, options?: { replace?: boolean }) => {
+    setActiveTabState(tab);
+    if (typeof window === 'undefined') return;
+    const targetPath = TAB_TO_PATH[tab] || '/dashboard';
+    const currentPath = normalizePathname(window.location.pathname);
+    const shouldClearAdminHash =
+      tab !== 'admin-hidden' &&
+      (window.location.hash.toLowerCase() === '#admin-panel' ||
+        window.location.hash.toLowerCase() === '#admin');
+    if (currentPath !== targetPath || shouldClearAdminHash) {
+      const nextUrl = targetPath + window.location.search;
+      if (options?.replace) {
+        window.history.replaceState({ tab }, '', nextUrl);
+      } else {
+        window.history.pushState({ tab }, '', nextUrl);
+      }
+    }
+  }, []);
   const [principalInitialTab, setPrincipalInitialTab] = useState<'branding' | 'classes' | 'teachers'>(
     'teachers'
   );
@@ -196,6 +311,10 @@ export default function App() {
     studentId: string;
   } | null>(null);
   const [showQuickClassModal, setShowQuickClassModal] = useState(false);
+  const [chartsLaunch, setChartsLaunch] = useState<{ chart: ChartTabId; classId: string }>({
+    chart: 'bar',
+    classId: 'all',
+  });
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const logoTapRef = useRef(0);
   const logoTapTimerRef = useRef<number | null>(null);
@@ -224,28 +343,67 @@ export default function App() {
     isWebsiteOwnerUser(auth.currentUser) && staffUser?.role === 'principal'
   );
 
-  // Secret triggers for Hidden Admin Panel: #admin, #admin-panel, or /admin (Website Owner ONLY)
+  // Sync browser URL on back/forward navigation (popstate), hashchange, and auth changes
   useEffect(() => {
-    const checkRoute = () => {
-      const h = window.location.hash.toLowerCase();
-      const p = window.location.pathname.toLowerCase();
-      if (h === '#admin-panel' || h === '#admin' || p === '/admin') {
+    const syncFromLocation = () => {
+      const nextTab = getTabFromLocation();
+      if (nextTab === 'admin-hidden') {
         if (isWebsiteOwnerUser(auth.currentUser) && staffUser?.role === 'principal') {
-          setActiveTab('admin-hidden');
+          setActiveTabState('admin-hidden');
         } else if (authReady) {
-          window.history.replaceState(
-            null,
-            '',
-            (p === '/admin' ? '/' : window.location.pathname) + window.location.search
-          );
-          setActiveTab('dashboard');
+          const fallbackUrl = (staffUser && staffUser.role !== 'pending' ? '/dashboard' : '/login') + window.location.search;
+          window.history.replaceState({ tab: 'dashboard' }, '', fallbackUrl);
+          setActiveTabState('dashboard');
         }
+        return;
       }
+      setActiveTabState(nextTab);
     };
-    checkRoute();
-    window.addEventListener('hashchange', checkRoute);
-    return () => window.removeEventListener('hashchange', checkRoute);
-  }, [authReady, staffUser?.role]);
+    window.addEventListener('popstate', syncFromLocation);
+    window.addEventListener('hashchange', syncFromLocation);
+    return () => {
+      window.removeEventListener('popstate', syncFromLocation);
+      window.removeEventListener('hashchange', syncFromLocation);
+    };
+  }, [authReady, staffUser]);
+
+  // Keep URL aligned with auth state (keep '/' intact for SEO when logged out)
+  useEffect(() => {
+    if (!authReady || typeof window === 'undefined') return;
+    const blocked =
+      Boolean(staffUser) &&
+      (isStaffAccountDeactivated(staffUser!) || isStaffAccountExpired(staffUser!));
+    const isAuthenticated = Boolean(staffUser) && staffUser?.role !== 'pending' && !blocked;
+    const currentPath = normalizePathname(window.location.pathname);
+
+    if (!isAuthenticated) {
+      if (currentPath !== '/' && currentPath !== '/login') {
+        window.history.replaceState({ tab: 'login' }, '', '/login' + window.location.search);
+      }
+      return;
+    }
+
+    const locationTab = getTabFromLocation();
+    if (locationTab === 'admin-hidden') {
+      if (isWebsiteOwnerUser(auth.currentUser) && staffUser?.role === 'principal') {
+        setActiveTabState('admin-hidden');
+        if (currentPath !== '/admin') {
+          window.history.replaceState({ tab: 'admin-hidden' }, '', '/admin' + window.location.search);
+        }
+      } else {
+        setActiveTabState('dashboard');
+        window.history.replaceState({ tab: 'dashboard' }, '', '/dashboard' + window.location.search);
+      }
+      return;
+    }
+
+    if (currentPath === '/' || currentPath === '/login' || !PATH_TO_TAB[currentPath]) {
+      setActiveTabState('dashboard');
+      window.history.replaceState({ tab: 'dashboard' }, '', '/dashboard' + window.location.search);
+    } else {
+      setActiveTabState((prev) => (prev !== locationTab ? locationTab : prev));
+    }
+  }, [authReady, staffUser]);
 
   // Keyboard shortcut (Ctrl + Shift + A / Cmd + Shift + A) strictly for Website Owner
   useEffect(() => {
@@ -272,7 +430,6 @@ export default function App() {
     if (logoTapRef.current >= 5) {
       logoTapRef.current = 0;
       if (isWebsiteOwnerUser(auth.currentUser) && staffUser?.role === 'principal') {
-        window.location.hash = '#admin-panel';
         setActiveTab('admin-hidden');
         return;
       }
@@ -295,8 +452,11 @@ export default function App() {
       const actor = staffUser?.displayName || staffUser?.email || 'Staff';
       const updated = appendActivity(category, title, detail, actor, offline);
       setActivities(updated);
+      if (!offlineModeActive && auth.currentUser && staffUser) {
+        recordAuditLog(staffUser, { category, action: title, detail });
+      }
     },
-    [staffUser]
+    [offlineModeActive, staffUser]
   );
 
   const resetWorkspaceState = useCallback(() => {
@@ -312,7 +472,7 @@ export default function App() {
     setPrintState(null);
     setCertificateTarget(null);
     setShowQuickClassModal(false);
-    setActiveTab('dashboard');
+    setActiveTabState('dashboard');
     clearOfflineCache();
     clearPrincipalDatabaseCache();
     clearSessionTenantRouting();
@@ -800,6 +960,28 @@ export default function App() {
   // Firestore persistentLocalCache accepts reads, writes, and deletes offline without blocking UI
   const canUseFirestore = !offlineModeActive && Boolean(auth.currentUser);
 
+  // Automated Daily Cloud Backup Snapshot (once per 24h for Principals when online)
+  const autoSnapshotCheckedRef = useRef<string>('');
+  useEffect(() => {
+    if (!isPrincipal || !canUseCloud || !staffUser || classes.length === 0) return;
+    const pid = getEffectivePrincipalId(staffUser);
+    if (!pid) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const guardKey = `${pid}_${today}`;
+    if (autoSnapshotCheckedRef.current === guardKey) return;
+    const timer = window.setTimeout(() => {
+      autoSnapshotCheckedRef.current = guardKey;
+      void ensureDailyCloudSnapshotIfNeeded({
+        principalId: pid,
+        staffUser,
+        schoolConfig,
+        classes,
+        studentsByClass,
+      });
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [isPrincipal, canUseCloud, staffUser, schoolConfig, classes, studentsByClass]);
+
   const assertPrincipalAccess = (actionLabel: string): boolean => {
     if (isPrincipal) return true;
     showToast(`Access denied: Sirf Principal ${actionLabel} kar sakte hain.`);
@@ -1162,10 +1344,97 @@ export default function App() {
       setPendingCount(q.length);
     }
 
+    const subjectNameMap = new Map(
+      (activeClass?.subjects || []).map((sub) => [sub.id, sub.name])
+    );
+    const roundLabelMap = new Map(
+      (activeClass?.rounds || []).map((r) => [r.id, r.label])
+    );
+    const diffSnippets: string[] = [];
+    for (const incoming of changedSubset) {
+      const prev = currentMap.get(incoming.id);
+      const stuTag = `Roll #${incoming.rollNo}${incoming.name ? ` (${incoming.name})` : ''}`;
+      if (!prev) {
+        diffSnippets.push(`${stuTag} added`);
+        continue;
+      }
+      if (prev.roundData || incoming.roundData) {
+        const roundIds = Array.from(
+          new Set([
+            ...Object.keys(prev.roundData || {}),
+            ...Object.keys(incoming.roundData || {}),
+          ])
+        );
+        let sawRoundDiff = false;
+        for (const rid of roundIds) {
+          const pRd = prev.roundData?.[rid];
+          const nRd = incoming.roundData?.[rid];
+          const pMarks = pRd?.marks || {};
+          const nMarks = nRd?.marks || {};
+          const subIds = Array.from(new Set([...Object.keys(pMarks), ...Object.keys(nMarks)]));
+          const rLabel = roundLabelMap.get(rid);
+          for (const sid of subIds) {
+            const oldV = Number(pMarks[sid] ?? 0);
+            const newV = Number(nMarks[sid] ?? 0);
+            if (oldV !== newV) {
+              const sName = subjectNameMap.get(sid) || sid;
+              diffSnippets.push(
+                `${stuTag} ${sName}: ${oldV} → ${newV}${rLabel ? ` (${rLabel})` : ''}`
+              );
+              sawRoundDiff = true;
+            }
+          }
+          if (Boolean(pRd?.isOverallAbsent) !== Boolean(nRd?.isOverallAbsent)) {
+            diffSnippets.push(
+              `${stuTag} status: ${pRd?.isOverallAbsent ? 'Absent' : 'Present'} → ${nRd?.isOverallAbsent ? 'Absent' : 'Present'}${rLabel ? ` (${rLabel})` : ''}`
+            );
+            sawRoundDiff = true;
+          }
+        }
+        if (sawRoundDiff) continue;
+      }
+
+      const subIds = Array.from(
+        new Set([...Object.keys(prev.marks || {}), ...Object.keys(incoming.marks || {})])
+      );
+      let stuChanged = false;
+      for (const sid of subIds) {
+        const oldV = Number(prev.marks?.[sid] ?? 0);
+        const newV = Number(incoming.marks?.[sid] ?? 0);
+        if (oldV !== newV) {
+          const sName = subjectNameMap.get(sid) || sid;
+          diffSnippets.push(`${stuTag} ${sName}: ${oldV} → ${newV}`);
+          stuChanged = true;
+        }
+      }
+      if (!stuChanged) {
+        if (prev.rollNo !== incoming.rollNo) {
+          diffSnippets.push(`${incoming.name}: Roll #${prev.rollNo} → #${incoming.rollNo}`);
+        } else if (prev.name !== incoming.name) {
+          diffSnippets.push(`Roll #${incoming.rollNo} name: ${prev.name} → ${incoming.name}`);
+        } else if (Boolean(prev.isOverallAbsent) !== Boolean(incoming.isOverallAbsent)) {
+          diffSnippets.push(
+            `${stuTag} status: ${prev.isOverallAbsent ? 'Absent' : 'Present'} → ${incoming.isOverallAbsent ? 'Absent' : 'Present'}`
+          );
+        } else if ((prev.remarks || '') !== (incoming.remarks || '')) {
+          diffSnippets.push(`${stuTag} remarks updated`);
+        } else {
+          diffSnippets.push(`${stuTag} attendance/details updated`);
+        }
+      }
+    }
+
+    const MAX_DIFFS = 6;
+    const extraCount = Math.max(0, diffSnippets.length - MAX_DIFFS);
+    const diffSummary =
+      diffSnippets.length > 0
+        ? `Class ${activeClass?.name || activeClassId}: ${diffSnippets.slice(0, MAX_DIFFS).join(' · ')}${extraCount > 0 ? ` (+${extraCount} more)` : ''}`.slice(0, 390)
+        : `${changedSubset.length} student record${changedSubset.length > 1 ? 's' : ''} updated in Class ${activeClass?.name || activeClassId}`;
+
     logAction(
       'marks',
-      'Saved Class Marks',
-      `${changedSubset.length} student record${changedSubset.length > 1 ? 's' : ''} updated in Class ${activeClass?.name || activeClassId}`,
+      'Updated Marks',
+      diffSummary,
       !isOnline || offlineModeActive
     );
   };
@@ -1502,6 +1771,7 @@ export default function App() {
     );
     setExportingBulk(true);
     try {
+      const { downloadClassBulkPdf } = await import('./utils/pdfExport');
       await downloadClassBulkPdf(schoolConfig, cls, computed, autoPrint);
       logAction(
         'result',
@@ -1523,6 +1793,9 @@ export default function App() {
       setActiveTab('method3');
     } else if (action === 'saved') {
       setActiveTab('saved');
+    } else if (action === 'charts') {
+      setChartsLaunch({ chart: 'bar', classId: 'all' });
+      setActiveTab('charts');
     } else if (action === 'subusers') {
       setPrincipalInitialTab('teachers');
       setActiveTab('principal');
@@ -1536,15 +1809,7 @@ export default function App() {
   const handleSignOutOrExit = async () => {
     lastLoadedUidRef.current = null;
     resetWorkspaceState();
-    const h = window.location.hash.toLowerCase();
-    const p = window.location.pathname.toLowerCase();
-    if (h === '#admin-panel' || h === '#admin' || p === '/admin') {
-      window.history.replaceState(
-        null,
-        '',
-        (p === '/admin' ? '/' : window.location.pathname) + window.location.search
-      );
-    }
+    window.history.replaceState({ tab: 'login' }, '', '/login' + window.location.search);
     if (offlineModeActive) {
       setOfflineModeActive(false);
       setStaffUser(null);
@@ -2055,22 +2320,24 @@ export default function App() {
             onNavigate={handleDashboardNavigate}
           />
         ) : activeTab === 'select-class' ? (
-          <SelectClassPage
-            classes={classes}
-            studentsByClass={studentsByClass}
-            isPrincipal={isPrincipal}
-            defaultPassingPercentage={schoolConfig.passingPercentage}
-            onSelectClass={(cid) => {
-              setActiveClassId(cid);
-              setActiveTab('marksheet');
-            }}
-            onOpenNewClassModal={() => setShowQuickClassModal(true)}
-            onQuickCreateClass={async (cls) => {
-              await handleCreateClass(cls);
-              setActiveTab('marksheet');
-            }}
-            onBackToDashboard={() => setActiveTab('dashboard')}
-          />
+          <Suspense fallback={<SectionLoadingFallback />}>
+            <SelectClassPage
+              classes={classes}
+              studentsByClass={studentsByClass}
+              isPrincipal={isPrincipal}
+              defaultPassingPercentage={schoolConfig.passingPercentage}
+              onSelectClass={(cid) => {
+                setActiveClassId(cid);
+                setActiveTab('marksheet');
+              }}
+              onOpenNewClassModal={() => setShowQuickClassModal(true)}
+              onQuickCreateClass={async (cls) => {
+                await handleCreateClass(cls);
+                setActiveTab('marksheet');
+              }}
+              onBackToDashboard={() => setActiveTab('dashboard')}
+            />
+          </Suspense>
         ) : activeTab === 'method2' ? (
           <ErrorBoundary
             variant="section"
@@ -2078,6 +2345,7 @@ export default function App() {
             resetKeys={[activeTab, activeClassId]}
             onReset={() => setActiveTab('dashboard')}
           >
+            <Suspense fallback={<SectionLoadingFallback />}>
             <AIRegisterScanner
               schoolConfig={schoolConfig}
               classes={classes}
@@ -2093,6 +2361,7 @@ export default function App() {
                 setActiveTab('saved');
               }}
             />
+            </Suspense>
           </ErrorBoundary>
         ) : activeTab === 'method3' ? (
           <ErrorBoundary
@@ -2101,6 +2370,7 @@ export default function App() {
             resetKeys={[activeTab, activeClassId]}
             onReset={() => setActiveTab('dashboard')}
           >
+            <Suspense fallback={<SectionLoadingFallback />}>
             <Method3ResultCardEditor
               schoolConfig={schoolConfig}
               classes={classes}
@@ -2111,6 +2381,7 @@ export default function App() {
               onRefreshClassStudents={handleRefreshClassStudents}
               onSaveResult={handleSaveMethod3Result}
             />
+            </Suspense>
           </ErrorBoundary>
         ) : activeTab === 'saved' ? (
           <ErrorBoundary
@@ -2119,6 +2390,7 @@ export default function App() {
             resetKeys={[activeTab, activeClassId]}
             onReset={() => setActiveTab('dashboard')}
           >
+            <Suspense fallback={<SectionLoadingFallback />}>
             <SavedResultsPanel
               schoolConfig={schoolConfig}
               classes={classes}
@@ -2141,18 +2413,49 @@ export default function App() {
                 setActiveTab('analytics');
               }}
               onOpenCertificate={(cid, sid) => setCertificateTarget({ classId: cid, studentId: sid })}
+              onOpenChartsHub={(cid, chartType) => {
+                setChartsLaunch({ chart: chartType || 'bar', classId: cid || 'all' });
+                setActiveTab('charts');
+              }}
             />
+            </Suspense>
+          </ErrorBoundary>
+        ) : activeTab === 'charts' ? (
+          <ErrorBoundary
+            variant="section"
+            sectionTitle="Charts & Analytics"
+            resetKeys={[activeTab, chartsLaunch.chart, chartsLaunch.classId]}
+            onReset={() => setActiveTab('dashboard')}
+          >
+            <Suspense fallback={<SectionLoadingFallback />}>
+            <ChartsHub
+              schoolConfig={schoolConfig}
+              classes={classes}
+              studentsByClass={studentsByClass}
+              initialChart={chartsLaunch.chart}
+              initialClassId={chartsLaunch.classId}
+              onBackToDashboard={() => setActiveTab('dashboard')}
+            />
+            </Suspense>
           </ErrorBoundary>
         ) : activeTab === 'activities' ? (
+          <Suspense fallback={<SectionLoadingFallback />}>
           <AccountActivitiesPanel
             activities={activities}
+            staffUser={staffUser}
+            canUseFirestore={canUseFirestore}
             onBackToDashboard={() => setActiveTab('dashboard')}
             onClearActivities={() => {
               clearActivities();
               setActivities([]);
             }}
+            onTrashRestored={(message) => {
+              logAction('class', 'Restored from Trash Bin', message);
+            }}
           />
+          </Suspense>
         ) : activeTab === 'settings' ? (
+          <Suspense fallback={<SectionLoadingFallback />}>
           <AccountSettingsPanel
             staffUser={staffUser}
             schoolConfig={schoolConfig}
@@ -2207,7 +2510,9 @@ export default function App() {
             onBackupRestored={() => hydrateFromCache()}
             onOpenAdminPanel={isWebsiteOwner ? () => setActiveTab('admin-hidden') : undefined}
           />
+          </Suspense>
         ) : activeTab === 'admin-hidden' && isWebsiteOwner ? (
+          <Suspense fallback={<SectionLoadingFallback />}>
           <HiddenAdminPanel
             currentUser={staffUser}
             isWebsiteOwner={isWebsiteOwner}
@@ -2215,16 +2520,7 @@ export default function App() {
             classes={classes}
             studentsByClass={studentsByClass}
             onClose={() => {
-              const h = window.location.hash.toLowerCase();
-              const p = window.location.pathname.toLowerCase();
-              if (h === '#admin-panel' || h === '#admin' || p === '/admin') {
-                window.history.replaceState(
-                  null,
-                  '',
-                  (p === '/admin' ? '/' : window.location.pathname) + window.location.search
-                );
-              }
-              setActiveTab('dashboard');
+              setActiveTab('dashboard', { replace: true });
             }}
             onUsersUpdated={(list) => {
               // Keep workspace staffUsers scoped to owner's own tenant in normal Principal panel
@@ -2238,6 +2534,7 @@ export default function App() {
               await loadWorkspaceData(staffUser);
             }}
           />
+          </Suspense>
         ) : activeTab === 'admin-hidden' ? (
           <DashboardHome
             schoolConfig={schoolConfig}
@@ -2248,6 +2545,7 @@ export default function App() {
           />
         ) : activeTab === 'principal' ? (
           isPrincipal ? (
+            <Suspense fallback={<SectionLoadingFallback />}>
             <PrincipalPanel
               schoolConfig={schoolConfig}
               classes={classes}
@@ -2265,6 +2563,7 @@ export default function App() {
               onUpdateInvite={handleUpdateInvite}
               onDeleteInvite={handleDeleteInvite}
             />
+            </Suspense>
           ) : (
             <div className="max-w-2xl mx-auto bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-4">
               <h2 className="text-lg font-extrabold text-slate-900">Sub Users (Principal Only)</h2>
@@ -2306,6 +2605,7 @@ export default function App() {
                 sectionTitle="Class Marksheet"
                 resetKeys={[activeTab, activeClass.id]}
               >
+                <Suspense fallback={<SectionLoadingFallback />}>
                 <ClassMarksheet
                   schoolClass={activeClass}
                   students={students}
@@ -2330,6 +2630,7 @@ export default function App() {
                     setCertificateTarget({ classId: activeClass.id, studentId: sid })
                   }
                 />
+                </Suspense>
               </ErrorBoundary>
             )}
 
@@ -2339,6 +2640,7 @@ export default function App() {
                 sectionTitle="Result Card Preview"
                 resetKeys={[activeTab, activeClass.id, selectedStudentId]}
               >
+                <Suspense fallback={<SectionLoadingFallback />}>
                 <ResultCardPreview
                   schoolConfig={schoolConfig}
                   schoolClass={activeClass}
@@ -2351,6 +2653,7 @@ export default function App() {
                     setCertificateTarget({ classId: activeClass.id, studentId: sid })
                   }
                 />
+                </Suspense>
               </ErrorBoundary>
             )}
 
@@ -2360,6 +2663,7 @@ export default function App() {
                 sectionTitle="Class Analytics"
                 resetKeys={[activeTab, activeClass.id]}
               >
+                <Suspense fallback={<SectionLoadingFallback />}>
                 <AnalyticsLists
                   schoolConfig={schoolConfig}
                   schoolClass={activeClass}
@@ -2369,6 +2673,7 @@ export default function App() {
                     setActiveTab('cards');
                   }}
                 />
+                </Suspense>
               </ErrorBoundary>
             )}
           </>
@@ -2395,6 +2700,7 @@ export default function App() {
 
       {/* Quick Class Creation Modal */}
       {showQuickClassModal && isPrincipal && (
+        <Suspense fallback={null}>
         <QuickClassModal
           existingClasses={classes}
           currentClass={activeClass}
@@ -2403,6 +2709,7 @@ export default function App() {
             await handleCreateClass(cls);
           }}
         />
+        </Suspense>
       )}
 
       {/* Interactive Print Sheet Overlay + Native Print Portal */}
@@ -2434,6 +2741,9 @@ export default function App() {
                 <button
                   type="button"
                   onClick={async () => {
+                    const { downloadClassBulkPdf, downloadSingleStudentPdf } = await import(
+                      './utils/pdfExport'
+                    );
                     if (printResultsList.length === 1) {
                       await downloadSingleStudentPdf(
                         schoolConfig,
@@ -2468,6 +2778,7 @@ export default function App() {
           </div>
 
           <div className="p-4 sm:p-8 print:p-0">
+            <Suspense fallback={<SectionLoadingFallback />}>
             {printResultsList.map((res) => (
               <SingleResultCardSheet
                 key={res.student.id}
@@ -2477,18 +2788,21 @@ export default function App() {
                 pageBreak={printResultsList.length > 1}
               />
             ))}
+            </Suspense>
           </div>
         </div>
       )}
 
       {/* Leaving & Character Certificate Generator Modal */}
       {certificateTarget && certificateClass && certificateResult && (
+        <Suspense fallback={null}>
         <CertificateModal
           schoolConfig={schoolConfig}
           schoolClass={certificateClass}
           result={certificateResult}
           onClose={() => setCertificateTarget(null)}
         />
+        </Suspense>
       )}
     </div>
   );

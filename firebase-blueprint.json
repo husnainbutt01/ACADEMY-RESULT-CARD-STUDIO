@@ -100,6 +100,14 @@
           "maxLength": 60000,
           "description": "Optional compressed official School Stamp image data URL."
         },
+        "showPrincipalSignature": {
+          "type": "boolean",
+          "description": "Whether the Principal signature slot appears on result cards."
+        },
+        "showSchoolStamp": {
+          "type": "boolean",
+          "description": "Whether the Official School Stamp slot appears on result cards."
+        },
         "cardTheme": {
           "type": "string",
           "enum": ["classic", "modern-blue", "formal-green"],
@@ -438,7 +446,7 @@
     },
     "DeletedBackup": {
       "title": "DeletedBackup",
-      "description": "15-day immutable deleted record snapshot archived for Website Owner recovery in the Admin Panel.",
+      "description": "37-day immutable deleted record snapshot (7 days in school Account Activities Trash Bin + 30 extra days in Website Owner Admin Panel Recovery Vault).",
       "type": "object",
       "properties": {
         "principalId": {
@@ -499,6 +507,16 @@
           "type": "string",
           "format": "date-time"
         },
+        "restoredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "restoredByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "payload": {
           "type": "object",
           "description": "Snapshot map of the deleted document fields."
@@ -520,7 +538,7 @@
     },
     "DeletedBackupStudent": {
       "title": "DeletedBackupStudent",
-      "description": "Archived student record stored inside a deleted class backup for 15-day full class restoration.",
+      "description": "Archived student record stored inside a deleted class backup for 37-day full class restoration.",
       "type": "object",
       "properties": {
         "principalId": {
@@ -555,12 +573,56 @@
         }
       },
       "required": ["principalId", "classId", "studentId", "deletedAt", "expiresAt", "payload"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only cloud audit log recording who changed marks, students, classes, or restored backups.",
+      "type": "object",
+      "properties": {
+        "principalId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "category": { "type": "string", "enum": ["marks", "result", "class", "user", "settings", "offline"] },
+        "action": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "detail": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 100 },
+        "actorEmail": { "type": "string", "maxLength": 120 },
+        "actorRole": { "type": "string", "enum": ["principal", "teacher", "pending"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["principalId", "category", "action", "detail", "actorUid", "actorName", "actorEmail", "actorRole", "createdAt"]
+    },
+    "DailySnapshot": {
+      "title": "DailySnapshot",
+      "description": "Automated 24-hour compressed cloud backup snapshot per school for 1-click date restore.",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "principalId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "encoding": { "type": "string", "enum": ["gzip-b64", "json"] },
+        "compressedPayload": { "type": "string", "maxLength": 700000 },
+        "classCount": { "type": "number" },
+        "studentCount": { "type": "number" },
+        "sizeBytes": { "type": "number" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByEmail": { "type": "string", "maxLength": 120 },
+        "trigger": { "type": "string", "enum": ["auto", "manual"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dateKey", "principalId", "encoding", "compressedPayload", "classCount", "studentCount", "sizeBytes", "createdByUid", "createdByEmail", "trigger", "createdAt"]
     }
   },
   "firestore": {
     "/schoolConfig/{configId}": {
       "schema": { "$ref": "#/entities/SchoolConfig" },
       "description": "Per-Principal school configuration keyed by principalId (doc ID equals principalId)."
+    },
+    "/schoolConfig/{configId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only cloud audit log for school transparency and marks change tracking."
+    },
+    "/schoolConfig/{configId}/dailySnapshots/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailySnapshot" },
+      "description": "Automated daily compressed cloud backup snapshot per school."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/StaffUser" },
@@ -584,11 +646,11 @@
     },
     "/deletedBackups/{backupId}": {
       "schema": { "$ref": "#/entities/DeletedBackup" },
-      "description": "15-day deleted-data recycle vault readable and restorable strictly by the Website Owner Admin Panel."
+      "description": "37-day deleted-data recycle vault (7d school trash + 30d Owner-only recovery vault)."
     },
     "/deletedBackups/{backupId}/students/{studentId}": {
       "schema": { "$ref": "#/entities/DeletedBackupStudent" },
-      "description": "Archived student snapshots attached to a deleted class backup (15-day retention)."
+      "description": "Archived student snapshots attached to a deleted class backup (37-day retention)."
     }
   }
 }

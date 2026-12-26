@@ -525,3 +525,61 @@ export function getFailedStudents(results: ComputedStudentResult[]): ComputedStu
       })
     );
 }
+
+/**
+ * Normalize a roll number string for reliable duplicate detection within a class
+ * (ignores surrounding whitespace, leading '#', casing, and leading zeros on pure digits).
+ */
+export function normalizeRollKey(rollNo: string | undefined | null): string {
+  const cleaned = String(rollNo || '')
+    .trim()
+    .replace(/^#+\s*/, '')
+    .replace(/\s+/g, '')
+    .toLowerCase();
+  if (!cleaned) return '';
+  if (/^\d+$/.test(cleaned)) {
+    return cleaned.replace(/^0+/, '') || '0';
+  }
+  return cleaned;
+}
+
+/**
+ * Find another student in the same class that already uses the given roll number.
+ */
+export function findDuplicateRollStudent(
+  students: StudentRecord[],
+  rollNo: string | undefined | null,
+  excludeStudentId?: string | null
+): StudentRecord | null {
+  const key = normalizeRollKey(rollNo);
+  if (!key) return null;
+  const list = Array.isArray(students) ? students : [];
+  for (const s of list) {
+    if (!s) continue;
+    if (excludeStudentId && s.id === excludeStudentId) continue;
+    if (normalizeRollKey(s.rollNo) === key) {
+      return s;
+    }
+  }
+  return null;
+}
+
+/**
+ * Return the set of normalized roll keys that appear more than once in the class.
+ */
+export function getDuplicateRollKeys(students: StudentRecord[]): Set<string> {
+  const counts = new Map<string, number>();
+  const list = Array.isArray(students) ? students : [];
+  for (const s of list) {
+    if (!s) continue;
+    const key = normalizeRollKey(s.rollNo);
+    if (!key) continue;
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const dupes = new Set<string>();
+  counts.forEach((count, key) => {
+    if (count > 1) dupes.add(key);
+  });
+  return dupes;
+}
+

@@ -28,6 +28,8 @@ import type {
 import {
   calculateGrade,
   computeClassResults,
+  findDuplicateRollStudent,
+  formatOrdinal,
   getClassRounds,
   getFailGradeLabel,
   getFailStatusLabel,
@@ -288,6 +290,7 @@ export function Method3ResultCardEditor({
       percentage: number;
       grade: string;
       passed: boolean;
+      positionLabel: string;
     }> = [];
 
     const filteredClasses =
@@ -309,6 +312,7 @@ export function Method3ResultCardEditor({
           percentage: res.percentage,
           grade: res.grade,
           passed: res.passed,
+          positionLabel: res.position !== null ? res.positionLabel : '—',
         });
       }
     }
@@ -450,6 +454,79 @@ export function Method3ResultCardEditor({
     passingPct,
     schoolConfig.gradingScale,
     subjectRows,
+  ]);
+
+  // Duplicate roll number checks (for New Student form & active Editor)
+  const newStuTargetClassId = newStuClassId || classes[0]?.id || '';
+  const newStuRollDuplicate = useMemo(
+    () =>
+      newStuTargetClassId
+        ? findDuplicateRollStudent(studentsByClass[newStuTargetClassId] || [], newStuRoll)
+        : null,
+    [newStuRoll, newStuTargetClassId, studentsByClass]
+  );
+
+  const editorRollDuplicate = useMemo(
+    () =>
+      activeClass
+        ? findDuplicateRollStudent(
+            studentsByClass[activeClass.id] || [],
+            rollNo,
+            editorStudentId
+          )
+        : null,
+    [activeClass, editorStudentId, rollNo, studentsByClass]
+  );
+
+  // Live Class Position (1st, 2nd, 3rd Rank) computed against peers in activeClass
+  const livePositionLabel = useMemo(() => {
+    if (!activeClass || !liveCalculations.overallPassed) return '—';
+    const classPeers = studentsByClass[activeClass.id] || [];
+    const peerComputed = computeClassResults(
+      activeClass,
+      classPeers,
+      schoolConfig.passingPercentage,
+      activeRoundObj?.id,
+      {
+        failStatusLabel: schoolConfig.failStatusLabel,
+        failGradeLabel: schoolConfig.failGradeLabel,
+        gradingScale: schoolConfig.gradingScale,
+      }
+    );
+    const otherScores = peerComputed
+      .filter((r) => r.passed && r.student.id !== editorStudentId)
+      .map((r) => ({ totalObtained: r.totalObtained, percentage: r.percentage }));
+    otherScores.push({
+      totalObtained: liveCalculations.totalObtained,
+      percentage: liveCalculations.overallPct,
+    });
+    otherScores.sort((a, b) => b.totalObtained - a.totalObtained || b.percentage - a.percentage);
+
+    let rank = 0;
+    let lastScore: number | null = null;
+    for (let i = 0; i < otherScores.length; i += 1) {
+      const entry = otherScores[i];
+      if (lastScore === null || entry.totalObtained < lastScore) {
+        rank = i + 1;
+        lastScore = entry.totalObtained;
+      }
+      if (entry.totalObtained === liveCalculations.totalObtained) {
+        return formatOrdinal(rank);
+      }
+    }
+    return '—';
+  }, [
+    activeClass,
+    activeRoundObj?.id,
+    editorStudentId,
+    liveCalculations.overallPassed,
+    liveCalculations.overallPct,
+    liveCalculations.totalObtained,
+    schoolConfig.failGradeLabel,
+    schoolConfig.failStatusLabel,
+    schoolConfig.gradingScale,
+    schoolConfig.passingPercentage,
+    studentsByClass,
   ]);
 
   const handleRefreshList = async () => {
@@ -600,6 +677,18 @@ export function Method3ResultCardEditor({
     }
     if (!cleanRoll) {
       setEditorError('Please Roll Number darj karein.');
+      return;
+    }
+
+    const dupStudent = findDuplicateRollStudent(
+      studentsByClass[activeClass.id] || [],
+      cleanRoll,
+      editorStudentId
+    );
+    if (dupStudent) {
+      setEditorError(
+        `Roll #${cleanRoll} pehle se mojood hai (${dupStudent.name}). Please alag Roll Number darj karein.`
+      );
       return;
     }
 
@@ -922,8 +1011,17 @@ export function Method3ResultCardEditor({
                   onChange={(e) => setNewStuRoll(e.target.value)}
                   placeholder="e.g. 101"
                   maxLength={30}
-                  className="w-full px-3 py-2 text-sm font-mono-num font-bold bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-fuchsia-600"
+                  className={`w-full px-3 py-2 text-sm font-mono-num font-bold border rounded-xl focus:outline-none ${
+                    newStuRollDuplicate
+                      ? 'bg-red-50 border-red-500 text-red-900 focus:border-red-600'
+                      : 'bg-white border-slate-300 focus:border-fuchsia-600'
+                  }`}
                 />
+                {newStuRollDuplicate && (
+                  <p role="alert" className="mt-1 text-[11px] font-bold text-red-600">
+                    Roll #{newStuRoll.trim()} pehle se mojood hai ({newStuRollDuplicate.name})
+                  </p>
+                )}
               </div>
               {classes.length > 0 ? (
                 <div>
@@ -1063,7 +1161,7 @@ export function Method3ResultCardEditor({
           ) : (
             <div className="p-5 sm:p-6 space-y-4">
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                {pagedEntries.map(({ student, cls, subjectsCount, percentage, grade, passed }) => {
+                {pagedEntries.map(({ student, cls, subjectsCount, percentage, grade, passed, positionLabel }) => {
                   const classLabel = `${cls.name}${cls.section ? ` (${cls.section})` : ''}`;
                   return (
                     <div
@@ -1103,6 +1201,11 @@ export function Method3ResultCardEditor({
                           >
                             {percentage}% · {grade}
                           </span>
+                          {positionLabel !== '—' && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-mono-num font-bold">
+                              {positionLabel} Pos
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -1391,23 +1494,34 @@ export function Method3ResultCardEditor({
               )}
             </div>
 
-            <div className="flex items-center gap-2">
-              <label htmlFor="m3-roll-no" className="font-bold shrink-0 w-24">
-                Roll No:
-              </label>
-              <input
-                id="m3-roll-no"
-                type="text"
-                disabled={isLockedForUser}
-                value={rollNo}
-                onChange={(e) => {
-                  setRollNo(e.target.value);
-                  setDirty(true);
-                }}
-                maxLength={30}
-                placeholder="Enter roll number"
-                className="flex-1 bg-transparent px-2 py-0.5 font-mono-num font-bold text-black border border-transparent border-b border-b-black hover:bg-indigo-50/50 focus:bg-indigo-50 focus:border-indigo-600 focus:outline-none rounded-sm"
-              />
+            <div className="flex flex-col gap-0.5">
+              <div className="flex items-center gap-2">
+                <label htmlFor="m3-roll-no" className="font-bold shrink-0 w-24">
+                  Roll No:
+                </label>
+                <input
+                  id="m3-roll-no"
+                  type="text"
+                  disabled={isLockedForUser}
+                  value={rollNo}
+                  onChange={(e) => {
+                    setRollNo(e.target.value);
+                    setDirty(true);
+                  }}
+                  maxLength={30}
+                  placeholder="Enter roll number"
+                  className={`flex-1 px-2 py-0.5 font-mono-num font-bold border focus:outline-none rounded-sm ${
+                    editorRollDuplicate
+                      ? 'bg-red-50 text-red-900 border-red-500 focus:border-red-600'
+                      : 'bg-transparent text-black border-transparent border-b border-b-black hover:bg-indigo-50/50 focus:bg-indigo-50 focus:border-indigo-600'
+                  }`}
+                />
+              </div>
+              {editorRollDuplicate && (
+                <p role="alert" className="pl-26 text-[11px] font-bold text-red-600">
+                  Roll #{rollNo.trim()} pehle se mojood hai ({editorRollDuplicate.name})
+                </p>
+              )}
             </div>
           </div>
 
@@ -1644,8 +1758,8 @@ export function Method3ResultCardEditor({
             </tbody>
           </table>
 
-          {/* 7. Bottom Summary KPI Band */}
-          <div className="border-b-[2px] border-black grid grid-cols-4 divide-x divide-black text-center text-xs bg-slate-50">
+          {/* 7. Bottom Summary KPI Band (with live auto-calculated Class Position) */}
+          <div className="border-b-[2px] border-black grid grid-cols-2 sm:grid-cols-5 divide-x divide-y sm:divide-y-0 divide-black text-center text-xs bg-slate-50">
             <div className="p-2.5">
               <p className="text-[10px] font-bold uppercase text-slate-600">Total Marks</p>
               <p className="font-mono-num text-sm font-extrabold text-black mt-0.5">
@@ -1665,6 +1779,12 @@ export function Method3ResultCardEditor({
               </p>
             </div>
             <div className="p-2.5">
+              <p className="text-[10px] font-bold uppercase text-slate-600">Class Position</p>
+              <p className="font-mono-num text-sm font-extrabold text-black mt-0.5">
+                {livePositionLabel}
+              </p>
+            </div>
+            <div className="p-2.5 col-span-2 sm:col-span-1">
               <p className="text-[10px] font-bold uppercase text-slate-600">Result Status</p>
               <p
                 className={`text-sm font-extrabold mt-0.5 ${
@@ -1680,53 +1800,59 @@ export function Method3ResultCardEditor({
             </div>
           </div>
 
-          {/* 8. Signature Footer Block */}
-          <div className="px-8 py-6 grid grid-cols-3 gap-6 items-end text-center text-xs">
-            <div className="flex flex-col items-center">
-              {schoolConfig.teacherSignatureDataUrl && (
-                <img
-                  src={schoolConfig.teacherSignatureDataUrl}
-                  alt="Class Teacher Signature"
-                  width={120}
-                  height={44}
-                  decoding="async"
-                  className="h-11 max-w-[120px] object-contain mb-1"
-                />
-              )}
-              <div className="w-full border-t border-black pt-1 font-bold">
-                {schoolConfig.teacherSignatureLabel || 'Class Teacher Signature'}
-              </div>
-            </div>
+          {/* 8. Signature Footer Block (School Stamp & Principal Signature only) */}
+          {(() => {
+            const showStamp = schoolConfig.showSchoolStamp !== false;
+            const showPrincipal = schoolConfig.showPrincipalSignature !== false;
+            if (!showStamp && !showPrincipal) return null;
+            return (
+              <div
+                className={`px-8 py-6 grid gap-6 items-end text-center text-xs ${
+                  showStamp && showPrincipal ? 'grid-cols-2' : 'grid-cols-1 max-w-xs mx-auto'
+                }`}
+              >
+                {showStamp && (
+                  <div className="flex flex-col items-center">
+                    <div className="h-16 flex items-center justify-center mb-1">
+                      {schoolConfig.schoolStampDataUrl && (
+                        <img
+                          src={schoolConfig.schoolStampDataUrl}
+                          alt="Official School Stamp"
+                          width={64}
+                          height={64}
+                          decoding="async"
+                          className="w-16 h-16 object-contain mix-blend-multiply"
+                        />
+                      )}
+                    </div>
+                    <div className="w-44 max-w-full border-t border-black pt-1 font-bold">
+                      Official School Stamp
+                    </div>
+                  </div>
+                )}
 
-            <div className="flex flex-col items-center">
-              {schoolConfig.schoolStampDataUrl && (
-                <img
-                  src={schoolConfig.schoolStampDataUrl}
-                  alt="Official School Stamp"
-                  width={64}
-                  height={64}
-                  decoding="async"
-                  className="w-16 h-16 object-contain"
-                />
-              )}
-            </div>
-
-            <div className="flex flex-col items-center">
-              {schoolConfig.principalSignatureDataUrl && (
-                <img
-                  src={schoolConfig.principalSignatureDataUrl}
-                  alt="Principal Signature"
-                  width={120}
-                  height={44}
-                  decoding="async"
-                  className="h-11 max-w-[120px] object-contain mb-1"
-                />
-              )}
-              <div className="w-full border-t border-black pt-1 font-bold">
-                {schoolConfig.principalSignatureLabel || 'Principal Signature'}
+                {showPrincipal && (
+                  <div className="flex flex-col items-center">
+                    <div className="h-16 flex items-end justify-center mb-1">
+                      {schoolConfig.principalSignatureDataUrl && (
+                        <img
+                          src={schoolConfig.principalSignatureDataUrl}
+                          alt="Principal Signature"
+                          width={120}
+                          height={44}
+                          decoding="async"
+                          className="h-11 max-w-[120px] object-contain mix-blend-multiply"
+                        />
+                      )}
+                    </div>
+                    <div className="w-48 max-w-full border-t border-black pt-1 font-bold">
+                      {schoolConfig.principalSignatureLabel || 'Principal Signature'}
+                    </div>
+                  </div>
+                )}
               </div>
-            </div>
-          </div>
+            );
+          })()}
         </div>
       </div>
 

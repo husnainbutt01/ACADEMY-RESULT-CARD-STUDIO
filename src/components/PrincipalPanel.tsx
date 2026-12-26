@@ -98,6 +98,8 @@ export function PrincipalPanel({
     principalSignatureDataUrl: schoolConfig.principalSignatureDataUrl || '',
     teacherSignatureDataUrl: schoolConfig.teacherSignatureDataUrl || '',
     schoolStampDataUrl: schoolConfig.schoolStampDataUrl || '',
+    showPrincipalSignature: schoolConfig.showPrincipalSignature !== false,
+    showSchoolStamp: schoolConfig.showSchoolStamp !== false,
     cardTheme: schoolConfig.cardTheme,
     resultStyle: schoolConfig.resultStyle,
   });
@@ -121,6 +123,8 @@ export function PrincipalPanel({
       principalSignatureDataUrl: schoolConfig.principalSignatureDataUrl || '',
       teacherSignatureDataUrl: schoolConfig.teacherSignatureDataUrl || '',
       schoolStampDataUrl: schoolConfig.schoolStampDataUrl || '',
+      showPrincipalSignature: schoolConfig.showPrincipalSignature !== false,
+      showSchoolStamp: schoolConfig.showSchoolStamp !== false,
       cardTheme: schoolConfig.cardTheme,
       resultStyle: schoolConfig.resultStyle,
     });
@@ -524,18 +528,29 @@ export function PrincipalPanel({
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Teacher Signature Label
+              <div className="space-y-2.5 pt-1">
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={cfgForm.showSchoolStamp !== false}
+                    onChange={(e) =>
+                      setCfgForm((p) => ({ ...p, showSchoolStamp: e.target.checked }))
+                    }
+                    className="h-4 w-4 accent-emerald-600 rounded"
+                  />
+                  Show School Stamp on Result Card
                 </label>
-                <input
-                  type="text"
-                  value={cfgForm.teacherSignatureLabel}
-                  onChange={(e) =>
-                    setCfgForm((p) => ({ ...p, teacherSignatureLabel: e.target.value }))
-                  }
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
-                />
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={cfgForm.showPrincipalSignature !== false}
+                    onChange={(e) =>
+                      setCfgForm((p) => ({ ...p, showPrincipalSignature: e.target.checked }))
+                    }
+                    className="h-4 w-4 accent-emerald-600 rounded"
+                  />
+                  Show Principal Signature on Result Card
+                </label>
               </div>
 
               <div>

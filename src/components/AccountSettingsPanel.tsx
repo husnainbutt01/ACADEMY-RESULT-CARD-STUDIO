@@ -1,13 +1,16 @@
 import {
   ArrowLeft,
   Check,
+  CloudUpload,
   Database,
   Download,
+  History,
   Lock,
   Palette,
   PenTool,
   Plus,
   RefreshCw,
+  RotateCcw,
   Save,
   ShieldCheck,
   SlidersHorizontal,
@@ -22,14 +25,24 @@ import {
 import { useEffect, useState, type ChangeEvent } from 'react';
 import { DEFAULT_CREST_PATH } from '../firebase';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import {
+  DAILY_SNAPSHOT_KEEP_COUNT,
+  createDailyCloudSnapshot,
+  deleteDailySnapshot,
+  getEffectivePrincipalId,
+  restoreFromDailySnapshot,
+  subscribeDailySnapshots,
+} from '../services/schoolService';
 import type {
   CardTheme,
+  DailySnapshotRecord,
   GradeRule,
   SchoolClass,
   SchoolConfig,
   StaffUser,
   StudentRecord,
 } from '../types/school';
+import { formatSnapshotSizeKb } from '../utils/snapshotCompress';
 import {
   FAIL_STATUS_PRESETS,
   GRADING_PRESETS,
@@ -93,6 +106,95 @@ export function AccountSettingsPanel({
   const [optimizingImages, setOptimizingImages] = useState(false);
   const storageSummary = getOfflineStorageSummary();
 
+  // Automated Daily Cloud Backup Snapshots state (Principal only)
+  const [snapshots, setSnapshots] = useState<DailySnapshotRecord[]>([]);
+  const [snapBusy, setSnapBusy] = useState(false);
+  const [restoringSnapKey, setRestoringSnapKey] = useState<string | null>(null);
+  const [confirmRestoreKey, setConfirmRestoreKey] = useState<string | null>(null);
+  const [deletingSnapKey, setDeletingSnapKey] = useState<string | null>(null);
+  const [snapMsg, setSnapMsg] = useState('');
+  const [snapErr, setSnapErr] = useState('');
+
+  const tenantPrincipalId = getEffectivePrincipalId(staffUser);
+
+  useEffect(() => {
+    if (!isPrincipal || !tenantPrincipalId) return;
+    const unsub = subscribeDailySnapshots(
+      tenantPrincipalId,
+      (list) => {
+        setSnapshots(list);
+        setSnapErr('');
+      },
+      (err) => {
+        setSnapErr(err instanceof Error ? err.message : 'Cloud snapshots load nahi ho sake.');
+      },
+      staffUser.databaseId
+    );
+    return () => unsub();
+  }, [isPrincipal, tenantPrincipalId, staffUser.databaseId]);
+
+  const handleManualSnapshot = async () => {
+    if (!isPrincipal || !tenantPrincipalId || snapBusy) return;
+    setSnapBusy(true);
+    setSnapMsg('');
+    setSnapErr('');
+    try {
+      const rec = await createDailyCloudSnapshot({
+        principalId: tenantPrincipalId,
+        staffUser,
+        schoolConfig,
+        classes,
+        studentsByClass,
+        trigger: 'manual',
+      });
+      setSnapMsg(
+        `Cloud backup ${rec.dateKey} saved (${rec.classCount} classes, ${rec.studentCount} students, ${formatSnapshotSizeKb(rec.sizeBytes)}).`
+      );
+      setTimeout(() => setSnapMsg(''), 4500);
+    } catch (err) {
+      setSnapErr(err instanceof Error ? err.message : 'Cloud backup save nahi ho saka.');
+    } finally {
+      setSnapBusy(false);
+    }
+  };
+
+  const handleRestoreSnapshot = async (rec: DailySnapshotRecord) => {
+    if (!isPrincipal || !tenantPrincipalId || restoringSnapKey) return;
+    setRestoringSnapKey(rec.dateKey);
+    setConfirmRestoreKey(null);
+    setSnapMsg('');
+    setSnapErr('');
+    try {
+      const res = await restoreFromDailySnapshot(tenantPrincipalId, rec, staffUser);
+      setSnapMsg(
+        `${rec.dateKey} se ${res.classesRestored} classes aur ${res.studentsRestored} students restore ho gaye!`
+      );
+      if (onRefreshFromCloud) {
+        await onRefreshFromCloud();
+      }
+      setTimeout(() => setSnapMsg(''), 5000);
+    } catch (err) {
+      setSnapErr(err instanceof Error ? err.message : 'Snapshot restore nahi ho saka.');
+    } finally {
+      setRestoringSnapKey(null);
+    }
+  };
+
+  const handleDeleteSnapshot = async (dateKey: string) => {
+    if (!isPrincipal || !tenantPrincipalId || deletingSnapKey) return;
+    setDeletingSnapKey(dateKey);
+    setSnapErr('');
+    try {
+      await deleteDailySnapshot(tenantPrincipalId, dateKey, staffUser.databaseId);
+      setSnapMsg(`Snapshot ${dateKey} delete ho gaya.`);
+      setTimeout(() => setSnapMsg(''), 3000);
+    } catch (err) {
+      setSnapErr(err instanceof Error ? err.message : 'Snapshot delete nahi ho saka.');
+    } finally {
+      setDeletingSnapKey(null);
+    }
+  };
+
   const [form, setForm] = useState<Omit<SchoolConfig, 'updatedAt'>>({
     schoolName: schoolConfig.schoolName,
     subtitle: schoolConfig.subtitle,
@@ -111,6 +213,8 @@ export function AccountSettingsPanel({
     principalSignatureDataUrl: schoolConfig.principalSignatureDataUrl || '',
     teacherSignatureDataUrl: schoolConfig.teacherSignatureDataUrl || '',
     schoolStampDataUrl: schoolConfig.schoolStampDataUrl || '',
+    showPrincipalSignature: schoolConfig.showPrincipalSignature !== false,
+    showSchoolStamp: schoolConfig.showSchoolStamp !== false,
     cardTheme: resolveCardTheme(schoolConfig.cardTheme).id,
     resultStyle: 'standard',
   });
@@ -137,6 +241,8 @@ export function AccountSettingsPanel({
       principalSignatureDataUrl: schoolConfig.principalSignatureDataUrl || '',
       teacherSignatureDataUrl: schoolConfig.teacherSignatureDataUrl || '',
       schoolStampDataUrl: schoolConfig.schoolStampDataUrl || '',
+      showPrincipalSignature: schoolConfig.showPrincipalSignature !== false,
+      showSchoolStamp: schoolConfig.showSchoolStamp !== false,
       cardTheme: resolveCardTheme(schoolConfig.cardTheme).id,
       resultStyle: 'standard',
     });
@@ -515,6 +621,157 @@ export function AccountSettingsPanel({
         })()}
       </div>
 
+      {/* Automated Daily Cloud Backup Snapshots (Principal Only) */}
+      {isPrincipal && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+                <History className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-base font-bold text-slate-900">
+                    Daily Cloud Backup Snapshots
+                  </h3>
+                  <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    Auto-backup active · Every 24h
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Har 24 ghante baad compressed cloud snapshot khud save hota hai (akhri {DAILY_SNAPSHOT_KEEP_COUNT} din mehfooz). Kisi bhi tareekh par 1 click se restore karein.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={snapBusy || !isOnline || classes.length === 0}
+              onClick={handleManualSnapshot}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-700 hover:bg-blue-800 rounded-xl transition-colors disabled:opacity-50"
+            >
+              <CloudUpload className="w-4 h-4" />
+              {snapBusy ? 'Backing up...' : 'Backup Now'}
+            </button>
+          </div>
+
+          {snapErr && (
+            <div
+              role="alert"
+              className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-semibold text-red-700"
+            >
+              {snapErr}
+            </div>
+          )}
+
+          {snapMsg && (
+            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-semibold text-emerald-700 flex items-center gap-2">
+              <Check className="w-4 h-4 shrink-0" />
+              {snapMsg}
+            </div>
+          )}
+
+          {snapshots.length === 0 ? (
+            <div className="p-6 text-center rounded-xl border border-dashed border-slate-200 bg-slate-50/50">
+              <History className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+              <p className="text-xs font-bold text-slate-700">Abhi koi cloud snapshot save nahi hua</p>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                &ldquo;Backup Now&rdquo; dabayein ya app online khulne par rozana auto-backup khud ban jayega.
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
+                    <th className="py-2.5 px-4">Date</th>
+                    <th className="py-2.5 px-3">Contents</th>
+                    <th className="py-2.5 px-3">Size</th>
+                    <th className="py-2.5 px-3">Type</th>
+                    <th className="py-2.5 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {snapshots.map((rec) => {
+                    const isRestoring = restoringSnapKey === rec.dateKey;
+                    const isConfirming = confirmRestoreKey === rec.dateKey;
+                    const isDeleting = deletingSnapKey === rec.dateKey;
+                    return (
+                      <tr key={rec.dateKey} className="hover:bg-slate-50/70">
+                        <td className="py-2.5 px-4 font-mono-num font-bold text-slate-900">
+                          {rec.dateKey}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-600 font-mono-num">
+                          {rec.classCount} classes · {rec.studentCount} students
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-600 font-mono-num">
+                          {formatSnapshotSizeKb(rec.sizeBytes)}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <span
+                            className={`px-2 py-0.5 text-[10px] font-bold rounded ${
+                              rec.trigger === 'auto'
+                                ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                                : 'bg-slate-100 text-slate-700 border border-slate-200'
+                            }`}
+                          >
+                            {rec.trigger === 'auto' ? 'Auto' : 'Manual'}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 text-right">
+                          <div className="inline-flex items-center gap-2">
+                            {isConfirming ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isRestoring}
+                                  onClick={() => handleRestoreSnapshot(rec)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors"
+                                >
+                                  <Check className="w-3 h-3" />
+                                  Confirm Restore
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmRestoreKey(null)}
+                                  className="px-2 py-1 text-[11px] font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isRestoring || !isOnline}
+                                  onClick={() => setConfirmRestoreKey(rec.dateKey)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg transition-colors disabled:opacity-50"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  {isRestoring ? 'Restoring...' : 'Restore'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isDeleting || !isOnline}
+                                  onClick={() => handleDeleteSnapshot(rec.dateKey)}
+                                  className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-40"
+                                  title="Delete snapshot"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Staff Account Card */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div className="flex items-center gap-4">
@@ -612,63 +869,66 @@ export function AccountSettingsPanel({
                   </span>
                 </div>
 
-                {/* Signatures & Stamp Preview Row */}
-                <div className="grid grid-cols-3 gap-4 sm:gap-8 pt-4 text-center text-[11px] font-semibold text-slate-700">
-                  <div className="flex flex-col items-center justify-end">
-                    <div className="h-11 flex items-end justify-center mb-1">
-                      {form.teacherSignatureDataUrl && (
-                        <img
-                          src={form.teacherSignatureDataUrl}
-                          alt="Teacher Signature"
-                          width={120}
-                          height={40}
-                          loading="lazy"
-                          decoding="async"
-                          className="max-h-10 max-w-full object-contain mix-blend-multiply"
-                        />
+                {/* School Stamp & Principal Signature Preview Row (no teacher signature) */}
+                {(() => {
+                  const showStamp = form.showSchoolStamp !== false;
+                  const showPrincipal = form.showPrincipalSignature !== false;
+                  if (!showStamp && !showPrincipal) {
+                    return (
+                      <div className="pt-4 text-center text-[11px] font-medium text-slate-400">
+                        School Stamp &amp; Principal Signature result card par hidden hain.
+                      </div>
+                    );
+                  }
+                  return (
+                    <div
+                      className={`grid gap-4 sm:gap-8 pt-4 text-center text-[11px] font-semibold text-slate-700 ${
+                        showStamp && showPrincipal ? 'grid-cols-2' : 'grid-cols-1 max-w-xs mx-auto'
+                      }`}
+                    >
+                      {showStamp && (
+                        <div className="flex flex-col items-center justify-end">
+                          <div className="h-12 flex items-center justify-center mb-1">
+                            {form.schoolStampDataUrl && (
+                              <img
+                                src={form.schoolStampDataUrl}
+                                alt="School Stamp"
+                                width={72}
+                                height={48}
+                                loading="lazy"
+                                decoding="async"
+                                className="max-h-12 max-w-[72px] object-contain opacity-90 mix-blend-multiply"
+                              />
+                            )}
+                          </div>
+                          <div className={`w-full border-t ${activeTheme.sigBorder} pt-1`}>
+                            Official School Stamp
+                          </div>
+                        </div>
+                      )}
+                      {showPrincipal && (
+                        <div className="flex flex-col items-center justify-end">
+                          <div className="h-11 flex items-end justify-center mb-1">
+                            {form.principalSignatureDataUrl && (
+                              <img
+                                src={form.principalSignatureDataUrl}
+                                alt="Principal Signature"
+                                width={120}
+                                height={40}
+                                loading="lazy"
+                                decoding="async"
+                                className="max-h-10 max-w-full object-contain mix-blend-multiply"
+                              />
+                            )}
+                          </div>
+                          <div className={`w-full border-t ${activeTheme.sigBorder} pt-1`}>
+                            {form.principalSignatureLabel || 'Principal Signature'}
+                          </div>
+                        </div>
                       )}
                     </div>
-                    <div className={`w-full border-t ${activeTheme.sigBorder} pt-1`}>
-                      {form.teacherSignatureLabel || 'Class Teacher Signature'}
-                    </div>
-                  </div>
-                  <div className="flex flex-col items-center justify-end">
-                    <div className="h-12 flex items-center justify-center mb-1">
-                      {form.schoolStampDataUrl && (
-                        <img
-                          src={form.schoolStampDataUrl}
-                          alt="School Stamp"
-                          width={72}
-                          height={48}
-                          loading="lazy"
-                          decoding="async"
-                          className="max-h-12 max-w-[72px] object-contain opacity-90 mix-blend-multiply"
-                        />
-                      )}
-                    </div>
-                    <div className={`w-full border-t ${activeTheme.sigBorder} pt-1`}>
-                      School Stamp / Date
-                    </div>
-                  </div>
-                  <div className="flex flex-col items-center justify-end">
-                    <div className="h-11 flex items-end justify-center mb-1">
-                      {form.principalSignatureDataUrl && (
-                        <img
-                          src={form.principalSignatureDataUrl}
-                          alt="Principal Signature"
-                          width={120}
-                          height={40}
-                          loading="lazy"
-                          decoding="async"
-                          className="max-h-10 max-w-full object-contain mix-blend-multiply"
-                        />
-                      )}
-                    </div>
-                    <div className={`w-full border-t ${activeTheme.sigBorder} pt-1`}>
-                      {form.principalSignatureLabel || 'Principal Signature'}
-                    </div>
-                  </div>
-                </div>
+                  );
+                })()}
               </div>
             </div>
           </div>
@@ -1034,7 +1294,7 @@ export function AccountSettingsPanel({
                 Digital Signatures &amp; School Stamp
               </h3>
               <p className="text-xs text-slate-500">
-                Principal signature, Class Teacher signature, aur Official School Stamp ki image (PNG/JPG) upload karein — har result card ke neeche automatic print hogi.
+                Official School Stamp aur Principal Signature ki image (PNG/JPG) upload karein — aur neeche se chunein ke result card par print ho ya nahi.
               </p>
             </div>
           </div>
@@ -1051,19 +1311,74 @@ export function AccountSettingsPanel({
           )}
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {/* Show / Hide Toggles for Result Card Footer */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <label
+            className={`flex items-center justify-between gap-3 rounded-xl border p-3.5 transition-colors ${
+              isPrincipal ? 'cursor-pointer hover:bg-slate-50' : 'opacity-70'
+            } ${
+              form.showSchoolStamp !== false
+                ? 'border-emerald-200 bg-emerald-50/50'
+                : 'border-slate-200 bg-slate-50/60'
+            }`}
+          >
+            <div>
+              <p className="text-xs font-bold text-slate-900">Show School Stamp on Result Card</p>
+              <p className="text-[11px] text-slate-500">
+                {form.showSchoolStamp !== false
+                  ? 'ON — Official School Stamp result card par show hogi.'
+                  : 'OFF — Official School Stamp result card par nahi aayegi.'}
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              disabled={!isPrincipal}
+              checked={form.showSchoolStamp !== false}
+              onChange={(e) =>
+                setForm((prev) => ({ ...prev, showSchoolStamp: e.target.checked }))
+              }
+              className="h-4 w-4 accent-emerald-600 rounded shrink-0"
+            />
+          </label>
+
+          <label
+            className={`flex items-center justify-between gap-3 rounded-xl border p-3.5 transition-colors ${
+              isPrincipal ? 'cursor-pointer hover:bg-slate-50' : 'opacity-70'
+            } ${
+              form.showPrincipalSignature !== false
+                ? 'border-emerald-200 bg-emerald-50/50'
+                : 'border-slate-200 bg-slate-50/60'
+            }`}
+          >
+            <div>
+              <p className="text-xs font-bold text-slate-900">
+                Show Principal Signature on Result Card
+              </p>
+              <p className="text-[11px] text-slate-500">
+                {form.showPrincipalSignature !== false
+                  ? 'ON — Principal Signature result card par show hoga.'
+                  : 'OFF — Principal Signature result card par nahi aayega.'}
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              disabled={!isPrincipal}
+              checked={form.showPrincipalSignature !== false}
+              onChange={(e) =>
+                setForm((prev) => ({ ...prev, showPrincipalSignature: e.target.checked }))
+              }
+              className="h-4 w-4 accent-emerald-600 rounded shrink-0"
+            />
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {(
             [
               {
-                key: 'teacherSignatureDataUrl' as const,
-                title: 'Class Teacher Signature',
-                desc: 'Safed kagaz par sign ki photo ya transparent PNG.',
-                icon: PenTool,
-              },
-              {
                 key: 'schoolStampDataUrl' as const,
                 title: 'Official School Stamp',
-                desc: 'Center stamp slot mein issue date ke sath print hogi.',
+                desc: 'Result card ke bottom left/center slot mein print hogi.',
                 icon: Stamp,
               },
               {
@@ -1300,20 +1615,7 @@ export function AccountSettingsPanel({
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Class Teacher Sign Label
-              </label>
-              <input
-                type="text"
-                disabled={!isPrincipal}
-                value={form.teacherSignatureLabel}
-                onChange={(e) => setForm((p) => ({ ...p, teacherSignatureLabel: e.target.value }))}
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900 disabled:bg-slate-50"
-              />
-            </div>
-
-            <div>
+            <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 Principal Sign Label
               </label>

@@ -408,6 +408,8 @@ export const DEFAULT_SCHOOL_CONFIG: Omit<SchoolConfig, 'updatedAt'> = {
   principalSignatureDataUrl: '',
   teacherSignatureDataUrl: '',
   schoolStampDataUrl: '',
+  showPrincipalSignature: true,
+  showSchoolStamp: true,
   cardTheme: 'classic',
   resultStyle: 'standard',
 };

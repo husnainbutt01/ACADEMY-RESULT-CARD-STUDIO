@@ -159,7 +159,7 @@ export function SingleResultCardSheet({
                 <span className="font-bold ml-2">{s.fatherName || ''}</span>
               </div>
             </div>
-            <div className="flex flex-wrap items-baseline gap-x-16 mt-0.5">
+            <div className="flex flex-wrap items-baseline gap-x-16 gap-y-0.5 mt-0.5">
               <div>
                 <span className="font-bold">Class:</span>
                 <span className="font-bold ml-4">{classDisplay}</span>
@@ -170,6 +170,12 @@ export function SingleResultCardSheet({
                   <span className="font-bold ml-2 font-mono-num">{s.rollNo}</span>
                 </div>
               )}
+              <div>
+                <span className="font-bold">Class Position:</span>
+                <span className="font-bold ml-2 font-mono-num">
+                  {result.position !== null ? `${result.positionLabel} Position` : '—'}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -288,6 +294,106 @@ export function SingleResultCardSheet({
               </tr>
             </tbody>
           </table>
+
+          {/* 7b. Auto-Calculated Summary & Class Position Strip */}
+          <div className="border-t-[1.5px] border-black grid grid-cols-5 divide-x divide-black bg-slate-50 text-center text-black">
+            <div className="py-1.5 px-2">
+              <p className="text-[9px] font-bold uppercase tracking-wide text-slate-600">
+                Total Marks
+              </p>
+              <p className="font-mono-num text-[12px] font-extrabold">
+                {formatReportNumber(report.grandTotalObt)} / {formatReportNumber(report.grandTotalMax)}
+              </p>
+            </div>
+            <div className="py-1.5 px-2">
+              <p className="text-[9px] font-bold uppercase tracking-wide text-slate-600">
+                Percentage
+              </p>
+              <p className="font-mono-num text-[12px] font-extrabold">
+                {report.grandTotalMax > 0 ? `${result.percentage}%` : '—'}
+              </p>
+            </div>
+            <div className="py-1.5 px-2">
+              <p className="text-[9px] font-bold uppercase tracking-wide text-slate-600">
+                Grade
+              </p>
+              <p className="text-[12px] font-extrabold">{result.grade || '—'}</p>
+            </div>
+            <div className="py-1.5 px-2">
+              <p className="text-[9px] font-bold uppercase tracking-wide text-slate-600">
+                Class Position
+              </p>
+              <p className="font-mono-num text-[12px] font-extrabold">
+                {result.position !== null ? result.positionLabel : '—'}
+              </p>
+            </div>
+            <div className="py-1.5 px-2">
+              <p className="text-[9px] font-bold uppercase tracking-wide text-slate-600">
+                Result Status
+              </p>
+              <p
+                className={`text-[12px] font-extrabold ${
+                  result.statusLabel === 'PASS' ? 'text-emerald-800' : 'text-red-800'
+                }`}
+              >
+                {result.displayStatusLabel || result.statusLabel}
+              </p>
+            </div>
+          </div>
+
+          {/* 8. Official School Stamp & Principal Signature Footer (no teacher signature) */}
+          {(() => {
+            const showStamp = schoolConfig.showSchoolStamp !== false;
+            const showPrincipal = schoolConfig.showPrincipalSignature !== false;
+            if (!showStamp && !showPrincipal) return null;
+            return (
+              <div
+                className={`border-t border-black px-8 pt-4 pb-3 bg-white text-black text-xs grid gap-8 items-end text-center ${
+                  showStamp && showPrincipal ? 'grid-cols-2' : 'grid-cols-1 max-w-xs mx-auto'
+                }`}
+              >
+                {showStamp && (
+                  <div className="flex flex-col items-center justify-end">
+                    <div className="h-14 flex items-center justify-center mb-1">
+                      {schoolConfig.schoolStampDataUrl && (
+                        <img
+                          src={schoolConfig.schoolStampDataUrl}
+                          alt="Official School Stamp"
+                          width={72}
+                          height={56}
+                          decoding="async"
+                          className="max-h-14 max-w-[72px] object-contain mix-blend-multiply"
+                        />
+                      )}
+                    </div>
+                    <div className="w-44 max-w-full border-t border-black pt-1 font-bold">
+                      Official School Stamp
+                    </div>
+                  </div>
+                )}
+
+                {showPrincipal && (
+                  <div className="flex flex-col items-center justify-end">
+                    <div className="h-14 flex items-end justify-center mb-1">
+                      {schoolConfig.principalSignatureDataUrl && (
+                        <img
+                          src={schoolConfig.principalSignatureDataUrl}
+                          alt="Principal Signature"
+                          width={130}
+                          height={48}
+                          decoding="async"
+                          className="max-h-12 max-w-[130px] object-contain mix-blend-multiply"
+                        />
+                      )}
+                    </div>
+                    <div className="w-48 max-w-full border-t border-black pt-1 font-bold">
+                      {schoolConfig.principalSignatureLabel || 'Principal Signature'}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </div>
     );

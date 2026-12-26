@@ -31,8 +31,11 @@ import type {
 import {
   MONTH_OPTIONS,
   computeClassResults,
+  findDuplicateRollStudent,
   getClassRounds,
+  getDuplicateRollKeys,
   getStudentRoundEntry,
+  normalizeRollKey,
   type GradingRulesOptions,
 } from '../utils/calculations';
 import {
@@ -215,6 +218,30 @@ export function ClassMarksheet({
   );
 
   const activeResultsList = sheetView === 'entry' ? activeRoundResults : combinedResults;
+
+  // Real-time duplicate Roll Number detection across this class
+  const duplicateRollKeys = useMemo(
+    () => getDuplicateRollKeys(draftStudents),
+    [draftStudents]
+  );
+
+  const duplicateRollLabels = useMemo(() => {
+    const labels: string[] = [];
+    const seen = new Set<string>();
+    for (const s of draftStudents) {
+      const k = normalizeRollKey(s.rollNo);
+      if (k && duplicateRollKeys.has(k) && !seen.has(k)) {
+        seen.add(k);
+        labels.push(s.rollNo.trim());
+      }
+    }
+    return labels;
+  }, [draftStudents, duplicateRollKeys]);
+
+  const newRollDuplicate = useMemo(
+    () => findDuplicateRollStudent(draftStudents, newRollNo),
+    [draftStudents, newRollNo]
+  );
 
   const filteredResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -626,6 +653,7 @@ export function ClassMarksheet({
 
   const handleAddStudentSubmit = async () => {
     if (!newRollNo.trim() || !newName.trim() || isLocked) return;
+    if (findDuplicateRollStudent(draftStudents, newRollNo)) return;
     setAdding(true);
     try {
       const initialMarks: Record<string, number> = {};
@@ -940,31 +968,82 @@ export function ClassMarksheet({
     scheduleAutoSave(draftStudents, dirtyIds, nextSubjects, true, draftRounds, roundsDirty);
   };
 
-  const handleEnterMoveDown = (
+  const flushAutoSaveOnBlur = useCallback(() => {
+    if (isLocked) return;
+    if (dirtyIds.size === 0 && !subjectsDirty && !roundsDirty) return;
+    if (debounceTimerRef.current) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    void commitDirtyChanges(
+      draftStudents,
+      dirtyIds,
+      draftSubjects,
+      subjectsDirty,
+      draftRounds,
+      roundsDirty
+    );
+  }, [
+    commitDirtyChanges,
+    dirtyIds,
+    draftRounds,
+    draftStudents,
+    draftSubjects,
+    isLocked,
+    roundsDirty,
+    subjectsDirty,
+  ]);
+
+  const handleGridKeyDown = (
     e: React.KeyboardEvent<HTMLInputElement>,
     rowIndex: number,
-    subIndex: number
+    colIndex: number
   ) => {
-    let targetRow = rowIndex;
-    let targetCol = subIndex;
+    let dRow = 0;
+    let dCol = 0;
+    const isTextInput = e.currentTarget.type === 'text';
+
     if (e.key === 'Enter' || e.key === 'ArrowDown') {
-      targetRow = rowIndex + 1;
+      dRow = 1;
     } else if (e.key === 'ArrowUp') {
-      targetRow = rowIndex - 1;
-    } else if (e.key === 'ArrowRight' && e.currentTarget.selectionEnd === e.currentTarget.value.length) {
-      targetCol = subIndex + 1;
-    } else if (e.key === 'ArrowLeft' && e.currentTarget.selectionStart === 0) {
-      targetCol = subIndex - 1;
+      dRow = -1;
+    } else if (e.key === 'ArrowRight') {
+      // On number inputs selectionEnd is null — always jump right immediately!
+      if (isTextInput && e.currentTarget.selectionEnd !== null && e.currentTarget.selectionEnd < e.currentTarget.value.length) {
+        return;
+      }
+      dCol = 1;
+    } else if (e.key === 'ArrowLeft') {
+      if (isTextInput && e.currentTarget.selectionStart !== null && e.currentTarget.selectionStart > 0) {
+        return;
+      }
+      dCol = -1;
     } else {
       return;
     }
-    const nextEl = document.querySelector<HTMLInputElement>(
-      `input[data-cell="${targetRow}-${targetCol}"]`
-    );
-    if (nextEl) {
-      e.preventDefault();
-      nextEl.focus();
-      nextEl.select();
+
+    // Prevent number input from stepping up/down or cursor jumping unexpectedly
+    e.preventDefault();
+
+    const maxAttempts = 20;
+    let nextRow = rowIndex + dRow;
+    let nextCol = colIndex + dCol;
+    for (let step = 0; step < maxAttempts; step += 1) {
+      const candidate = document.querySelector<HTMLInputElement>(
+        `input[data-cell="${nextRow}-${nextCol}"]`
+      );
+      if (!candidate) return;
+      if (!candidate.disabled) {
+        candidate.focus();
+        try {
+          candidate.select();
+        } catch {
+          // Ignore select() errors on unsupported types
+        }
+        return;
+      }
+      nextRow += dRow;
+      nextCol += dCol;
     }
   };
 
@@ -1509,8 +1588,21 @@ export function ClassMarksheet({
                 placeholder="e.g. 102"
                 value={newRollNo}
                 onChange={(e) => setNewRollNo(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono-num border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+                className={`w-full px-3 py-2 text-sm font-mono-num border rounded-lg focus:outline-none ${
+                  newRollDuplicate
+                    ? 'border-red-500 bg-red-50 text-red-900 focus:border-red-600'
+                    : 'border-slate-200 focus:border-slate-900'
+                }`}
               />
+              {newRollDuplicate && (
+                <p
+                  role="alert"
+                  className="mt-1 text-[11px] font-bold text-red-600 flex items-center gap-1"
+                >
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  Roll #{newRollNo.trim()} pehle se mojood hai ({newRollDuplicate.name})
+                </p>
+              )}
             </div>
             <div className="md:col-span-2">
               <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -1538,7 +1630,7 @@ export function ClassMarksheet({
               <button
                 type="button"
                 onClick={handleAddStudentSubmit}
-                disabled={adding || !newRollNo.trim() || !newName.trim()}
+                disabled={adding || !newRollNo.trim() || !newName.trim() || Boolean(newRollDuplicate)}
                 className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50"
               >
                 <Plus className="w-4 h-4" />
@@ -1721,6 +1813,29 @@ export function ClassMarksheet({
       ) : (
         /* VIEW 2: ACTIVE ROUND SPREADSHEET MARKS ENTRY */
         <div className="bg-white border border-slate-200/80 rounded-2xl shadow-sm overflow-hidden">
+          {duplicateRollLabels.length > 0 && (
+            <div
+              role="alert"
+              className="px-4 py-2.5 bg-red-50 border-b border-red-200 text-xs font-bold text-red-700 flex items-center gap-2"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>
+                Duplicate Roll Number Warning:{' '}
+                {duplicateRollLabels.map((r) => `Roll #${r}`).join(', ')} pehle se mojood hai —
+                please alag roll number darj karein taake result aur position sahi calculate hon.
+              </span>
+            </div>
+          )}
+          <div className="px-4 py-2 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+            <span className="font-semibold">
+              Fast Entry: <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-300 font-mono-num text-[10px]">↑ ↓ ← →</kbd> Arrow keys &amp; <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-300 font-mono-num text-[10px]">Enter</kbd> se agle box par jump karein · Auto-Save on Blur active
+            </span>
+            {dirtyIds.size > 0 && (
+              <span className="font-bold text-amber-700">
+                {dirtyIds.size} unsaved change{dirtyIds.size > 1 ? 's' : ''} — saving on blur...
+              </span>
+            )}
+          </div>
           {filteredResults.length === 0 ? (
             <div className="p-12 text-center">
               <AlertCircle className="w-8 h-8 text-slate-300 mx-auto mb-3" />
@@ -1834,18 +1949,35 @@ export function ClassMarksheet({
                       >
                         {/* Roll No */}
                         <td className="p-1.5 sticky left-0 bg-white z-10 border-r border-slate-200 align-top">
-                          <input
-                            type="text"
-                            disabled={isLocked}
-                            value={s.rollNo}
-                            onChange={(e) =>
-                              updateStudentBioField(s.id, (prev) => ({
-                                ...prev,
-                                rollNo: e.target.value,
-                              }))
-                            }
-                            className="w-16 px-2 py-1.5 font-mono-num font-semibold text-slate-900 border border-slate-200 rounded focus:outline-none focus:border-slate-900 disabled:bg-slate-50"
-                          />
+                          {(() => {
+                            const isDupRoll = duplicateRollKeys.has(normalizeRollKey(s.rollNo));
+                            return (
+                              <>
+                                <input
+                                  type="text"
+                                  disabled={isLocked}
+                                  value={s.rollNo}
+                                  onBlur={flushAutoSaveOnBlur}
+                                  onChange={(e) =>
+                                    updateStudentBioField(s.id, (prev) => ({
+                                      ...prev,
+                                      rollNo: e.target.value,
+                                    }))
+                                  }
+                                  className={`w-16 px-2 py-1.5 font-mono-num font-semibold border rounded focus:outline-none disabled:bg-slate-50 ${
+                                    isDupRoll
+                                      ? 'border-red-500 bg-red-50 text-red-900 focus:border-red-600'
+                                      : 'text-slate-900 border-slate-200 focus:border-slate-900'
+                                  }`}
+                                />
+                                {isDupRoll && (
+                                  <p className="mt-0.5 text-[9px] font-bold text-red-600 leading-tight whitespace-normal max-w-[82px]">
+                                    Roll #{s.rollNo.trim()} pehle se mojood hai
+                                  </p>
+                                )}
+                              </>
+                            );
+                          })()}
                         </td>
 
                         {/* Name & Father Name */}
@@ -1854,6 +1986,7 @@ export function ClassMarksheet({
                             type="text"
                             disabled={isLocked}
                             value={s.name}
+                            onBlur={flushAutoSaveOnBlur}
                             placeholder="Student Name"
                             onChange={(e) =>
                               updateStudentBioField(s.id, (prev) => ({
@@ -1867,6 +2000,7 @@ export function ClassMarksheet({
                             type="text"
                             disabled={isLocked}
                             value={s.fatherName}
+                            onBlur={flushAutoSaveOnBlur}
                             placeholder="Father Name"
                             onChange={(e) =>
                               updateStudentBioField(s.id, (prev) => ({
@@ -1920,7 +2054,8 @@ export function ClassMarksheet({
                                   disabled={isLocked || entry.isOverallAbsent}
                                   value={isSubAbsent ? '' : markVal}
                                   placeholder={isSubAbsent ? 'ABS' : '0'}
-                                  onKeyDown={(e) => handleEnterMoveDown(e, rowIndex, subIndex)}
+                                  onKeyDown={(e) => handleGridKeyDown(e, rowIndex, subIndex)}
+                                  onBlur={flushAutoSaveOnBlur}
                                   onChange={(e) =>
                                     handleMarkChange(s.id, sub.id, subMax, e.target.value)
                                   }
@@ -1955,11 +2090,16 @@ export function ClassMarksheet({
                           <div className="flex items-center gap-1 justify-center">
                             <input
                               type="number"
+                              data-cell={`${rowIndex}-${draftSubjects.length}`}
                               min={0}
                               max={366}
                               disabled={isLocked}
                               title="Total Days"
                               value={entry.totalDays}
+                              onKeyDown={(e) =>
+                                handleGridKeyDown(e, rowIndex, draftSubjects.length)
+                              }
+                              onBlur={flushAutoSaveOnBlur}
                               onChange={(e) =>
                                 updateStudentRoundData(s.id, (prevEntry) => ({
                                   ...prevEntry,
@@ -1970,11 +2110,16 @@ export function ClassMarksheet({
                             />
                             <input
                               type="number"
+                              data-cell={`${rowIndex}-${draftSubjects.length + 1}`}
                               min={0}
                               max={366}
                               disabled={isLocked}
                               title="Present Days"
                               value={entry.presentDays}
+                              onKeyDown={(e) =>
+                                handleGridKeyDown(e, rowIndex, draftSubjects.length + 1)
+                              }
+                              onBlur={flushAutoSaveOnBlur}
                               onChange={(e) =>
                                 updateStudentRoundData(s.id, (prevEntry) => ({
                                   ...prevEntry,
@@ -1985,11 +2130,16 @@ export function ClassMarksheet({
                             />
                             <input
                               type="number"
+                              data-cell={`${rowIndex}-${draftSubjects.length + 2}`}
                               min={0}
                               max={366}
                               disabled={isLocked}
                               title="Late Coming"
                               value={entry.lateDays}
+                              onKeyDown={(e) =>
+                                handleGridKeyDown(e, rowIndex, draftSubjects.length + 2)
+                              }
+                              onBlur={flushAutoSaveOnBlur}
                               onChange={(e) =>
                                 updateStudentRoundData(s.id, (prevEntry) => ({
                                   ...prevEntry,
@@ -2040,9 +2190,14 @@ export function ClassMarksheet({
                         <td className="p-1.5 border-r border-slate-200 align-middle space-y-1">
                           <input
                             type="text"
+                            data-cell={`${rowIndex}-${draftSubjects.length + 3}`}
                             disabled={isLocked}
                             placeholder={`Remarks for ${activeRound.month}...`}
                             value={entry.remarks}
+                            onKeyDown={(e) =>
+                              handleGridKeyDown(e, rowIndex, draftSubjects.length + 3)
+                            }
+                            onBlur={flushAutoSaveOnBlur}
                             onChange={(e) =>
                               updateStudentRoundData(s.id, (prevEntry) => ({
                                 ...prevEntry,

@@ -1606,6 +1606,21 @@ export function AIRegisterScanner({
     return { byRound, rowsWithMissingRoll, rowsWithAnyOverMax, totalWarnRows };
   }, [activeTableSubjects, detectedRounds, rows]);
 
+  // Detect duplicate Roll Numbers within the current scanned batch
+  const duplicateScannedRollKeys = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of rows) {
+      const k = normalizeRollKey(r.rollNo);
+      if (!k) continue;
+      counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    const dupes = new Set<string>();
+    counts.forEach((c, k) => {
+      if (c > 1) dupes.add(k);
+    });
+    return dupes;
+  }, [rows]);
+
   // Warn if two detected column groups are mapped to the same existing class round
   const duplicateMappedRoundIds = useMemo(() => {
     const seen = new Set<string>();
@@ -2857,17 +2872,31 @@ export function AIRegisterScanner({
                           })()}
                         </td>
                         <td className="py-1.5 px-1.5 border-r border-slate-200">
-                          <input
-                            type="text"
-                            value={r.rollNo}
-                            onChange={(e) => updateRowField(r.rowKey, 'rollNo', e.target.value)}
-                            placeholder="Req."
-                            className={`w-full px-1.5 py-1 rounded border font-mono-num font-bold text-xs focus:outline-none ${
-                              missingRoll
-                                ? 'border-amber-500 bg-amber-100/70'
-                                : 'border-slate-200 bg-white'
-                            }`}
-                          />
+                          {(() => {
+                            const isDupBatch = duplicateScannedRollKeys.has(normalizeRollKey(r.rollNo));
+                            return (
+                              <>
+                                <input
+                                  type="text"
+                                  value={r.rollNo}
+                                  onChange={(e) => updateRowField(r.rowKey, 'rollNo', e.target.value)}
+                                  placeholder="Req."
+                                  className={`w-full px-1.5 py-1 rounded border font-mono-num font-bold text-xs focus:outline-none ${
+                                    isDupBatch
+                                      ? 'border-red-500 bg-red-50 text-red-900'
+                                      : missingRoll
+                                        ? 'border-amber-500 bg-amber-100/70'
+                                        : 'border-slate-200 bg-white'
+                                  }`}
+                                />
+                                {isDupBatch && (
+                                  <p className="mt-0.5 text-[9px] font-bold text-red-600 leading-tight">
+                                    Roll #{r.rollNo.trim()} pehle se mojood hai
+                                  </p>
+                                )}
+                              </>
+                            );
+                          })()}
                         </td>
                         <td className="py-1.5 px-1.5 border-r border-slate-200">
                           <input
@@ -3034,17 +3063,31 @@ export function AIRegisterScanner({
                           <div>{idx + 1}</div>
                         </td>
                         <td className="py-2 px-1.5">
-                          <input
-                            type="text"
-                            value={r.rollNo}
-                            onChange={(e) => updateRowField(r.rowKey, 'rollNo', e.target.value)}
-                            placeholder="Req."
-                            className={`w-full px-2 py-1.5 rounded-lg border font-mono-num font-bold text-xs focus:outline-none ${
-                              missingRoll
-                                ? 'border-amber-500 bg-amber-100/70 text-amber-950'
-                                : 'border-slate-200 bg-white'
-                            }`}
-                          />
+                          {(() => {
+                            const isDupBatch = duplicateScannedRollKeys.has(normalizeRollKey(r.rollNo));
+                            return (
+                              <>
+                                <input
+                                  type="text"
+                                  value={r.rollNo}
+                                  onChange={(e) => updateRowField(r.rowKey, 'rollNo', e.target.value)}
+                                  placeholder="Req."
+                                  className={`w-full px-2 py-1.5 rounded-lg border font-mono-num font-bold text-xs focus:outline-none ${
+                                    isDupBatch
+                                      ? 'border-red-500 bg-red-50 text-red-900'
+                                      : missingRoll
+                                        ? 'border-amber-500 bg-amber-100/70 text-amber-950'
+                                        : 'border-slate-200 bg-white'
+                                  }`}
+                                />
+                                {isDupBatch && (
+                                  <p className="mt-0.5 text-[9px] font-bold text-red-600 leading-tight">
+                                    Roll #{r.rollNo.trim()} pehle se mojood hai
+                                  </p>
+                                )}
+                              </>
+                            );
+                          })()}
                         </td>
                         <td className="py-2 px-1.5">
                           <input

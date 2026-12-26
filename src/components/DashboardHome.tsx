@@ -1,12 +1,15 @@
 import {
   AlertTriangle,
+  BarChart3,
   CalendarClock,
   ClipboardCheck,
   ClipboardList,
   FilePenLine,
   FileText,
+  PieChart,
   Settings,
   ShieldCheck,
+  TrendingUp,
   Users,
 } from 'lucide-react';
 import { isWebsiteOwnerEmail } from '../firebase';
@@ -22,6 +25,7 @@ export type DashboardCardAction =
   | 'method2'
   | 'method3'
   | 'saved'
+  | 'charts'
   | 'subusers'
   | 'activities'
   | 'settings';
@@ -353,6 +357,45 @@ export function DashboardHome({
           </div>
         </button>
       </div>
+
+      {/* Charts & Analytics Hub Card (Bar, Pie/Donut, Line Progress) */}
+      <button
+        type="button"
+        onClick={() => onNavigate('charts')}
+        className="mt-4 sm:mt-5 w-full group relative overflow-hidden rounded-2xl p-5 sm:p-6 text-left text-white bg-gradient-to-r from-[#2563eb] via-[#3d5af1] to-[#0ea5e9] shadow-[0_12px_28px_-12px_rgba(37,99,235,0.52)] hover:shadow-[0_16px_34px_-12px_rgba(37,99,235,0.72)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4 cursor-pointer"
+      >
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-16 -right-12 w-52 h-52 rounded-full bg-white/12"
+        />
+        <div className="relative z-10 flex items-center gap-4">
+          <div className="w-13 h-13 rounded-2xl bg-white/25 backdrop-blur-sm flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform duration-200">
+            <BarChart3 className="w-6 h-6 text-white" strokeWidth={2.2} />
+          </div>
+          <div>
+            <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight leading-tight text-white">
+              Charts &amp; Analytics
+            </h2>
+            <p className="text-xs sm:text-sm text-white/90 font-medium mt-0.5">
+              Bar Chart, Pie Chart &amp; Line Trend — Class select karke live result graphs dekhein
+            </p>
+          </div>
+        </div>
+        <div className="relative z-10 flex flex-wrap items-center gap-2 shrink-0">
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/20 backdrop-blur-xs text-xs font-bold text-white">
+            <BarChart3 className="w-3.5 h-3.5" aria-hidden="true" />
+            Bar
+          </span>
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/20 backdrop-blur-xs text-xs font-bold text-white">
+            <PieChart className="w-3.5 h-3.5" aria-hidden="true" />
+            Pie
+          </span>
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/20 backdrop-blur-xs text-xs font-bold text-white">
+            <TrendingUp className="w-3.5 h-3.5" aria-hidden="true" />
+            Line
+          </span>
+        </div>
+      </button>
 
       {/* Clean White About Result Studio Section with Black Text */}
       <section

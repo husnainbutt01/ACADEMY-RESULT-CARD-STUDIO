@@ -32,6 +32,7 @@
       href="https://resultstudio.dpdns.org/llms.txt"
     />
     <meta property="og:type" content="website" />
+    <meta property="og:locale" content="en_PK" />
     <meta property="og:url" content="https://resultstudio.dpdns.org/" />
     <meta property="og:site_name" content="Result Studio" />
     <meta property="og:title" content="Result Studio – Academic Result Card &amp; Marksheet Maker" />
@@ -40,6 +41,9 @@
       content="Result Studio is a premium academic result card and marksheet generator for schools and teachers. Create, scan, and print student report cards fast."
     />
     <meta property="og:image" content="https://resultstudio.dpdns.org/pwa-512x512.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="512" />
+    <meta property="og:image:height" content="512" />
     <meta property="og:image:alt" content="Result Studio logo" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:url" content="https://resultstudio.dpdns.org/" />
@@ -49,15 +53,14 @@
       content="Result Studio is a premium academic result card and marksheet generator for schools and teachers. Create, scan, and print student report cards fast."
     />
     <meta name="twitter:image" content="https://resultstudio.dpdns.org/pwa-512x512.png" />
+    <meta name="twitter:image:alt" content="Result Studio logo" />
     <meta name="theme-color" content="#ffffff" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Result Studio" />
     <link rel="icon" href="/favicon.ico" sizes="any" />
-    <link rel="shortcut icon" href="/favicon.ico" />
     <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />
-    <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/pwa-512x512.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
@@ -71,13 +74,20 @@
             "name": "Result Studio",
             "url": "https://resultstudio.dpdns.org/",
             "logo": "https://resultstudio.dpdns.org/pwa-512x512.png",
-            "description": "Result Studio is a premium academic result card and marksheet generator for schools and teachers. Create, scan, and print student report cards fast."
+            "description": "Result Studio is a premium academic result card and marksheet generator for schools and teachers. Create, scan, and print student report cards fast.",
+            "contactPoint": {
+              "@type": "ContactPoint",
+              "telephone": "+92-323-8849928",
+              "contactType": "customer support",
+              "areaServed": "PK"
+            }
           },
           {
             "@type": "WebSite",
             "@id": "https://resultstudio.dpdns.org/#website",
             "name": "Result Studio",
             "url": "https://resultstudio.dpdns.org/",
+            "inLanguage": "en",
             "publisher": {
               "@id": "https://resultstudio.dpdns.org/#organization"
             },
@@ -90,11 +100,19 @@
             "url": "https://resultstudio.dpdns.org/",
             "applicationCategory": "EducationalApplication",
             "operatingSystem": "Web",
+            "inLanguage": "en",
             "publisher": {
               "@id": "https://resultstudio.dpdns.org/#organization"
             },
             "description": "Result Studio is a premium academic result card and marksheet generator for schools and teachers. Create, scan, and print student report cards fast.",
             "image": "https://resultstudio.dpdns.org/pwa-512x512.png",
+            "featureList": [
+              "AI Handwritten Register Scanner",
+              "Automated Marksheets and Class Positions",
+              "Auto Grades, Percentages, and Toppers",
+              "Custom School Logo and Print-Ready A4 PDF Report Cards",
+              "Class Performance Analytics and Progress Charts"
+            ],
             "offers": {
               "@type": "AggregateOffer",
               "lowPrice": "3000",
@@ -102,6 +120,43 @@
               "priceCurrency": "PKR",
               "offerCount": "3"
             }
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "What is Result Studio?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Result Studio is a subscription-based academic result card and marksheet maker built for schools, academies, and teachers in Pakistan to enter or scan marks and print crisp A4 PDF report cards."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Can Result Studio scan handwritten register pages?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Upload a photo of your handwritten teacher register and Result Studio automatically extracts student names and marks into structured marksheets."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How much does Result Studio cost?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Plans start at Rs. 3,000 for 1 Month (Starter), Rs. 7,500 for 3 Months (Term Pro), and Rs. 18,000 for 1 Year (Premium). A 3-day free trial is also available."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How do I activate a school or academy account?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Call or WhatsApp Husnain Butt at 0323-8849928 to activate your Result Studio account or start your 3-day free trial."
+                }
+              }
+            ]
           }
         ]
       }
@@ -114,7 +169,94 @@
     />
   </head>
   <body class="bg-white text-black antialiased">
-    <div id="root"></div>
+    <div id="root">
+      <main class="min-h-screen w-full bg-white flex flex-col items-center justify-center p-6 gap-6">
+        <header class="w-full max-w-[920px] bg-slate-950 text-white rounded-[20px] p-8 sm:p-10 space-y-5">
+          <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight">Result Studio</h1>
+          <h2 class="text-xl sm:text-2xl font-bold leading-snug">
+            Smart Result Management for Schools &amp; Academies
+          </h2>
+          <p class="text-sm text-slate-200 max-w-2xl leading-relaxed">
+            Academic result card and marksheet maker for schools, academies, and teachers. Enter marks manually or scan handwritten registers to calculate grades, percentages, and class positions automatically, then print crisp A4 PDF report cards.
+          </p>
+          <ul class="space-y-2 text-sm text-slate-100">
+            <li>AI Handwritten Register Scanner</li>
+            <li>Instant Marksheets &amp; Class Positions</li>
+            <li>Custom School Logo &amp; Print-Ready PDFs</li>
+          </ul>
+          <p class="text-xs text-slate-300">
+            resultstudio.dpdns.org | 3-Day Free Trial
+          </p>
+        </header>
+
+        <section
+          aria-labelledby="about-result-studio"
+          class="w-full max-w-[920px] bg-white border border-slate-200 rounded-[20px] p-6 sm:p-8 space-y-4"
+        >
+          <h2 id="about-result-studio" class="text-lg sm:text-xl font-extrabold text-slate-900">
+            About Result Studio
+          </h2>
+          <p class="text-sm text-slate-600 leading-relaxed">
+            <strong>Result Studio</strong> is a professional, subscription-based academic result card and marksheet platform built for schools, academies, and teachers. Enter class marks manually or scan handwritten register pages to instantly generate structured <strong>Monthly Student Personal Report</strong> sheets, calculate percentages, grades, and class positions automatically, and print crisp A4 PDF report cards with no watermarks or browser headers. Paid plans start from <strong>Rs. 3,000/month</strong> (with a 3-day free trial available).
+          </p>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+            <article class="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+              <h3 class="font-bold text-slate-900 mb-1">Fast Marksheet Entry &amp; Scan</h3>
+              <p class="text-slate-600 leading-relaxed">
+                Manage subjects and multi-round exams across every class, or upload a photo of your handwritten register to extract student names and marks in seconds.
+              </p>
+            </article>
+            <article class="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+              <h3 class="font-bold text-slate-900 mb-1">Auto Grades, Positions &amp; Toppers</h3>
+              <p class="text-slate-600 leading-relaxed">
+                Result Studio automatically totals obtained and maximum marks, applies custom passing criteria and grading scales, and highlights class toppers and fail lists.
+              </p>
+            </article>
+            <article class="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+              <h3 class="font-bold text-slate-900 mb-1">Print-Ready A4 Report Cards</h3>
+              <p class="text-slate-600 leading-relaxed">
+                Preview, print directly in A4 landscape format, or export bulk class PDFs of clean black-bordered Monthly Student Personal Report cards ready for parents.
+              </p>
+            </article>
+          </div>
+        </section>
+
+        <section
+          aria-labelledby="pricing-heading"
+          class="w-full max-w-[920px] bg-white border border-slate-200 rounded-[20px] p-6 sm:p-8 space-y-4"
+        >
+          <h2 id="pricing-heading" class="text-lg sm:text-xl font-extrabold text-slate-900">
+            Package Plans &amp; Contact
+          </h2>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 text-center text-sm">
+            <div class="rounded-xl border border-slate-200 p-4">
+              <h3 class="font-bold text-slate-900">Starter</h3>
+              <p class="text-lg font-extrabold text-slate-900 mt-1">Rs. 3,000</p>
+              <p class="text-xs text-slate-500">1 Month</p>
+            </div>
+            <div class="rounded-xl border border-indigo-200 p-4">
+              <h3 class="font-bold text-indigo-700">Term Pro</h3>
+              <p class="text-lg font-extrabold text-slate-900 mt-1">Rs. 7,500</p>
+              <p class="text-xs text-slate-500">3 Months</p>
+            </div>
+            <div class="rounded-xl border border-slate-200 p-4">
+              <h3 class="font-bold text-slate-900">Premium</h3>
+              <p class="text-lg font-extrabold text-slate-900 mt-1">Rs. 18,000</p>
+              <p class="text-xs text-slate-500">1 Year</p>
+            </div>
+          </div>
+          <p class="text-xs text-slate-600">
+            Call / WhatsApp Husnain Butt at <a href="tel:03238849928" class="font-bold underline">0323-8849928</a> to activate your school or academy account and start a 3-day free trial.
+          </p>
+        </section>
+
+        <noscript>
+          <p class="text-xs text-slate-600">
+            JavaScript is required to sign in and use the interactive Result Studio dashboard.
+          </p>
+        </noscript>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

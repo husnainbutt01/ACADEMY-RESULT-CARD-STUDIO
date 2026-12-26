@@ -29,6 +29,8 @@ export interface SchoolConfig {
   principalSignatureDataUrl?: string;
   teacherSignatureDataUrl?: string;
   schoolStampDataUrl?: string;
+  showPrincipalSignature?: boolean;
+  showSchoolStamp?: boolean;
   cardTheme?: CardTheme;
   resultStyle?: ResultStyle;
   updatedAt?: Timestamp;
@@ -214,5 +216,36 @@ export interface DeletedBackupRecord {
   deletedByEmail: string;
   deletedAt?: Timestamp;
   expiresAt?: Timestamp;
+  restoredAt?: Timestamp;
+  restoredByUid?: string;
   payload: Record<string, unknown>;
 }
+
+export interface AuditLogEntry {
+  id: string;
+  principalId: string;
+  category: ActivityCategory;
+  action: string;
+  detail: string;
+  actorUid: string;
+  actorName: string;
+  actorEmail: string;
+  actorRole: UserRole;
+  createdAt?: Timestamp;
+}
+
+export interface DailySnapshotRecord {
+  id: string; // YYYY-MM-DD
+  dateKey: string;
+  principalId: string;
+  encoding: 'gzip-b64' | 'json';
+  compressedPayload: string;
+  classCount: number;
+  studentCount: number;
+  sizeBytes: number;
+  createdByUid: string;
+  createdByEmail: string;
+  trigger: 'auto' | 'manual';
+  createdAt?: Timestamp;
+}
+
