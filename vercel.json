@@ -12,19 +12,7 @@
       "has": [
         {
           "type": "host",
-          "value": "resultstudio.vercel.app"
-        }
-      ],
-      "headers": [
-        { "key": "X-Robots-Tag", "value": "noindex" }
-      ]
-    },
-    {
-      "source": "/(.*)",
-      "has": [
-        {
-          "type": "host",
-          "value": "resultstudio.dpdns.org"
+          "value": "resultstudio.web.app"
         }
       ],
       "headers": [

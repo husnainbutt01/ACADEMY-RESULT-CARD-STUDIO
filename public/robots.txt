@@ -4,4 +4,4 @@ Allow: /sitemap.xml
 Allow: /llms.txt
 Disallow: /api/
 
-Sitemap: https://resultstudio.dpdns.org/sitemap.xml
+Sitemap: https://resultstudio.web.app/sitemap.xml

@@ -296,7 +296,7 @@ export interface ValidatedScanApiResponse {
 }
 
 /**
- * Strictly validates and sanitizes a parsed JSON payload from /api/scan-register.
+ * Strictly validates and sanitizes a parsed JSON payload from the AI Register Scanner.
  * Returns null if the top-level value is not a plain object.
  */
 export function validateScanApiResponse(raw: unknown): ValidatedScanApiResponse | null {

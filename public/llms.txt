@@ -13,9 +13,9 @@
 - 1 Month Plan: Rs. 3,000
 - 3 Months Plan: Rs. 7,500
 - 1 Year Plan: Rs. 18,000
-- Free Trial: 3-Day Free Trial available at https://resultstudio.dpdns.org/
+- Free Trial: 3-Day Free Trial available at https://resultstudio.web.app/
 
 ## Official Website
 
-- Website: https://resultstudio.dpdns.org/
-- Sitemap: https://resultstudio.dpdns.org/sitemap.xml
+- Website: https://resultstudio.web.app/
+- Sitemap: https://resultstudio.web.app/sitemap.xml

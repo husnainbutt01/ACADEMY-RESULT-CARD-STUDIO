@@ -37,7 +37,6 @@ import { calculateGrade, getClassRounds } from '../utils/calculations';
 import {
   sanitizeNumber,
   sanitizeText,
-  validateScanApiResponse,
   type ValidatedScanApiResponse,
 } from '../utils/sanitize';
 
@@ -1126,78 +1125,26 @@ export function AIRegisterScanner({
       if (!currentUser) {
         throw new Error('Pehle login karein phir AI Register Scanner use karein.');
       }
-      const idToken = await currentUser.getIdToken();
 
-      const resp = await fetch('/api/scan-register', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          imageBase64: imagePreview.base64,
-          mimeType: imagePreview.mimeType,
-          className: sanitizeText(selectedClassDisplayName, 60),
-          roundLabel: sanitizeText(roundLabel, 80),
-          scanMode: selectedRoundId === 'auto_all' ? 'auto_all' : 'single',
-          subjects: effectiveSubjects.map((s) => ({
-            id: s.id,
-            name: sanitizeText(s.name, 60),
-            maxMarks: s.maxMarks,
-          })),
-          classRounds: rounds.slice(0, 12).map((r) => ({
-            id: r.id,
-            label: sanitizeText(r.label, 40),
-            month: sanitizeText(r.month, 30),
-            subjectMaxMarks: r.subjectMaxMarks || {},
-          })),
-        }),
+      const { scanRegisterWithGemini } = await import('../services/registerScannerService');
+      const data: ValidatedScanApiResponse = await scanRegisterWithGemini({
+        imageBase64: imagePreview.base64,
+        mimeType: imagePreview.mimeType,
+        className: sanitizeText(selectedClassDisplayName, 60),
+        roundLabel: sanitizeText(roundLabel, 80),
+        scanMode: selectedRoundId === 'auto_all' ? 'auto_all' : 'single',
+        subjects: effectiveSubjects.map((s) => ({
+          id: s.id,
+          name: sanitizeText(s.name, 60),
+          maxMarks: s.maxMarks,
+        })),
+        classRounds: rounds.slice(0, 12).map((r) => ({
+          id: r.id,
+          label: sanitizeText(r.label, 40),
+          month: sanitizeText(r.month, 30),
+          subjectMaxMarks: r.subjectMaxMarks || {},
+        })),
       });
-
-      const rawResponseText = await resp.text();
-
-      let data: ValidatedScanApiResponse | null = null;
-      if (rawResponseText.trim()) {
-        try {
-          const parsedRaw: unknown = JSON.parse(rawResponseText);
-          data = validateScanApiResponse(parsedRaw);
-        } catch {
-          data = null;
-        }
-      }
-
-      if (!resp.ok) {
-        const snippet = rawResponseText.replace(/\s+/g, ' ').trim().slice(0, 180);
-        if (resp.status === 404) {
-          throw new Error(
-            data?.error ||
-              'Scan API route (/api/scan-register) server par nahi mila (404). Latest deployment redeploy karein.'
-          );
-        }
-        if (resp.status === 413) {
-          throw new Error(
-            data?.error || 'Photo size zyada bara hai (413). Chhoti ya crop ki hui photo upload karein.'
-          );
-        }
-        if (resp.status === 504) {
-          throw new Error(
-            data?.error || 'Server timeout ho gaya (504). Saaf aur crop ki hui photo dobara scan karein.'
-          );
-        }
-        throw new Error(
-          data?.error ||
-            (snippet ? `Server error (${resp.status}): ${snippet}` : `Scan failed (${resp.status}).`)
-        );
-      }
-
-      if (!data) {
-        const snippet = rawResponseText.replace(/\s+/g, ' ').trim().slice(0, 160);
-        throw new Error(
-          snippet
-            ? `Server ne valid JSON response nahi diya: ${snippet}`
-            : 'Server ne khali response diya. Dobara koshish karein.'
-        );
-      }
 
       if (data.isValidResultSheet === false) {
         setIsInvalidSheetError(true);

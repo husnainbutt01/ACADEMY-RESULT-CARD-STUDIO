@@ -403,7 +403,7 @@ export function AuthGate({
                   aria-hidden="true"
                   className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-400' : 'bg-amber-400'}`}
                 />
-                <span>resultstudio.dpdns.org</span>
+                <span>resultstudio.web.app</span>
               </span>
               <span className="text-white/30" aria-hidden="true">|</span>
               <span>3-Day Free Trial</span>
