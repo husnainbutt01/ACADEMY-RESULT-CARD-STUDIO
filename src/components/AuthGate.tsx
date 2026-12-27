@@ -291,7 +291,7 @@ export function AuthGate({
   }
 
   return (
-    <div className="min-h-screen w-full bg-white flex flex-col items-center justify-center p-4 sm:p-6 gap-6">
+    <main className="min-h-screen w-full bg-white flex flex-col items-center justify-center p-4 sm:p-6 gap-6">
       <div className="w-full max-w-[920px] min-h-[820px] md:min-h-[540px] bg-white border border-slate-200/80 rounded-[20px] overflow-hidden shadow-[0_24px_70px_-20px_rgba(24,19,68,0.28)] grid grid-cols-1 md:grid-cols-2 items-stretch">
         {/* Left Deep Navy-to-Violet Brand Panel */}
         <div
@@ -792,6 +792,19 @@ export function AuthGate({
           </div>
         </div>
       )}
-    </div>
+
+      <footer className="w-full max-w-[920px] text-center text-xs text-slate-500 pt-1 pb-4">
+        <p>
+          © 2026{' '}
+          <a
+            href="https://resultstudio.web.app/"
+            className="font-semibold text-slate-700 hover:underline"
+          >
+            Result Studio
+          </a>{' '}
+          — Official Online Academic Result Card &amp; Mark Sheet Generator for schools, academies, teachers, and students.
+        </p>
+      </footer>
+    </main>
   );
 }

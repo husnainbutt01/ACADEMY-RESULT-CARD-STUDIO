@@ -1,24 +1,41 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "functions": {
-    "api/scan-register.ts": {
-      "maxDuration": 60,
-      "memory": 1024
-    }
-  },
-  "headers": [
+  "redirects": [
     {
       "source": "/(.*)",
       "has": [
         {
           "type": "host",
-          "value": "resultstudio.web.app"
+          "value": "resultstudio.dpdns.org"
         }
       ],
-      "headers": [
-        { "key": "X-Robots-Tag", "value": "index, follow" }
-      ]
+      "destination": "https://resultstudio.web.app/$1",
+      "permanent": true
     },
+    {
+      "source": "/(.*)",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.resultstudio.dpdns.org"
+        }
+      ],
+      "destination": "https://resultstudio.web.app/$1",
+      "permanent": true
+    },
+    {
+      "source": "/(.*)",
+      "has": [
+        {
+          "type": "host",
+          "value": "resultstudio.vercel.app"
+        }
+      ],
+      "destination": "https://resultstudio.web.app/$1",
+      "permanent": true
+    }
+  ],
+  "headers": [
     {
       "source": "/(.*)",
       "headers": [
@@ -62,7 +79,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!api/|sitemap\\.xml|robots\\.txt|llms\\.txt).*)",
+      "source": "/((?!sitemap\\.xml|robots\\.txt|llms\\.txt).*)",
       "destination": "/index.html"
     }
   ]

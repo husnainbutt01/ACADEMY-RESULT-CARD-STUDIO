@@ -106,9 +106,12 @@ import {
   isStaffAccountDeactivated,
   isStaffAccountExpired,
   provisionStaffAccountWithExpiry,
+  recordAdminWarning,
   recordAuditLog,
+  recordLastLoginAt,
   saveSchoolConfig,
   saveStudentsBatch,
+  subscribeActiveNoticesForUser,
   subscribeClassesForUser,
   subscribeSchoolConfig,
   subscribeStudents,
@@ -121,6 +124,7 @@ import {
 import type {
   ActivityCategory,
   ActivityItem,
+  AdminNoticeRecord,
   RoundConfig,
   SchoolClass,
   SchoolConfig,
@@ -129,6 +133,7 @@ import type {
   SubjectConfig,
   TeacherInvite,
 } from './types/school';
+import { AdminNoticesBanner } from './components/AdminNoticesBanner';
 import { computeClassResults } from './utils/calculations';
 import {
   appendActivity,
@@ -276,6 +281,9 @@ export default function App() {
   const [activities, setActivities] = useState<ActivityItem[]>([]);
   const [pendingCount, setPendingCount] = useState<number>(0);
   const [syncing, setSyncing] = useState(false);
+  const [activeNotices, setActiveNotices] = useState<AdminNoticeRecord[]>([]);
+  const blockedWarningSentRef = useRef<string | null>(null);
+  const adminAttemptWarningSentRef = useRef<string | null>(null);
 
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
   const [activeTab, setActiveTabState] = useState<WorkspaceTab>(() => getTabFromLocation());
@@ -391,6 +399,20 @@ export default function App() {
           window.history.replaceState({ tab: 'admin-hidden' }, '', '/admin' + window.location.search);
         }
       } else {
+        if (staffUser && auth.currentUser && adminAttemptWarningSentRef.current !== staffUser.uid) {
+          adminAttemptWarningSentRef.current = staffUser.uid;
+          recordAdminWarning({
+            type: 'unauthorized_admin',
+            severity: 'critical',
+            title: 'Unauthorized Admin Access Attempt',
+            detail: `${staffUser.displayName || staffUser.email} (${staffUser.role}) tried to open /admin panel.`,
+            actorUid: staffUser.uid,
+            actorEmail: staffUser.email,
+            actorName: staffUser.displayName || '',
+            academyName: staffUser.academyName,
+            principalId: getEffectivePrincipalId(staffUser) || staffUser.uid,
+          });
+        }
         setActiveTabState('dashboard');
         window.history.replaceState({ tab: 'dashboard' }, '', '/dashboard' + window.location.search);
       }
@@ -733,6 +755,28 @@ export default function App() {
         setOfflineModeActive(false);
         setActivities(loadActivities());
         setPendingCount(loadPendingOps().length);
+        if (isStaffAccountDeactivated(synced) || isStaffAccountExpired(synced)) {
+          if (blockedWarningSentRef.current !== synced.uid) {
+            blockedWarningSentRef.current = synced.uid;
+            recordAdminWarning({
+              type: 'blocked_access',
+              severity: 'warning',
+              title: isStaffAccountDeactivated(synced)
+                ? 'Deactivated Account Login Attempt'
+                : 'Expired Account Login Attempt',
+              detail: `${synced.displayName || synced.email} tried to sign in while account is ${
+                isStaffAccountDeactivated(synced) ? 'deactivated' : 'expired'
+              }.`,
+              actorUid: synced.uid,
+              actorEmail: synced.email,
+              actorName: synced.displayName || '',
+              academyName: synced.academyName,
+              principalId: getEffectivePrincipalId(synced) || synced.uid,
+            });
+          }
+        } else {
+          void recordLastLoginAt(synced);
+        }
         if (synced.role !== 'pending') {
           await loadWorkspaceData(synced);
         }
@@ -759,6 +803,24 @@ export default function App() {
     : true;
   const activeAssignedKey =
     staffUser?.role === 'teacher' ? [...staffUser.assignedClassIds].sort().join('|') : '';
+
+  // Real-time Admin Notices subscription (Global + Direct User notices with expiry filter)
+  useEffect(() => {
+    if (
+      offlineModeActive ||
+      !isOnline ||
+      !auth.currentUser ||
+      !staffUser ||
+      staffUser.role === 'pending' ||
+      activeStaffInactive
+    ) {
+      setActiveNotices([]);
+      return;
+    }
+    return subscribeActiveNoticesForUser(staffUser, setActiveNotices, () => {
+      // Fail quietly if offline or temporarily unavailable
+    });
+  }, [activeStaffInactive, isOnline, offlineModeActive, staffUser]);
 
   useEffect(() => {
     if (
@@ -2126,6 +2188,9 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {/* Live Admin Notices Banner (Global or Direct User) */}
+      <AdminNoticesBanner uid={staffUser.uid} notices={activeNotices} />
 
       {/* Subtle Offline Status Strip */}
       {(!isOnline || offlineModeActive) && (

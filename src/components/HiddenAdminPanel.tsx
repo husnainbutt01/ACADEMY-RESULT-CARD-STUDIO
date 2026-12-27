@@ -1,6 +1,8 @@
 import {
+  Activity,
   AlertTriangle,
   ArrowLeft,
+  Bell,
   Building2,
   CalendarClock,
   Check,
@@ -14,10 +16,12 @@ import {
   Power,
   RefreshCw,
   Search,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
   Unlock,
   UserPlus,
+  Users,
 } from 'lucide-react';
 import { Timestamp } from 'firebase/firestore';
 import { useEffect, useMemo, useState } from 'react';
@@ -35,22 +39,35 @@ import {
 } from '../firebase';
 import {
   computeExpiresAtFromDays,
+  createAdminNotice,
+  deleteAdminNotice,
+  deleteAdminWarning,
   deleteStaffUserRecord,
   fetchAdminLock,
+  fetchAdminWarnings,
+  fetchAllAdminNotices,
   fetchAllStaffUsers,
   fetchClassesAndStudentsForAdminBackup,
+  fetchCrossAcademyAuditLogs,
   getPrincipalCountsByShard,
   getRemainingDays,
   isStaffAccountDeactivated,
   isStaffAccountExpired,
   migrateLegacyDocsToOwner,
   provisionStaffAccountWithExpiry,
+  resolveAdminWarning,
   saveAdminLock,
   timestampToMillis,
+  toggleAdminNoticeActive,
   updateStaffAccountAccess,
+  type CrossAcademyAuditLogItem,
 } from '../services/schoolService';
 import type {
   AdminLockDoc,
+  AdminNoticeRecord,
+  AdminNoticeSeverity,
+  AdminNoticeTargetType,
+  AdminWarningRecord,
   SchoolClass,
   SchoolConfig,
   StaffUser,
@@ -63,7 +80,10 @@ import {
   verifyAdminPassword,
 } from '../utils/adminCrypto';
 import { AcademyBackupModal } from './AcademyBackupModal';
+import { AdminActivityTab } from './AdminActivityTab';
+import { AdminNoticesTab } from './AdminNoticesTab';
 import { AdminRecoveryVault } from './AdminRecoveryVault';
+import { AdminWarningsTab } from './AdminWarningsTab';
 
 interface HiddenAdminPanelProps {
   currentUser: StaffUser;
@@ -106,10 +126,19 @@ export function HiddenAdminPanel({
   const [gateError, setGateError] = useState<string | null>(null);
   const [gateBusy, setGateBusy] = useState(false);
 
+  // Tab navigation
+  const [adminTab, setAdminTab] = useState<
+    'users' | 'activity' | 'warnings' | 'notices' | 'trash' | 'system'
+  >('users');
+
   // Users list state
   const [users, setUsers] = useState<StaffUser[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [userSearch, setUserSearch] = useState('');
+  const [userStatusFilter, setUserStatusFilter] = useState<
+    'all' | 'active' | 'expired' | 'deactivated' | 'pw_changed'
+  >('all');
+  const [showCreateUserForm, setShowCreateUserForm] = useState(false);
   const [selectedAcademyUser, setSelectedAcademyUser] = useState<StaffUser | null>(null);
   const [selectedAcademyData, setSelectedAcademyData] = useState<{
     schoolConfig: SchoolConfig;
@@ -120,6 +149,19 @@ export function HiddenAdminPanel({
   const [migratingLegacy, setMigratingLegacy] = useState(false);
   const [panelMsg, setPanelMsg] = useState<string | null>(null);
   const [panelError, setPanelError] = useState<string | null>(null);
+
+  // Activity, Warnings & Notices state
+  const [activityLogs, setActivityLogs] = useState<CrossAcademyAuditLogItem[]>([]);
+  const [loadingActivity, setLoadingActivity] = useState(false);
+  const [activityFailedShards, setActivityFailedShards] = useState(0);
+  const [activityUserFilter, setActivityUserFilter] = useState('');
+
+  const [warnings, setWarnings] = useState<AdminWarningRecord[]>([]);
+  const [loadingWarnings, setLoadingWarnings] = useState(false);
+
+  const [notices, setNotices] = useState<AdminNoticeRecord[]>([]);
+  const [loadingNotices, setLoadingNotices] = useState(false);
+  const [noticeTargetUid, setNoticeTargetUid] = useState('');
 
   // Create account form
   const [newName, setNewName] = useState('');
@@ -183,8 +225,16 @@ export function HiddenAdminPanel({
 
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
-    if (!q) return users;
     return users.filter((u) => {
+      const deactivated = isStaffAccountDeactivated(u);
+      const expired = isStaffAccountExpired(u);
+      if (userStatusFilter === 'active' && (deactivated || expired)) return false;
+      if (userStatusFilter === 'expired' && !expired) return false;
+      if (userStatusFilter === 'deactivated' && !deactivated) return false;
+      if (userStatusFilter === 'pw_changed' && !u.lastPasswordChangedAt && !(u.passwordChangeCount && u.passwordChangeCount > 0)) {
+        return false;
+      }
+      if (!q) return true;
       const academy = (u.academyName || '').toLowerCase();
       return (
         academy.includes(q) ||
@@ -192,7 +242,27 @@ export function HiddenAdminPanel({
         u.email.toLowerCase().includes(q)
       );
     });
-  }, [userSearch, users]);
+  }, [userSearch, userStatusFilter, users]);
+
+  const unresolvedWarningsCount = useMemo(
+    () => warnings.filter((w) => !w.resolved).length,
+    [warnings]
+  );
+
+  const activeNoticesCount = useMemo(
+    () =>
+      notices.filter((n) => {
+        if (!n.active) return false;
+        const expMs = timestampToMillis(n.expiresAt);
+        return expMs !== null && expMs > Date.now();
+      }).length,
+    [notices]
+  );
+
+  const pwChangedUsersCount = useMemo(
+    () => users.filter((u) => Boolean(u.lastPasswordChangedAt) || (u.passwordChangeCount || 0) > 0).length,
+    [users]
+  );
 
   const getUserCounts = (u: StaffUser) => {
     const ownerUid = u.role === 'principal' ? u.uid : u.principalId || '';
@@ -241,6 +311,45 @@ export function HiddenAdminPanel({
     };
   }, [isWebsiteOwner]);
 
+  const loadWarnings = async () => {
+    setLoadingWarnings(true);
+    try {
+      const list = await fetchAdminWarnings();
+      setWarnings(list);
+    } catch {
+      // Keep panel usable even if warnings read fails
+    } finally {
+      setLoadingWarnings(false);
+    }
+  };
+
+  const loadNotices = async () => {
+    setLoadingNotices(true);
+    try {
+      const list = await fetchAllAdminNotices();
+      setNotices(list);
+    } catch {
+      // Keep panel usable even if notices read fails
+    } finally {
+      setLoadingNotices(false);
+    }
+  };
+
+  const loadCrossAcademyActivity = async (userList?: StaffUser[]) => {
+    const source = userList && userList.length > 0 ? userList : users;
+    if (source.length === 0) return;
+    setLoadingActivity(true);
+    try {
+      const { logs, failedCount } = await fetchCrossAcademyAuditLogs(source, 40);
+      setActivityLogs(logs);
+      setActivityFailedShards(failedCount);
+    } catch {
+      setActivityFailedShards(1);
+    } finally {
+      setLoadingActivity(false);
+    }
+  };
+
   const loadUsers = async () => {
     setLoadingUsers(true);
     try {
@@ -248,11 +357,60 @@ export function HiddenAdminPanel({
       list.sort((a, b) => a.email.localeCompare(b.email));
       setUsers(list);
       onUsersUpdated(list);
+      void loadWarnings();
+      void loadNotices();
+      void loadCrossAcademyActivity(list);
     } catch (err) {
       setPanelError(err instanceof Error ? err.message : 'Users load nahi ho sake.');
     } finally {
       setLoadingUsers(false);
     }
+  };
+
+  const handleResolveWarning = async (warningId: string) => {
+    await resolveAdminWarning(warningId, currentUser.uid);
+    setWarnings((prev) =>
+      prev.map((w) =>
+        w.id === warningId ? { ...w, resolved: true, resolvedByUid: currentUser.uid } : w
+      )
+    );
+    flashMsg('Warning resolved mark ho gayi.');
+  };
+
+  const handleDeleteWarning = async (warningId: string) => {
+    await deleteAdminWarning(warningId);
+    setWarnings((prev) => prev.filter((w) => w.id !== warningId));
+    flashMsg('Warning delete ho gayi.');
+  };
+
+  const handleCreateNotice = async (params: {
+    targetType: AdminNoticeTargetType;
+    targetUser?: StaffUser | null;
+    title: string;
+    message: string;
+    severity: AdminNoticeSeverity;
+    durationDays: number;
+    allowDismiss: boolean;
+  }) => {
+    await createAdminNotice({ ...params, createdBy: currentUser });
+    await loadNotices();
+    flashMsg(
+      params.targetType === 'global'
+        ? `Global website notice publish ho gaya (${params.durationDays} din ke liye).`
+        : `Notice send ho gaya to ${params.targetUser?.email} (${params.durationDays} din).`
+    );
+  };
+
+  const handleToggleNoticeActive = async (noticeId: string, active: boolean) => {
+    await toggleAdminNoticeActive(noticeId, active);
+    setNotices((prev) => prev.map((n) => (n.id === noticeId ? { ...n, active } : n)));
+    flashMsg(active ? 'Notice dubara live kar diya gaya.' : 'Notice pause kar diya gaya.');
+  };
+
+  const handleDeleteNotice = async (noticeId: string) => {
+    await deleteAdminNotice(noticeId);
+    setNotices((prev) => prev.filter((n) => n.id !== noticeId));
+    flashMsg('Notice delete ho gaya.');
   };
 
   const handleSetupFirstPassword = async (e: React.FormEvent) => {
@@ -758,7 +916,81 @@ export function HiddenAdminPanel({
         </div>
       )}
 
-      {/* Optional Change Admin Panel Password Form */}
+      {/* Organized Admin Console Navigation Tabs */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-2 shadow-sm overflow-x-auto">
+        <div className="flex items-center gap-1.5 min-w-max">
+          {(
+            [
+              { id: 'users', label: 'Users', icon: Users, badge: users.length, badgeTone: 'slate' },
+              {
+                id: 'activity',
+                label: 'Activity',
+                icon: Activity,
+                badge: activityLogs.length,
+                badgeTone: 'blue',
+              },
+              {
+                id: 'warnings',
+                label: 'Warnings',
+                icon: ShieldAlert,
+                badge: unresolvedWarningsCount,
+                badgeTone: unresolvedWarningsCount > 0 ? 'red' : 'slate',
+              },
+              {
+                id: 'notices',
+                label: 'Notices',
+                icon: Bell,
+                badge: activeNoticesCount,
+                badgeTone: activeNoticesCount > 0 ? 'indigo' : 'slate',
+              },
+              { id: 'trash', label: 'Trash & Recovery', icon: Trash2, badge: 0, badgeTone: 'slate' },
+              { id: 'system', label: 'System & Shards', icon: Database, badge: 0, badgeTone: 'slate' },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = adminTab === tab.id;
+            const badgeClass =
+              tab.badgeTone === 'red'
+                ? 'bg-red-600 text-white'
+                : tab.badgeTone === 'indigo'
+                  ? 'bg-[#3d5af1] text-white'
+                  : tab.badgeTone === 'blue'
+                    ? 'bg-blue-100 text-blue-800'
+                    : active
+                      ? 'bg-white/20 text-white'
+                      : 'bg-slate-200 text-slate-700';
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setAdminTab(tab.id);
+                  if (tab.id === 'warnings' && warnings.length === 0) void loadWarnings();
+                  if (tab.id === 'notices' && notices.length === 0) void loadNotices();
+                  if (tab.id === 'activity' && activityLogs.length === 0) void loadCrossAcademyActivity();
+                }}
+                className={`inline-flex items-center gap-2 px-4 py-2.5 text-xs font-extrabold rounded-xl transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                {tab.label}
+                {tab.badge > 0 && (
+                  <span
+                    className={`px-1.5 py-0.5 text-[10px] font-bold rounded-full leading-none ${badgeClass}`}
+                  >
+                    {tab.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Optional Change Admin Panel Password Form (visible inside System or via header shortcut) */}
       {showChangePw && (
         <form
           onSubmit={handleChangeAdminPassword}
@@ -800,7 +1032,47 @@ export function HiddenAdminPanel({
         </form>
       )}
 
-      {/* Multi-Database Shard Router & Quota Failover Monitor */}
+      {/* TAB: ACTIVITY */}
+      {adminTab === 'activity' && (
+        <AdminActivityTab
+          logs={activityLogs}
+          users={users}
+          loading={loadingActivity}
+          failedShardCount={activityFailedShards}
+          initialUserFilter={activityUserFilter}
+          onClearInitialFilter={() => setActivityUserFilter('')}
+          onRefresh={() => void loadCrossAcademyActivity()}
+        />
+      )}
+
+      {/* TAB: WARNINGS */}
+      {adminTab === 'warnings' && (
+        <AdminWarningsTab
+          warnings={warnings}
+          loading={loadingWarnings}
+          onRefresh={() => void loadWarnings()}
+          onResolve={handleResolveWarning}
+          onDelete={handleDeleteWarning}
+        />
+      )}
+
+      {/* TAB: NOTICES */}
+      {adminTab === 'notices' && (
+        <AdminNoticesTab
+          users={users}
+          notices={notices}
+          loading={loadingNotices}
+          preselectedTargetUid={noticeTargetUid}
+          onClearPreselectedTarget={() => setNoticeTargetUid('')}
+          onRefresh={() => void loadNotices()}
+          onCreateNotice={handleCreateNotice}
+          onToggleActive={handleToggleNoticeActive}
+          onDelete={handleDeleteNotice}
+        />
+      )}
+
+      {/* TAB: SYSTEM & SHARDS */}
+      {adminTab === 'system' && (
       <div className="bg-white border border-slate-200 rounded-3xl p-5 shadow-sm space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -924,8 +1196,10 @@ export function HiddenAdminPanel({
           </div>
         )}
       </div>
+      )}
 
-      {/* All Academies Backup & 15-Day Deleted-Data Recovery Vault */}
+      {/* TAB: TRASH & RECOVERY VAULT */}
+      {adminTab === 'trash' && (
       <AdminRecoveryVault
         currentUser={currentUser}
         allUsers={users}
@@ -939,8 +1213,59 @@ export function HiddenAdminPanel({
           }
         }}
       />
+      )}
+
+      {/* TAB: USERS & ACCOUNTS */}
+      {adminTab === 'users' && (
+      <div className="space-y-5">
+      {/* Quick Toggle Bar for Create Account */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { id: 'all', label: `All (${users.length})` },
+              {
+                id: 'active',
+                label: `Active (${users.filter((u) => !isStaffAccountDeactivated(u) && !isStaffAccountExpired(u)).length})`,
+              },
+              {
+                id: 'expired',
+                label: `Expired (${users.filter((u) => isStaffAccountExpired(u)).length})`,
+              },
+              {
+                id: 'deactivated',
+                label: `Deactivated (${users.filter((u) => isStaffAccountDeactivated(u)).length})`,
+              },
+              { id: 'pw_changed', label: `Password Changed (${pwChangedUsersCount})` },
+            ] as const
+          ).map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setUserStatusFilter(f.id)}
+              className={`px-3 py-1.5 text-xs font-bold rounded-xl transition-colors ${
+                userStatusFilter === f.id
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowCreateUserForm((v) => !v)}
+          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white grad-method1 rounded-xl shadow-sm"
+        >
+          <UserPlus className="w-3.5 h-3.5" />
+          {showCreateUserForm ? 'Hide Create Form' : 'Create New Account'}
+        </button>
+      </div>
 
       {/* Create New Account with Days Limit */}
+      {showCreateUserForm && (
       <form
         onSubmit={handleCreateAccount}
         className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm space-y-5"
@@ -1167,6 +1492,7 @@ export function HiddenAdminPanel({
             : `Create Account (${newDays === 0 ? 'Unlimited' : `${newDays} Days`})`}
         </button>
       </form>
+      )}
 
       {/* Registered Academies & Users Management Table */}
       <div className="bg-white border border-slate-200 rounded-3xl overflow-hidden shadow-sm">
@@ -1208,6 +1534,7 @@ export function HiddenAdminPanel({
               <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
                 <th className="py-3 px-4">Registered Academy (Click for Records)</th>
                 <th className="py-3 px-3">User &amp; Email</th>
+                <th className="py-3 px-3">Login &amp; Password</th>
                 <th className="py-3 px-3">Records</th>
                 <th className="py-3 px-3">Status</th>
                 <th className="py-3 px-3">Days Left / Expiry</th>
@@ -1261,6 +1588,27 @@ export function HiddenAdminPanel({
                         </span>
                       </p>
                       <p className="text-[11px] font-mono-num text-slate-500">{u.email}</p>
+                    </td>
+                    <td className="py-3 px-3 text-[11px] space-y-1">
+                      <div className="text-slate-600">
+                        <span className="text-slate-400">Login:</span>{' '}
+                        {timestampToMillis(u.lastLoginAt)
+                          ? new Date(timestampToMillis(u.lastLoginAt)!).toLocaleDateString()
+                          : '—'}
+                      </div>
+                      {u.lastPasswordChangedAt || (u.passwordChangeCount && u.passwordChangeCount > 0) ? (
+                        <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-bold text-[10px]">
+                          <KeyRound className="w-3 h-3" />
+                          Changed {u.passwordChangeCount || 1}x
+                          {timestampToMillis(u.lastPasswordChangedAt) && (
+                            <span className="font-mono-num font-normal">
+                              ({new Date(timestampToMillis(u.lastPasswordChangedAt)!).toLocaleDateString()})
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="text-[10px] text-slate-400">No in-app change</div>
+                      )}
                     </td>
                     <td className="py-3 px-3 font-mono-num text-slate-700">
                       {isOwnerTenant ? (
@@ -1363,6 +1711,31 @@ export function HiddenAdminPanel({
                         <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                           <button
                             type="button"
+                            onClick={() => {
+                              setActivityUserFilter(u.email);
+                              setAdminTab('activity');
+                              if (activityLogs.length === 0) void loadCrossAcademyActivity();
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold bg-blue-50 text-blue-700 rounded-lg hover:bg-blue-100"
+                            title="Is user ki activity dekhein"
+                          >
+                            <Activity className="w-3 h-3" />
+                            Activity
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNoticeTargetUid(u.uid);
+                              setAdminTab('notices');
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold bg-indigo-50 text-[#3d5af1] rounded-lg hover:bg-indigo-100"
+                            title="Is user ko notice bhejein"
+                          >
+                            <Bell className="w-3 h-3" />
+                            Notice
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => handleExtendDays(u, 7)}
                             className="px-2 py-1 text-[11px] font-bold bg-indigo-50 text-[#3d5af1] rounded-lg hover:bg-indigo-100"
                           >
@@ -1443,8 +1816,11 @@ export function HiddenAdminPanel({
           </table>
         </div>
       </div>
+      </div>
+      )}
 
-      {/* Data Flow & Security Overview */}
+      {/* Data Flow & Security Overview (shown in System tab) */}
+      {adminTab === 'system' && (
       <div className="bg-slate-50 border border-slate-200 rounded-3xl p-6 space-y-2.5 text-xs text-slate-700 leading-relaxed">
         <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
           <ShieldCheck className="w-4 h-4 text-emerald-700" />
@@ -1460,6 +1836,7 @@ export function HiddenAdminPanel({
           • <strong>Hidden Admin Lock:</strong> Admin Panel ka password salted PBKDF2-SHA256 hash ki shakal mein encrypted store hota hai aur sirf Website Owner ko access hai.
         </p>
       </div>
+      )}
 
       {/* Academy Records, Results & PDF Backup Modal (strictly isolated per academy) */}
       {selectedAcademyUser && selectedAcademyData && (

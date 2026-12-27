@@ -220,7 +220,8 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'uid', 'principalId', 'databaseId', 'email', 'displayName', 'academyName', 'role', 'inviteId',
-          'assignedClassIds', 'accountActive', 'validityDays', 'expiresAt', 'createdAt', 'updatedAt'
+          'assignedClassIds', 'accountActive', 'validityDays', 'expiresAt',
+          'lastLoginAt', 'lastPasswordChangedAt', 'passwordChangeCount', 'createdAt', 'updatedAt'
         ]) &&
         data.uid == userId &&
         isValidId(data.uid) &&
@@ -236,8 +237,61 @@ service cloud.firestore {
         (!('accountActive' in data) || data.accountActive is bool) &&
         (!('validityDays' in data) || (data.validityDays is number && data.validityDays >= 0 && data.validityDays <= 3650)) &&
         (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp) &&
+        (!('lastLoginAt' in data) || data.lastLoginAt is timestamp) &&
+        (!('lastPasswordChangedAt' in data) || data.lastPasswordChangedAt is timestamp) &&
+        (!('passwordChangeCount' in data) || (data.passwordChangeCount is number && data.passwordChangeCount >= 0 && data.passwordChangeCount <= 10000)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidAdminWarning(data) {
+      return data.keys().hasAll([
+          'type', 'severity', 'title', 'detail', 'actorUid', 'actorEmail', 'actorName', 'resolved', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'type', 'severity', 'title', 'detail', 'actorUid', 'actorEmail', 'actorName',
+          'academyName', 'principalId', 'resolved', 'resolvedAt', 'resolvedByUid', 'createdAt'
+        ]) &&
+        data.type in ['password_change', 'blocked_access', 'delete_alert', 'security_warning', 'unauthorized_admin', 'system_warning'] &&
+        data.severity in ['info', 'warning', 'critical'] &&
+        isSafePlainText(data.title, 1, 100) &&
+        isSafePlainText(data.detail, 1, 400) &&
+        isValidId(data.actorUid) &&
+        data.actorEmail is string && data.actorEmail.size() <= 120 &&
+        isSafePlainText(data.actorName, 0, 100) &&
+        (!('academyName' in data) || isSafePlainText(data.academyName, 0, 120)) &&
+        (!('principalId' in data) || isValidId(data.principalId)) &&
+        data.resolved is bool &&
+        (!('resolvedAt' in data) || data.resolvedAt is timestamp) &&
+        (!('resolvedByUid' in data) || isValidId(data.resolvedByUid)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAdminNotice(data) {
+      return data.keys().hasAll([
+          'targetType', 'title', 'message', 'severity', 'durationDays', 'allowDismiss',
+          'active', 'createdByUid', 'createdByEmail', 'createdAt', 'expiresAt'
+        ]) &&
+        data.keys().hasOnly([
+          'targetType', 'targetUid', 'targetEmail', 'targetName', 'title', 'message',
+          'severity', 'durationDays', 'allowDismiss', 'active', 'createdByUid', 'createdByEmail',
+          'createdAt', 'expiresAt'
+        ]) &&
+        data.targetType in ['global', 'user'] &&
+        (data.targetType == 'global' || ('targetUid' in data && isValidId(data.targetUid))) &&
+        (!('targetUid' in data) || isValidId(data.targetUid)) &&
+        (!('targetEmail' in data) || (data.targetEmail is string && data.targetEmail.size() <= 120)) &&
+        (!('targetName' in data) || isSafePlainText(data.targetName, 0, 100)) &&
+        isSafePlainText(data.title, 1, 120) &&
+        isSafePlainText(data.message, 1, 600) &&
+        data.severity in ['info', 'warning', 'urgent'] &&
+        data.durationDays is number && data.durationDays >= 1 && data.durationDays <= 365 &&
+        data.allowDismiss is bool &&
+        data.active is bool &&
+        isValidId(data.createdByUid) &&
+        data.createdByEmail is string && data.createdByEmail.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.expiresAt is timestamp;
     }
 
     function isValidTeacherInvite(data) {
@@ -569,7 +623,14 @@ service cloud.firestore {
                 isValidInviteForCurrentUser(incoming().inviteId, incoming().assignedClassIds, incoming())) ||
               (incoming().role == 'pending' && incoming().assignedClassIds.size() == 0 &&
                 incoming().principalId == userId &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'principalId', 'assignedClassIds', 'updatedAt']))
+                incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'principalId', 'assignedClassIds', 'updatedAt'])) ||
+              (incoming().diff(existing()).affectedKeys().hasOnly(['lastLoginAt', 'updatedAt']) &&
+                incoming().lastLoginAt == request.time) ||
+              (incoming().diff(existing()).affectedKeys().hasOnly(['lastPasswordChangedAt', 'passwordChangeCount', 'updatedAt']) &&
+                incoming().lastPasswordChangedAt == request.time &&
+                (!('passwordChangeCount' in existing())
+                  ? incoming().passwordChangeCount == 1
+                  : incoming().passwordChangeCount == existing().passwordChangeCount + 1))
             )
           )
         );
@@ -820,6 +881,64 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isValidId(backupId) && isValidId(studentId) && isWebsiteOwner();
       }
+    }
+
+    // 8. Admin Security & Activity Warnings (Owner-only inbox; signed-in users can append own alerts)
+    match /adminWarnings/{warningId} {
+      allow get: if isValidId(warningId) && isWebsiteOwner();
+      allow list: if isWebsiteOwner();
+
+      allow create: if isValidId(warningId) &&
+        isSignedIn() &&
+        isValidAdminWarning(incoming()) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().resolved == false &&
+        !('resolvedAt' in incoming()) &&
+        !('resolvedByUid' in incoming()) &&
+        incoming().createdAt == request.time;
+
+      allow update: if isValidId(warningId) &&
+        isWebsiteOwner() &&
+        isValidAdminWarning(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().actorUid == existing().actorUid &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['resolved', 'resolvedAt', 'resolvedByUid']);
+
+      allow delete: if isValidId(warningId) && isWebsiteOwner();
+    }
+
+    // 9. Admin Time-Limited Notices (Global website banner or targeted single-user notice)
+    match /adminNotices/{noticeId} {
+      allow get: if isValidId(noticeId) && isSignedIn() && (
+        isWebsiteOwner() ||
+        resource == null ||
+        resource.data.targetType == 'global' ||
+        resource.data.targetUid == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isWebsiteOwner() ||
+        resource.data.targetType == 'global' ||
+        resource.data.targetUid == request.auth.uid
+      );
+
+      allow create: if isValidId(noticeId) &&
+        isWebsiteOwner() &&
+        isValidAdminNotice(incoming()) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().expiresAt > request.time &&
+        incoming().expiresAt <= request.time + duration.value(366, 'd');
+
+      allow update: if isValidId(noticeId) &&
+        isWebsiteOwner() &&
+        isValidAdminNotice(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'active', 'title', 'message', 'severity', 'durationDays', 'allowDismiss', 'expiresAt'
+        ]);
+
+      allow delete: if isValidId(noticeId) && isWebsiteOwner();
     }
   }
 }

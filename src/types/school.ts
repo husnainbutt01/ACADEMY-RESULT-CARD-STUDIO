@@ -49,6 +49,9 @@ export interface StaffUser {
   accountActive?: boolean;
   validityDays?: number;
   expiresAt?: Timestamp | null;
+  lastLoginAt?: Timestamp;
+  lastPasswordChangedAt?: Timestamp;
+  passwordChangeCount?: number;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -249,3 +252,50 @@ export interface DailySnapshotRecord {
   createdAt?: Timestamp;
 }
 
+export type AdminWarningType =
+  | 'password_change'
+  | 'blocked_access'
+  | 'delete_alert'
+  | 'security_warning'
+  | 'unauthorized_admin'
+  | 'system_warning';
+
+export type AdminWarningSeverity = 'info' | 'warning' | 'critical';
+
+export interface AdminWarningRecord {
+  id: string;
+  type: AdminWarningType;
+  severity: AdminWarningSeverity;
+  title: string;
+  detail: string;
+  actorUid: string;
+  actorEmail: string;
+  actorName: string;
+  academyName?: string;
+  principalId?: string;
+  resolved: boolean;
+  resolvedAt?: Timestamp;
+  resolvedByUid?: string;
+  createdAt?: Timestamp;
+}
+
+export type AdminNoticeTargetType = 'global' | 'user';
+export type AdminNoticeSeverity = 'info' | 'warning' | 'urgent';
+
+export interface AdminNoticeRecord {
+  id: string;
+  targetType: AdminNoticeTargetType;
+  targetUid?: string;
+  targetEmail?: string;
+  targetName?: string;
+  title: string;
+  message: string;
+  severity: AdminNoticeSeverity;
+  durationDays: number;
+  allowDismiss: boolean;
+  active: boolean;
+  createdByUid: string;
+  createdByEmail: string;
+  createdAt?: Timestamp;
+  expiresAt?: Timestamp;
+}

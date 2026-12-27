@@ -1,10 +1,13 @@
 import {
   ArrowLeft,
+  Building2,
   Check,
+  ChevronRight,
   CloudUpload,
   Database,
   Download,
   History,
+  KeyRound,
   Lock,
   Palette,
   PenTool,
@@ -22,14 +25,20 @@ import {
   WifiOff,
   Zap,
 } from 'lucide-react';
-import { useEffect, useState, type ChangeEvent } from 'react';
-import { DEFAULT_CREST_PATH } from '../firebase';
+import {
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  updatePassword,
+} from 'firebase/auth';
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { DEFAULT_CREST_PATH, auth } from '../firebase';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
   DAILY_SNAPSHOT_KEEP_COUNT,
   createDailyCloudSnapshot,
   deleteDailySnapshot,
   getEffectivePrincipalId,
+  recordPasswordChanged,
   restoreFromDailySnapshot,
   subscribeDailySnapshots,
 } from '../services/schoolService';
@@ -99,6 +108,9 @@ export function AccountSettingsPanel({
   onOpenAdminPanel,
 }: AccountSettingsPanelProps) {
   const isOnline = useOnlineStatus();
+  const [activeSection, setActiveSection] = useState<
+    'hub' | 'school' | 'design' | 'signatures' | 'grading' | 'backup' | 'security'
+  >('hub');
   const [offlineMsg, setOfflineMsg] = useState('');
   const [applyingPassAll, setApplyingPassAll] = useState(false);
   const [passAllMsg, setPassAllMsg] = useState('');
@@ -439,16 +451,109 @@ export function AccountSettingsPanel({
 
   const previewLogo = form.logoDataUrl || DEFAULT_CREST_PATH;
 
+  const sectionCards = [
+    {
+      id: 'school' as const,
+      title: 'Academy Profile & Logo',
+      subtitle: 'School ka naam, logo, address, phone, report title aur session set karein.',
+      badge: form.schoolName?.trim() || 'Setup School',
+      icon: Building2,
+      gradient: 'bg-gradient-to-br from-[#3b82f6] to-[#1d4ed8]',
+      shadow: 'shadow-[0_14px_30px_-14px_rgba(37,99,235,0.55)]',
+      activeChip: 'bg-[#2563eb] text-white border-[#2563eb]',
+    },
+    {
+      id: 'design' as const,
+      title: 'Card Theme & Preview',
+      subtitle: 'Result card ka color theme chunein aur live branding preview dekhein.',
+      badge: resolveCardTheme(form.cardTheme).label,
+      icon: Palette,
+      gradient: 'bg-gradient-to-br from-[#9333ea] to-[#6d28d9]',
+      shadow: 'shadow-[0_14px_30px_-14px_rgba(124,58,237,0.55)]',
+      activeChip: 'bg-[#7c3aed] text-white border-[#7c3aed]',
+    },
+    {
+      id: 'signatures' as const,
+      title: 'Signatures & School Stamp',
+      subtitle: 'Principal signature aur official school stamp upload ya hide/show karein.',
+      badge:
+        [form.principalSignatureDataUrl, form.teacherSignatureDataUrl, form.schoolStampDataUrl].filter(
+          Boolean
+        ).length + ' Uploaded',
+      icon: PenTool,
+      gradient: 'bg-gradient-to-br from-[#10b981] to-[#047857]',
+      shadow: 'shadow-[0_14px_30px_-14px_rgba(5,150,105,0.55)]',
+      activeChip: 'bg-[#059669] text-white border-[#059669]',
+    },
+    {
+      id: 'grading' as const,
+      title: 'Grading & Passing Rules',
+      subtitle: 'Passing %, Fail / Supply label aur A+ to F grade scale customize karein.',
+      badge: `${Math.min(90, Math.max(1, Math.round(Number(form.passingPercentage) || 33)))}% Pass`,
+      icon: SlidersHorizontal,
+      gradient: 'bg-gradient-to-br from-[#ff9800] to-[#ea580c]',
+      shadow: 'shadow-[0_14px_30px_-14px_rgba(234,88,12,0.55)]',
+      activeChip: 'bg-[#ea580c] text-white border-[#ea580c]',
+    },
+    {
+      id: 'backup' as const,
+      title: 'Backup & Offline Sync',
+      subtitle: 'App install, offline cache, device backup aur daily 24h cloud snapshots.',
+      badge: isPrincipal
+        ? `${snapshots.length} Snapshot${snapshots.length === 1 ? '' : 's'}`
+        : isOnline
+          ? 'Online Sync'
+          : 'Offline',
+      icon: Database,
+      gradient: 'bg-gradient-to-br from-[#06b6d4] to-[#0369a1]',
+      shadow: 'shadow-[0_14px_30px_-14px_rgba(2,132,199,0.55)]',
+      activeChip: 'bg-[#0284c7] text-white border-[#0284c7]',
+    },
+    {
+      id: 'security' as const,
+      title: 'Account & Password',
+      subtitle: 'Apna role/profile dekhein, login password update karein aur console access.',
+      badge: isPrincipal ? 'Principal' : 'Teacher',
+      icon: KeyRound,
+      gradient: 'bg-gradient-to-br from-[#f43f5e] to-[#be123c]',
+      shadow: 'shadow-[0_14px_30px_-14px_rgba(225,29,72,0.55)]',
+      activeChip: 'bg-[#e11d48] text-white border-[#e11d48]',
+    },
+  ];
+
+  const activeMeta = sectionCards.find((s) => s.id === activeSection) || null;
+  const showSaveInHeader =
+    isPrincipal &&
+    (activeSection === 'school' ||
+      activeSection === 'design' ||
+      activeSection === 'signatures' ||
+      activeSection === 'grading');
+
   return (
-    <div className="space-y-6">
-      {/* Vibrant Coral-Red Header Banner matching Dashboard Card 6 */}
-      <div className="grad-settings relative overflow-hidden rounded-2xl p-6 text-white shadow-[0_12px_30px_-12px_rgba(235,30,30,0.5)] flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-6 animate-view-in">
+      {/* Vibrant Dynamic Header Banner */}
+      <div
+        className={`relative overflow-hidden rounded-2xl p-6 text-white flex flex-wrap items-center justify-between gap-4 transition-all ${
+          activeMeta
+            ? `${activeMeta.gradient} ${activeMeta.shadow}`
+            : 'grad-settings shadow-[0_12px_30px_-12px_rgba(235,30,30,0.5)]'
+        }`}
+      >
         <div
           aria-hidden="true"
           className="pointer-events-none absolute right-0 top-0 bottom-0 w-1/2 bg-gradient-to-bl from-white/15 to-transparent"
         />
         <div className="relative z-10 flex items-center gap-3.5">
-          {onBackToDashboard && (
+          {activeSection !== 'hub' ? (
+            <button
+              type="button"
+              onClick={() => setActiveSection('hub')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-white/25 hover:bg-white/35 rounded-xl transition-colors"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              All Settings
+            </button>
+          ) : onBackToDashboard ? (
             <button
               type="button"
               onClick={onBackToDashboard}
@@ -457,29 +562,133 @@ export function AccountSettingsPanel({
               <ArrowLeft className="w-4 h-4" />
               Dashboard
             </button>
-          )}
+          ) : null}
           <div>
             <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight">
-              Account Settings
+              {activeMeta ? activeMeta.title : 'Account Settings'}
             </h2>
             <p className="text-xs sm:text-sm text-white/90">
-              School ka naam, address, contact, logo header aur offline backup settings update karein.
+              {activeMeta
+                ? activeMeta.subtitle
+                : 'Apni zaroorat ka section box select karein — har setting alag aur saaf tartib mein.'}
             </p>
           </div>
         </div>
-        {isPrincipal && (
+        {showSaveInHeader && (
           <button
             type="button"
             onClick={handleSave}
             disabled={saving}
-            className="relative z-10 inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-red-700 bg-white hover:bg-red-50 rounded-xl shadow-sm transition-colors whitespace-nowrap shrink-0"
+            className="relative z-10 inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-slate-900 bg-white hover:bg-slate-50 rounded-xl shadow-sm transition-colors whitespace-nowrap shrink-0"
           >
-            {savedMsg ? <Check className="w-4 h-4" /> : <Save className="w-4 h-4" />}
+            {savedMsg ? <Check className="w-4 h-4 text-emerald-600" /> : <Save className="w-4 h-4" />}
             {saving ? 'Saving...' : savedMsg || 'Save Settings'}
           </button>
         )}
       </div>
 
+      {/* HUB VIEW: Colorful Section Boxes Grid */}
+      {activeSection === 'hub' && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {sectionCards.map((card) => {
+              const Icon = card.icon;
+              return (
+                <button
+                  key={card.id}
+                  type="button"
+                  onClick={() => setActiveSection(card.id)}
+                  className={`group relative overflow-hidden rounded-3xl p-6 text-left text-white transition-all duration-200 hover:-translate-y-1 active:translate-y-0 ${card.gradient} ${card.shadow}`}
+                >
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -right-6 -bottom-6 w-28 h-28 rounded-full bg-white/10 group-hover:scale-125 transition-transform duration-300"
+                  />
+                  <div className="relative z-10 flex flex-col h-full justify-between gap-5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="w-12 h-12 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center shrink-0">
+                        <Icon className="w-6 h-6 text-white" />
+                      </div>
+                      <span className="px-2.5 py-1 text-[10px] font-extrabold bg-white/20 rounded-full text-white max-w-[140px] truncate">
+                        {card.badge}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <h3 className="text-lg font-extrabold tracking-tight leading-snug">
+                        {card.title}
+                      </h3>
+                      <p className="text-xs text-white/90 leading-relaxed">
+                        {card.subtitle}
+                      </p>
+                    </div>
+
+                    <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-white/95 pt-1">
+                      Open Section
+                      <ChevronRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {onOpenAdminPanel && (
+            <div className="bg-slate-900 text-white rounded-2xl px-5 py-4 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                  <Lock className="w-4 h-4 text-emerald-400" />
+                </div>
+                <div>
+                  <p className="text-xs font-extrabold">Website Owner Admin Console</p>
+                  <p className="text-[11px] text-slate-300">
+                    Password-protected master panel — sirf website owner ke liye (Ctrl + Shift + A).
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenAdminPanel}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-slate-900 bg-white hover:bg-slate-100 rounded-xl transition-colors whitespace-nowrap shrink-0"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                Open Console
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Quick Colorful Section Switcher Strip (shown when inside any section) */}
+      {activeSection !== 'hub' && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-2 shadow-xs overflow-x-auto">
+          <div className="flex items-center gap-1.5 min-w-max">
+            {sectionCards.map((card) => {
+              const Icon = card.icon;
+              const selected = activeSection === card.id;
+              return (
+                <button
+                  key={card.id}
+                  type="button"
+                  onClick={() => setActiveSection(card.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
+                    selected
+                      ? card.activeChip
+                      : 'bg-slate-50 text-slate-600 border-transparent hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {card.title.split(' ')[0]}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* SECTION: BACKUP & OFFLINE SYNC */}
+      {activeSection === 'backup' && (
+      <div className="space-y-5">
       {/* Offline Support, App Install & Backup Card */}
       <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
@@ -771,7 +980,12 @@ export function AccountSettingsPanel({
           )}
         </div>
       )}
+      </div>
+      )}
 
+      {/* SECTION: ACCOUNT & PASSWORD (Profile Card) */}
+      {activeSection === 'security' && (
+      <div className="space-y-5">
       {/* Staff Account Card */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div className="flex items-center gap-4">
@@ -802,6 +1016,41 @@ export function AccountSettingsPanel({
         </div>
       </div>
 
+      {/* Account Login Password Change (Updates Firebase Auth & alerts admin audit log) */}
+      <ChangeAccountPasswordCard staffUser={staffUser} />
+
+      {/* Discreet Website-Owner-only Admin Access Console Trigger (Password-Protected) */}
+      {onOpenAdminPanel && (
+        <div className="bg-slate-50 border border-slate-200/80 rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
+              <Lock className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-xs font-bold text-slate-900">
+                Website Owner Admin Console
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Password-protected master console — sirf website owner ke liye (Shortcut: Ctrl + Shift + A).
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenAdminPanel}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            Open Console
+          </button>
+        </div>
+      )}
+      </div>
+      )}
+
+      {/* SECTION: CARD THEME & PREVIEW */}
+      {activeSection === 'design' && (
+      <div className="space-y-5">
       {/* Live Paper Header, Theme & Signatures Preview */}
       {(() => {
         const activeTheme = resolveCardTheme(form.cardTheme);
@@ -1016,7 +1265,12 @@ export function AccountSettingsPanel({
           </div>
         </div>
       </div>
+      </div>
+      )}
 
+      {/* SECTION: GRADING & PASSING RULES */}
+      {activeSection === 'grading' && (
+      <>
       {/* Academy Passing Marks %, Fail/Supply Label & Grading Scale Rules */}
       {(() => {
         const currentScale = form.gradingScale || [];
@@ -1281,8 +1535,11 @@ export function AccountSettingsPanel({
           </div>
         );
       })()}
+      </>
+      )}
 
-      {/* Digital Signatures & School Stamp Uploads */}
+      {/* SECTION: SIGNATURES & SCHOOL STAMP */}
+      {activeSection === 'signatures' && (
       <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
           <div className="flex items-center gap-3">
@@ -1452,8 +1709,10 @@ export function AccountSettingsPanel({
           })}
         </div>
       </div>
+      )}
 
-      {/* School / Academy Settings Form */}
+      {/* SECTION: ACADEMY PROFILE & LOGO */}
+      {activeSection === 'school' && (
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
           <div>
@@ -1632,33 +1891,160 @@ export function AccountSettingsPanel({
           </div>
         </div>
       </div>
-
-      {/* Discreet Website-Owner-only Admin Access Console Trigger (Password-Protected) */}
-      {onOpenAdminPanel && (
-        <div className="bg-slate-50 border border-slate-200/80 rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
-              <Lock className="w-4 h-4" />
-            </div>
-            <div>
-              <p className="text-xs font-bold text-slate-900">
-                Website Owner Admin Console
-              </p>
-              <p className="text-[11px] text-slate-500">
-                Password-protected master console — sirf website owner ke liye (Shortcut: Ctrl + Shift + A).
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenAdminPanel}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            <Lock className="w-3.5 h-3.5" />
-            Open Console
-          </button>
-        </div>
       )}
     </div>
   );
 }
+
+function ChangeAccountPasswordCard({ staffUser }: { staffUser: StaffUser }) {
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  const fbUser = auth.currentUser;
+  const hasPasswordProvider = Boolean(
+    fbUser?.providerData.some((p) => p.providerId === 'password')
+  );
+
+  if (!hasPasswordProvider) return null;
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    if (!fbUser || !fbUser.email) {
+      setErrorMsg('Please sign in again to change your password.');
+      return;
+    }
+    if (newPassword.length < 6) {
+      setErrorMsg('Naya password kam az kam 6 characters ka hona chahiye.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setErrorMsg('Naya password aur confirm password match nahi kar rahe.');
+      return;
+    }
+    if (currentPassword === newPassword) {
+      setErrorMsg('Naya password purane password se alag hona chahiye.');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const cred = EmailAuthProvider.credential(fbUser.email, currentPassword);
+      await reauthenticateWithCredential(fbUser, cred);
+      await updatePassword(fbUser, newPassword);
+      await recordPasswordChanged(staffUser);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setSuccessMsg('Aap ka login password successfully update ho gaya hai.');
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+        setErrorMsg('Current password ghalat hai. Dobara check karein.');
+      } else if (code === 'auth/weak-password') {
+        setErrorMsg('Password weak hai. Kam az kam 6 characters aur numbers use karein.');
+      } else if (code === 'auth/requires-recent-login') {
+        setErrorMsg('Security ke liye dubara login kar ke password change karein.');
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Password update nahi ho saka.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form
+      onSubmit={handleSubmit}
+      className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4"
+    >
+      <div className="flex items-center gap-3">
+        <div className="w-9 h-9 rounded-lg bg-indigo-50 border border-indigo-200 text-[#3d5af1] flex items-center justify-center shrink-0">
+          <KeyRound className="w-4 h-4" />
+        </div>
+        <div>
+          <h3 className="text-sm font-bold text-slate-900">Change Account Password</h3>
+          <p className="text-xs text-slate-500">
+            Apna login password securely update karein (audit log mein time record hota hai).
+          </p>
+        </div>
+      </div>
+
+      {errorMsg && (
+        <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs font-semibold text-red-700">
+          {errorMsg}
+        </div>
+      )}
+      {successMsg && (
+        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs font-semibold text-emerald-700 flex items-center gap-2">
+          <Check className="w-4 h-4 shrink-0" />
+          {successMsg}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div>
+          <label className="block text-xs font-medium text-slate-700 mb-1">
+            Current Password
+          </label>
+          <input
+            type="password"
+            required
+            autoComplete="current-password"
+            value={currentPassword}
+            onChange={(e) => setCurrentPassword(e.target.value)}
+            placeholder="Existing password"
+            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+          />
+        </div>
+        <div>
+          <label className="block text-xs font-medium text-slate-700 mb-1">
+            New Password
+          </label>
+          <input
+            type="password"
+            required
+            minLength={6}
+            autoComplete="new-password"
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            placeholder="Min 6 characters"
+            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+          />
+        </div>
+        <div>
+          <label className="block text-xs font-medium text-slate-700 mb-1">
+            Confirm New Password
+          </label>
+          <input
+            type="password"
+            required
+            minLength={6}
+            autoComplete="new-password"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            placeholder="Re-enter new password"
+            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+          />
+        </div>
+      </div>
+
+      <div className="flex justify-end">
+        <button
+          type="submit"
+          disabled={busy}
+          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors disabled:opacity-50"
+        >
+          <KeyRound className="w-3.5 h-3.5" />
+          {busy ? 'Updating...' : 'Update Password'}
+        </button>
+      </div>
+    </form>
+  );
+}
+

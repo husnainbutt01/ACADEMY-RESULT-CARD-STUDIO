@@ -49,6 +49,12 @@ import {
 import type {
   ActivityCategory,
   AdminLockDoc,
+  AdminNoticeRecord,
+  AdminNoticeSeverity,
+  AdminNoticeTargetType,
+  AdminWarningRecord,
+  AdminWarningSeverity,
+  AdminWarningType,
   AuditLogEntry,
   DailySnapshotRecord,
   DeletedBackupEntityType,
@@ -1264,6 +1270,20 @@ export async function deleteClass(
               }),
             ];
             void commitOpsInBatches(primaryDb, archiveOps).catch(() => {});
+
+            if (!isWebsiteOwnerEmail(auth.currentUser.email || '')) {
+              recordAdminWarning({
+                type: 'delete_alert',
+                severity: 'warning',
+                title: 'Class Deleted',
+                detail: `${label} was deleted by ${auth.currentUser.email || auth.currentUser.uid}. Backup saved in Trash.`,
+                actorUid: auth.currentUser.uid,
+                actorEmail: auth.currentUser.email || '',
+                actorName: auth.currentUser.displayName || '',
+                academyName: context?.academyName,
+                principalId: safePrincipalId,
+              });
+            }
           }
 
           // 2. Delete original class & students (non-blocking into IndexedDB cache)
@@ -2130,6 +2150,20 @@ export async function deleteStaffUserRecord(
         expiresAt: getBackupExpiryTimestamp(),
         payload: stripFirestoreValuesForArchive({ ...uData, uid: safeUid }),
       });
+
+      if (!isWebsiteOwnerEmail(auth.currentUser.email || '')) {
+        recordAdminWarning({
+          type: 'delete_alert',
+          severity: 'critical',
+          title: 'Account Record Deleted',
+          detail: `Account ${uName} (${uEmail}) [${uRole}] was deleted by ${auth.currentUser.email || auth.currentUser.uid}.`,
+          actorUid: auth.currentUser.uid,
+          actorEmail: auth.currentUser.email || '',
+          actorName: auth.currentUser.displayName || '',
+          academyName,
+          principalId: ownerPrincipalId,
+        });
+      }
     }
     await deleteDoc(userRef);
   } catch (error) {
@@ -3349,5 +3383,425 @@ export async function deleteDailySnapshot(
     // Ignore
   }
 }
+
+// ============================================================================
+// Admin Monitoring: Login Tracking, Password Change Alerts, Warnings & Notices
+// ============================================================================
+
+const LAST_LOGIN_PING_PREFIX = 'rs_login_ping_';
+
+export async function recordLastLoginAt(staffUser: StaffUser | null | undefined): Promise<void> {
+  if (!staffUser?.uid || !auth.currentUser || auth.currentUser.uid !== staffUser.uid) return;
+  if (!navigator.onLine) return;
+  if (isStaffAccountDeactivated(staffUser) || isStaffAccountExpired(staffUser)) return;
+  const sessionKey = `${LAST_LOGIN_PING_PREFIX}${staffUser.uid}`;
+  try {
+    if (sessionStorage.getItem(sessionKey) === '1') return;
+    sessionStorage.setItem(sessionKey, '1');
+  } catch {
+    // Proceed even if sessionStorage is unavailable
+  }
+  try {
+    await updateDoc(doc(primaryDb, 'users', sanitizeId(staffUser.uid)), {
+      lastLoginAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    try {
+      sessionStorage.removeItem(sessionKey);
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+export async function recordPasswordChanged(
+  staffUser: StaffUser
+): Promise<{ lastPasswordChangedAt: Timestamp; passwordChangeCount: number }> {
+  if (!staffUser?.uid || !auth.currentUser || auth.currentUser.uid !== staffUser.uid) {
+    throw new Error('Authentication session mismatch.');
+  }
+  const safeUid = sanitizeId(staffUser.uid);
+  const userRef = doc(primaryDb, 'users', safeUid);
+  const currentSnap = await getDoc(userRef);
+  const currentData = currentSnap.exists() ? (currentSnap.data() as Record<string, unknown>) : {};
+  const prevCount =
+    typeof currentData.passwordChangeCount === 'number' && Number.isFinite(currentData.passwordChangeCount)
+      ? Math.max(0, Math.floor(currentData.passwordChangeCount))
+      : 0;
+  const nextCount = Math.min(10000, prevCount + 1);
+
+  await updateDoc(userRef, {
+    lastPasswordChangedAt: serverTimestamp(),
+    passwordChangeCount: nextCount,
+    updatedAt: serverTimestamp(),
+  });
+
+  recordAuditLog(staffUser, {
+    category: 'user',
+    action: 'Password Changed',
+    detail: `${staffUser.displayName || staffUser.email} changed their account password in-app (total changes: ${nextCount}).`,
+  });
+
+  recordAdminWarning({
+    type: 'password_change',
+    severity: 'warning',
+    title: 'User Changed Password',
+    detail: `${staffUser.displayName || staffUser.email} (${staffUser.role}) changed their login password in-app (Change #${nextCount}).`,
+    actorUid: safeUid,
+    actorEmail: staffUser.email,
+    actorName: staffUser.displayName || '',
+    academyName: staffUser.academyName,
+    principalId: getEffectivePrincipalId(staffUser) || safeUid,
+  });
+
+  return {
+    lastPasswordChangedAt: Timestamp.now(),
+    passwordChangeCount: nextCount,
+  };
+}
+
+export function recordAdminWarning(input: {
+  type: AdminWarningType;
+  severity: AdminWarningSeverity;
+  title: string;
+  detail: string;
+  actorUid: string;
+  actorEmail: string;
+  actorName: string;
+  academyName?: string;
+  principalId?: string;
+}): void {
+  if (!auth.currentUser || auth.currentUser.uid !== input.actorUid) return;
+  if (!navigator.onLine) return;
+
+  const warningId = sanitizeId(
+    `warn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+  );
+  const safeActorUid = sanitizeId(input.actorUid);
+  const payload: Record<string, unknown> = {
+    type: input.type,
+    severity: input.severity,
+    title: sanitizeAuditText(input.title, 100, 'Security Alert'),
+    detail: sanitizeAuditText(input.detail, 400, 'Activity alert recorded'),
+    actorUid: safeActorUid,
+    actorEmail: sanitizeEmail(input.actorEmail || '', 120),
+    actorName: sanitizeAuditText(input.actorName || '', 100, ''),
+    resolved: false,
+    createdAt: serverTimestamp(),
+  };
+  if (input.academyName?.trim()) {
+    payload.academyName = sanitizeAuditText(input.academyName, 120, '');
+  }
+  if (input.principalId?.trim()) {
+    payload.principalId = sanitizeId(input.principalId);
+  }
+
+  dispatchBackgroundWrite(
+    () => setDoc(doc(primaryDb, 'adminWarnings', warningId), payload),
+    OperationType.CREATE,
+    `adminWarnings/${warningId}`
+  );
+}
+
+export async function fetchAdminWarnings(maxItems = 150): Promise<AdminWarningRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(primaryDb, 'adminWarnings'), limit(maxItems)));
+    return snap.docs
+      .map((d) => {
+        const raw = (d.data() || {}) as Record<string, unknown>;
+        return {
+          id: d.id,
+          type: (raw.type as AdminWarningType) || 'security_warning',
+          severity: (raw.severity as AdminWarningSeverity) || 'warning',
+          title: sanitizeText(raw.title, 100) || 'Warning',
+          detail: sanitizeText(raw.detail, 400) || '',
+          actorUid: sanitizeId(String(raw.actorUid || '')),
+          actorEmail: sanitizeEmail(String(raw.actorEmail || ''), 120),
+          actorName: sanitizeText(raw.actorName, 100) || '',
+          academyName: typeof raw.academyName === 'string' ? sanitizeText(raw.academyName, 120) : undefined,
+          principalId: typeof raw.principalId === 'string' ? sanitizeId(raw.principalId) : undefined,
+          resolved: Boolean(raw.resolved),
+          resolvedAt: raw.resolvedAt instanceof Timestamp ? raw.resolvedAt : undefined,
+          resolvedByUid: typeof raw.resolvedByUid === 'string' ? sanitizeId(raw.resolvedByUid) : undefined,
+          createdAt: raw.createdAt instanceof Timestamp ? raw.createdAt : undefined,
+        } satisfies AdminWarningRecord;
+      })
+      .sort((a, b) => (timestampToMillis(b.createdAt) || 0) - (timestampToMillis(a.createdAt) || 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'adminWarnings');
+  }
+}
+
+export async function resolveAdminWarning(warningId: string, resolverUid: string): Promise<void> {
+  const safeId = sanitizeId(warningId);
+  try {
+    await updateDoc(doc(primaryDb, 'adminWarnings', safeId), {
+      resolved: true,
+      resolvedAt: serverTimestamp(),
+      resolvedByUid: sanitizeId(resolverUid),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `adminWarnings/${safeId}`);
+  }
+}
+
+export async function deleteAdminWarning(warningId: string): Promise<void> {
+  const safeId = sanitizeId(warningId);
+  try {
+    await deleteDoc(doc(primaryDb, 'adminWarnings', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `adminWarnings/${safeId}`);
+  }
+}
+
+export async function createAdminNotice(params: {
+  targetType: AdminNoticeTargetType;
+  targetUser?: StaffUser | null;
+  title: string;
+  message: string;
+  severity: AdminNoticeSeverity;
+  durationDays: number;
+  allowDismiss: boolean;
+  createdBy: StaffUser;
+}): Promise<string> {
+  const safeDays = Math.max(1, Math.min(365, Math.floor(params.durationDays || 1)));
+  if (params.targetType === 'user' && !params.targetUser?.uid) {
+    throw new Error('Specific user notice ke liye user select karein.');
+  }
+  const noticeId = sanitizeId(
+    `ntc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+  );
+  const expiresAt = Timestamp.fromMillis(Date.now() + safeDays * 24 * 60 * 60 * 1000);
+  const payload: Record<string, unknown> = {
+    targetType: params.targetType,
+    title: sanitizeAuditText(params.title, 120, 'Important Notice'),
+    message: sanitizeAuditText(params.message, 600, ''),
+    severity: params.severity,
+    durationDays: safeDays,
+    allowDismiss: Boolean(params.allowDismiss),
+    active: true,
+    createdByUid: sanitizeId(params.createdBy.uid),
+    createdByEmail: sanitizeEmail(params.createdBy.email || '', 120),
+    createdAt: serverTimestamp(),
+    expiresAt,
+  };
+  if (params.targetType === 'user' && params.targetUser) {
+    payload.targetUid = sanitizeId(params.targetUser.uid);
+    payload.targetEmail = sanitizeEmail(params.targetUser.email || '', 120);
+    payload.targetName = sanitizeAuditText(
+      params.targetUser.displayName || params.targetUser.academyName || params.targetUser.email,
+      100,
+      'User'
+    );
+  }
+  try {
+    await setDoc(doc(primaryDb, 'adminNotices', noticeId), payload);
+    return noticeId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `adminNotices/${noticeId}`);
+  }
+}
+
+function parseAdminNoticeDoc(id: string, raw: Record<string, unknown>): AdminNoticeRecord {
+  const targetType: AdminNoticeTargetType = raw.targetType === 'user' ? 'user' : 'global';
+  const severity: AdminNoticeSeverity =
+    raw.severity === 'warning' || raw.severity === 'urgent' ? raw.severity : 'info';
+  return {
+    id,
+    targetType,
+    targetUid: typeof raw.targetUid === 'string' ? sanitizeId(raw.targetUid) : undefined,
+    targetEmail: typeof raw.targetEmail === 'string' ? sanitizeEmail(raw.targetEmail, 120) : undefined,
+    targetName: typeof raw.targetName === 'string' ? sanitizeText(raw.targetName, 100) : undefined,
+    title: sanitizeText(raw.title, 120) || 'Notice',
+    message: sanitizeText(raw.message, 600) || '',
+    severity,
+    durationDays: typeof raw.durationDays === 'number' ? raw.durationDays : 1,
+    allowDismiss: raw.allowDismiss !== false,
+    active: raw.active !== false,
+    createdByUid: sanitizeId(String(raw.createdByUid || '')),
+    createdByEmail: sanitizeEmail(String(raw.createdByEmail || ''), 120),
+    createdAt: raw.createdAt instanceof Timestamp ? raw.createdAt : undefined,
+    expiresAt: raw.expiresAt instanceof Timestamp ? raw.expiresAt : undefined,
+  };
+}
+
+export async function fetchAllAdminNotices(maxItems = 100): Promise<AdminNoticeRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(primaryDb, 'adminNotices'), limit(maxItems)));
+    return snap.docs
+      .map((d) => parseAdminNoticeDoc(d.id, (d.data() || {}) as Record<string, unknown>))
+      .sort((a, b) => (timestampToMillis(b.createdAt) || 0) - (timestampToMillis(a.createdAt) || 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'adminNotices');
+  }
+}
+
+export async function toggleAdminNoticeActive(noticeId: string, active: boolean): Promise<void> {
+  const safeId = sanitizeId(noticeId);
+  try {
+    await updateDoc(doc(primaryDb, 'adminNotices', safeId), { active });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `adminNotices/${safeId}`);
+  }
+}
+
+export async function deleteAdminNotice(noticeId: string): Promise<void> {
+  const safeId = sanitizeId(noticeId);
+  try {
+    await deleteDoc(doc(primaryDb, 'adminNotices', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `adminNotices/${safeId}`);
+  }
+}
+
+export function subscribeActiveNoticesForUser(
+  staffUser: StaffUser,
+  onData: (notices: AdminNoticeRecord[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const safeUid = sanitizeId(staffUser.uid);
+  const colRef = collection(primaryDb, 'adminNotices');
+  const globalMap = new Map<string, AdminNoticeRecord>();
+  const userMap = new Map<string, AdminNoticeRecord>();
+
+  const emitMerged = () => {
+    const now = Date.now();
+    const combined = new Map<string, AdminNoticeRecord>();
+    globalMap.forEach((v, k) => combined.set(k, v));
+    userMap.forEach((v, k) => combined.set(k, v));
+    const active = Array.from(combined.values())
+      .filter((n) => {
+        if (!n.active) return false;
+        const expMs = timestampToMillis(n.expiresAt);
+        return expMs !== null && expMs > now;
+      })
+      .sort((a, b) => {
+        const rank = (s: AdminNoticeSeverity) => (s === 'urgent' ? 3 : s === 'warning' ? 2 : 1);
+        const diff = rank(b.severity) - rank(a.severity);
+        if (diff !== 0) return diff;
+        return (timestampToMillis(b.createdAt) || 0) - (timestampToMillis(a.createdAt) || 0);
+      });
+    onData(active);
+  };
+
+  const unsubGlobal = onSnapshot(
+    query(colRef, where('targetType', '==', 'global'), limit(20)),
+    (snap) => {
+      globalMap.clear();
+      snap.docs.forEach((d) => {
+        globalMap.set(d.id, parseAdminNoticeDoc(d.id, (d.data() || {}) as Record<string, unknown>));
+      });
+      emitMerged();
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+
+  const unsubUser = onSnapshot(
+    query(colRef, where('targetUid', '==', safeUid), limit(20)),
+    (snap) => {
+      userMap.clear();
+      snap.docs.forEach((d) => {
+        userMap.set(d.id, parseAdminNoticeDoc(d.id, (d.data() || {}) as Record<string, unknown>));
+      });
+      emitMerged();
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+
+  return () => {
+    unsubGlobal();
+    unsubUser();
+  };
+}
+
+export interface CrossAcademyAuditLogItem extends AuditLogEntry {
+  academyName: string;
+  databaseId: string;
+}
+
+export async function fetchCrossAcademyAuditLogs(
+  users: StaffUser[],
+  perAcademyLimit = 40
+): Promise<{ logs: CrossAcademyAuditLogItem[]; failedCount: number }> {
+  const tenantMap = new Map<string, { principalId: string; databaseId: string; academyName: string }>();
+  users.forEach((u) => {
+    const pid = sanitizeId(u.role === 'principal' ? u.uid : u.principalId || u.uid);
+    const dbId = normalizeDatabaseId(u.databaseId || getDatabaseIdForPrincipal(pid));
+    const existing = tenantMap.get(pid);
+    if (!existing) {
+      tenantMap.set(pid, {
+        principalId: pid,
+        databaseId: dbId,
+        academyName: u.academyName || (u.role === 'principal' ? u.displayName : '') || u.email,
+      });
+    } else if (u.role === 'principal' && u.academyName) {
+      existing.academyName = u.academyName;
+    }
+  });
+
+  const tenants = Array.from(tenantMap.values());
+  const results = await Promise.allSettled(
+    tenants.map(async (tenant) => {
+      const targetDb = getDbById(tenant.databaseId);
+      const snap = await getDocs(
+        query(
+          collection(targetDb, 'schoolConfig', tenant.principalId, 'auditLogs'),
+          limit(perAcademyLimit)
+        )
+      );
+      return snap.docs.map((d) => {
+        const raw = (d.data() || {}) as Record<string, unknown>;
+        const catRaw = String(raw.category || 'marks');
+        const category: ActivityCategory =
+          catRaw === 'marks' ||
+          catRaw === 'result' ||
+          catRaw === 'class' ||
+          catRaw === 'user' ||
+          catRaw === 'settings' ||
+          catRaw === 'offline'
+            ? catRaw
+            : 'marks';
+        const roleRaw = String(raw.actorRole || 'teacher');
+        const actorRole: UserRole =
+          roleRaw === 'principal' || roleRaw === 'teacher' || roleRaw === 'pending'
+            ? roleRaw
+            : 'teacher';
+        return {
+          id: `${tenant.principalId}_${d.id}`,
+          principalId: tenant.principalId,
+          academyName: tenant.academyName,
+          databaseId: tenant.databaseId,
+          category,
+          action: sanitizeText(raw.action, 100) || 'Activity',
+          detail: sanitizeText(raw.detail, 400) || '',
+          actorUid: sanitizeId(String(raw.actorUid || '')),
+          actorName: sanitizeText(raw.actorName, 100) || '',
+          actorEmail: sanitizeEmail(String(raw.actorEmail || ''), 120),
+          actorRole,
+          createdAt: raw.createdAt instanceof Timestamp ? raw.createdAt : undefined,
+        } satisfies CrossAcademyAuditLogItem;
+      });
+    })
+  );
+
+  const logs: CrossAcademyAuditLogItem[] = [];
+  let failedCount = 0;
+  results.forEach((res) => {
+    if (res.status === 'fulfilled') {
+      logs.push(...res.value);
+    } else {
+      failedCount += 1;
+    }
+  });
+
+  logs.sort((a, b) => (timestampToMillis(b.createdAt) || 0) - (timestampToMillis(a.createdAt) || 0));
+  return { logs, failedCount };
+}
+
 
 

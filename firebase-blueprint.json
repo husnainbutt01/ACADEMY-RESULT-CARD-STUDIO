@@ -203,6 +203,20 @@
           "format": "date-time",
           "description": "Server timestamp after which Firestore rules automatically deny access."
         },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the user's latest authenticated session."
+        },
+        "lastPasswordChangedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the user's most recent in-app password change."
+        },
+        "passwordChangeCount": {
+          "type": "number",
+          "description": "Cumulative count of in-app password changes performed by the user."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -609,6 +623,49 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["dateKey", "principalId", "encoding", "compressedPayload", "classCount", "studentCount", "sizeBytes", "createdByUid", "createdByEmail", "trigger", "createdAt"]
+    },
+    "AdminWarning": {
+      "title": "AdminWarning",
+      "description": "Owner-only security and activity warning events such as password changes, blocked logins, deletions, and unauthorized admin attempts.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["password_change", "blocked_access", "delete_alert", "security_warning", "unauthorized_admin", "system_warning"] },
+        "severity": { "type": "string", "enum": ["info", "warning", "critical"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "detail": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 120 },
+        "actorName": { "type": "string", "maxLength": 100 },
+        "academyName": { "type": "string", "maxLength": 120 },
+        "principalId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "resolved": { "type": "boolean" },
+        "resolvedAt": { "type": "string", "format": "date-time" },
+        "resolvedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "severity", "title", "detail", "actorUid", "actorEmail", "actorName", "resolved", "createdAt"]
+    },
+    "AdminNotice": {
+      "title": "AdminNotice",
+      "description": "Time-limited notices sent by Website Owner to the entire website or a specific user account.",
+      "type": "object",
+      "properties": {
+        "targetType": { "type": "string", "enum": ["global", "user"] },
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetEmail": { "type": "string", "maxLength": 120 },
+        "targetName": { "type": "string", "maxLength": 100 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "severity": { "type": "string", "enum": ["info", "warning", "urgent"] },
+        "durationDays": { "type": "number" },
+        "allowDismiss": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByEmail": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["targetType", "title", "message", "severity", "durationDays", "allowDismiss", "active", "createdByUid", "createdByEmail", "createdAt", "expiresAt"]
     }
   },
   "firestore": {
@@ -651,6 +708,14 @@
     "/deletedBackups/{backupId}/students/{studentId}": {
       "schema": { "$ref": "#/entities/DeletedBackupStudent" },
       "description": "Archived student snapshots attached to a deleted class backup (37-day retention)."
+    },
+    "/adminWarnings/{warningId}": {
+      "schema": { "$ref": "#/entities/AdminWarning" },
+      "description": "Website Owner security and activity warnings inbox."
+    },
+    "/adminNotices/{noticeId}": {
+      "schema": { "$ref": "#/entities/AdminNotice" },
+      "description": "Global and per-user time-limited notices managed by Website Owner."
     }
   }
 }

@@ -1,21 +1,29 @@
 # Result Studio
 
-> Smart Result Management System for Schools & Academies in Pakistan.
+> Official URL: https://resultstudio.web.app
 
-## Features
+## Summary
 
-- AI Handwritten Register Scanner: Scan handwritten teacher registers to extract student marks automatically.
-- Automated Marksheets & Result Cards: Instant percentage, grade, and class position calculation.
-- Custom School Branding: Add school logo and name for print-ready PDFs.
+Result Studio is an online academic result card and mark sheet generator designed for schools, academies, institutions, teachers, and students. It enables educators to create, design, customize, and generate professional academic result cards and monthly student report sheets in minutes, complete with automatic grading, percentages, and class positions. Every report card can be branded with a school logo, digital signatures, and exported as print-ready A4 PDFs with no watermarks.
 
-## Pricing
+## Key Features
 
-- 1 Month Plan: Rs. 3,000
-- 3 Months Plan: Rs. 7,500
-- 1 Year Plan: Rs. 18,000
-- Free Trial: 3-Day Free Trial available at https://resultstudio.web.app/
+- **Customizable Result Card Templates:** Personalize school name, logo, address, session, color themes, digital signatures, and official stamps.
+- **Instant Result Card & Mark Sheet Generation:** Automatically calculate subject totals, obtained marks, percentages, custom grades, pass/fail status, and class positions.
+- **Smart Register Scanner:** Upload photos of handwritten mark registers to extract student names and scores directly into structured digital sheets.
+- **Student Grade & Class Management:** Organize multiple classes, subjects, exam rounds, attendance records, and teacher remarks in one workspace.
+- **Print & PDF Export:** Preview and print crisp A4 landscape report cards directly or export complete class PDFs in bulk.
+- **Performance Analytics & Charts:** Visualize class averages, subject comparisons, toppers, and student progress with interactive charts.
+- **Role-Based School Access:** Separate principal and teacher workflows with class-level permissions and activity transparency.
 
-## Official Website
+## Plans & Availability
 
-- Website: https://resultstudio.web.app/
+- **Starter:** Rs. 3,000 (1 Month)
+- **Term Pro:** Rs. 7,500 (3 Months)
+- **Premium:** Rs. 18,000 (1 Year)
+- **Free Trial:** 3-day free trial available
+
+## Official Links
+
+- Official Website: https://resultstudio.web.app
 - Sitemap: https://resultstudio.web.app/sitemap.xml
