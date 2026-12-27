@@ -10,6 +10,8 @@ import {
   Eye,
   Loader2,
   Lock,
+  MessageCircle,
+  PhoneCall,
   Printer,
   ScrollText,
   Search,
@@ -23,6 +25,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ComputedStudentResult, SchoolClass, SchoolConfig, StudentRecord } from '../types/school';
 import { computeClassResults, getFailStatusLabel } from '../utils/calculations';
 import { ErrorBoundary } from './ErrorBoundary';
+import { PtmCallListPanel } from './PtmCallListPanel';
+import { WhatsAppShareModal } from './WhatsAppShareModal';
 
 interface SavedResultsPanelProps {
   schoolConfig: SchoolConfig;
@@ -88,6 +92,11 @@ export function SavedResultsPanel({
   const [moveSelectedIds, setMoveSelectedIds] = useState<string[]>([]);
   const [movingStudents, setMovingStudents] = useState(false);
   const [moveError, setMoveError] = useState<string | null>(null);
+  const [whatsappTarget, setWhatsappTarget] = useState<{
+    schoolClass: SchoolClass;
+    result: ComputedStudentResult;
+  } | null>(null);
+  const [showPtmModal, setShowPtmModal] = useState(false);
   const pdfTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -150,6 +159,17 @@ export function SavedResultsPanel({
   }, [classSummaries, classFilter, statusFilter, search]);
 
   const totalStudents = classSummaries.reduce((sum, s) => sum + s.total, 0);
+  const totalFailAbsentStudents = classSummaries.reduce(
+    (sum, s) => sum + s.failCount + s.absentCount,
+    0
+  );
+  const allPtmRows = useMemo(
+    () =>
+      classSummaries.flatMap((s) =>
+        s.computed.map((result) => ({ schoolClass: s.schoolClass, result }))
+      ),
+    [classSummaries]
+  );
 
   useEffect(() => {
     setPage(1);
@@ -347,6 +367,15 @@ export function SavedResultsPanel({
               Open Charts
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setShowPtmModal(true)}
+            disabled={totalStudents === 0}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 border border-white/25 rounded-xl shadow-sm transition-all disabled:opacity-45 cursor-pointer"
+          >
+            <PhoneCall className="w-4 h-4" aria-hidden="true" />
+            PTM Call List ({totalFailAbsentStudents})
+          </button>
           {canMoveResults && (
             <button
               type="button"
@@ -523,6 +552,12 @@ export function SavedResultsPanel({
         variant="section"
         sectionTitle="Saved Results Table"
         resetKeys={[classFilter, statusFilter, page]}
+        onReset={() => {
+          setSearch('');
+          setClassFilter('all');
+          setStatusFilter('all');
+          setPage(1);
+        }}
       >
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
         <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -660,6 +695,16 @@ export function SavedResultsPanel({
                           Certificate
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => setWhatsappTarget({ schoolClass, result: computed })}
+                        aria-label={`Send result of ${computed.student.name} on WhatsApp`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-white bg-gradient-to-r from-[#25D366] to-[#128C7E] hover:opacity-95 rounded-md cursor-pointer"
+                        title="Send Result on WhatsApp"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        WhatsApp
+                      </button>
                     </div>
                   </td>
                 </tr>
@@ -1122,6 +1167,31 @@ export function SavedResultsPanel({
             </div>
           </div>
         </div>
+      )}
+
+      {whatsappTarget && (
+        <WhatsAppShareModal
+          schoolConfig={schoolConfig}
+          schoolClass={whatsappTarget.schoolClass}
+          result={whatsappTarget.result}
+          onClose={() => setWhatsappTarget(null)}
+        />
+      )}
+
+      {showPtmModal && (
+        <PtmCallListPanel
+          schoolConfig={schoolConfig}
+          rows={allPtmRows}
+          classes={classes}
+          onViewStudentCard={(cid, sid) => {
+            setShowPtmModal(false);
+            onViewStudentCard(cid, sid);
+          }}
+          title="PTM Call List — All Fail & Kamzor Bachay"
+          showClassFilter
+          isModal
+          onClose={() => setShowPtmModal(false)}
+        />
       )}
     </div>
   );

@@ -1,8 +1,16 @@
 import { jsPDF } from 'jspdf';
+import QRCode from 'qrcode';
 import { DEFAULT_CREST_PATH } from '../firebase';
 import type { ComputedStudentResult, SchoolClass, SchoolConfig } from '../types/school';
 import { resolveCardTheme } from './cardThemes';
 import { buildPersonalReportData, formatReportNumber } from './personalReportRows';
+import {
+  formatVerificationCodeDisplay,
+  getVerificationCode,
+  getVerificationUrl,
+  publishVerifiedResult,
+  publishVerifiedResultsBatch,
+} from './resultVerification';
 
 interface LoadedPdfImage {
   dataUrl: string;
@@ -107,12 +115,29 @@ export async function preloadCardAssets(schoolConfig: SchoolConfig): Promise<Car
   return { logo, teacherSig, schoolStamp, principalSig };
 }
 
+async function generateQrDataUrl(url: string): Promise<string | null> {
+  try {
+    return await QRCode.toDataURL(url, {
+      width: 240,
+      margin: 1,
+      errorCorrectionLevel: 'M',
+      color: {
+        dark: '#000000',
+        light: '#ffffff',
+      },
+    });
+  } catch {
+    return null;
+  }
+}
+
 function drawPersonalReportLandscapePage(
   doc: jsPDF,
   schoolConfig: SchoolConfig,
   schoolClass: SchoolClass,
   res: ComputedStudentResult,
-  assets?: CardAssets
+  assets?: CardAssets,
+  qrInfo?: { dataUrl: string | null; displayCode: string }
 ) {
   const s = res.student;
   const report = buildPersonalReportData(schoolClass, res);
@@ -398,61 +423,59 @@ function drawPersonalReportLandscapePage(
   });
   bottomY += kpiBandH;
 
-  // 8. Official School Stamp & Principal Signature Footer (no teacher signature)
+  // 8. Official School Stamp, Anti-Fake QR Verification & Principal Signature Footer
   const showStamp = schoolConfig.showSchoolStamp !== false;
   const showPrincipal = schoolConfig.showPrincipalSignature !== false;
-  if (showStamp || showPrincipal) {
-    const sigBandH = 22;
-    const sigLineY = bottomY + 15.5;
+  const showQr = Boolean(qrInfo?.dataUrl);
+  if (showStamp || showPrincipal || showQr) {
+    const sigBandH = 24;
+    const sigLineY = bottomY + 17;
     doc.setDrawColor(0, 0, 0);
     doc.setTextColor(0, 0, 0);
     doc.setLineWidth(0.35);
     doc.line(marginX, bottomY, marginX + totalW, bottomY);
 
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
+    const drawQrBlock = (centerX: number) => {
+      if (!qrInfo?.dataUrl) return;
+      const qrSize = 15.5;
+      const qx = centerX - qrSize / 2;
+      const qy = bottomY + 1.4;
+      doc.setDrawColor(148, 163, 184);
+      doc.setLineWidth(0.25);
+      doc.rect(qx - 1, qy - 0.8, qrSize + 2, qrSize + 1.6);
+      try {
+        doc.addImage(qrInfo.dataUrl, 'PNG', qx, qy, qrSize, qrSize);
+      } catch {
+        // Skip QR image if encoder fails
+      }
+      doc.setDrawColor(0, 0, 0);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(5.8);
+      doc.setTextColor(15, 23, 42);
+      doc.text('SCAN TO VERIFY', centerX, qy + qrSize + 2.9, { align: 'center' });
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(5.2);
+      doc.setTextColor(71, 85, 105);
+      doc.text(qrInfo.displayCode, centerX, qy + qrSize + 5.1, { align: 'center' });
+      doc.setTextColor(0, 0, 0);
+    };
 
-    if (showStamp && showPrincipal) {
-      // Left-center: Official School Stamp
-      const stampCenterX = marginX + totalW * 0.28;
+    const drawStampBlock = (centerX: number) => {
       if (assets?.schoolStamp) {
-        drawFittedImage(doc, assets.schoolStamp, stampCenterX - 15, bottomY + 1.5, 30, 14.5, true);
+        drawFittedImage(doc, assets.schoolStamp, centerX - 15, bottomY + 2, 30, 14.5, true);
       }
-      doc.line(stampCenterX - 24, sigLineY, stampCenterX + 24, sigLineY);
-      doc.text('Official School Stamp', stampCenterX, sigLineY + 4.2, { align: 'center' });
-
-      // Right-center: Principal Signature
-      const principalCenterX = marginX + totalW * 0.72;
-      if (assets?.principalSig) {
-        drawFittedImage(
-          doc,
-          assets.principalSig,
-          principalCenterX - 22,
-          bottomY + 2,
-          44,
-          14,
-          true
-        );
-      }
-      doc.line(principalCenterX - 26, sigLineY, principalCenterX + 26, sigLineY);
-      doc.text(
-        schoolConfig.principalSignatureLabel || 'Principal Signature',
-        principalCenterX,
-        sigLineY + 4.2,
-        { align: 'center' }
-      );
-    } else if (showStamp) {
-      const centerX = pageW / 2;
-      if (assets?.schoolStamp) {
-        drawFittedImage(doc, assets.schoolStamp, centerX - 15, bottomY + 1.5, 30, 14.5, true);
-      }
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
       doc.line(centerX - 24, sigLineY, centerX + 24, sigLineY);
       doc.text('Official School Stamp', centerX, sigLineY + 4.2, { align: 'center' });
-    } else if (showPrincipal) {
-      const centerX = pageW / 2;
+    };
+
+    const drawPrincipalBlock = (centerX: number) => {
       if (assets?.principalSig) {
-        drawFittedImage(doc, assets.principalSig, centerX - 22, bottomY + 2, 44, 14, true);
+        drawFittedImage(doc, assets.principalSig, centerX - 22, bottomY + 2.5, 44, 14, true);
       }
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
       doc.line(centerX - 26, sigLineY, centerX + 26, sigLineY);
       doc.text(
         schoolConfig.principalSignatureLabel || 'Principal Signature',
@@ -460,6 +483,23 @@ function drawPersonalReportLandscapePage(
         sigLineY + 4.2,
         { align: 'center' }
       );
+    };
+
+    const activeCount = [showStamp, showQr, showPrincipal].filter(Boolean).length;
+    if (activeCount === 3) {
+      drawStampBlock(marginX + totalW * 0.2);
+      drawQrBlock(pageW / 2);
+      drawPrincipalBlock(marginX + totalW * 0.8);
+    } else if (activeCount === 2) {
+      const slots = [marginX + totalW * 0.28, marginX + totalW * 0.72];
+      let slotIdx = 0;
+      if (showStamp) drawStampBlock(slots[slotIdx++]);
+      if (showQr) drawQrBlock(slots[slotIdx++]);
+      if (showPrincipal) drawPrincipalBlock(slots[slotIdx++]);
+    } else {
+      if (showStamp) drawStampBlock(pageW / 2);
+      if (showQr) drawQrBlock(pageW / 2);
+      if (showPrincipal) drawPrincipalBlock(pageW / 2);
     }
 
     bottomY += sigBandH;
@@ -477,12 +517,24 @@ export async function downloadSingleStudentPdf(
   result: ComputedStudentResult,
   autoPrint = false
 ): Promise<void> {
-  const assets =
+  const code = getVerificationCode(
+    result.student.principalId || schoolClass.principalId || schoolConfig.principalId,
+    schoolClass.id,
+    result.student.id
+  );
+  const verifyUrl = getVerificationUrl(code);
+  const [assets, qrDataUrl] = await Promise.all([
     schoolConfig.showSchoolStamp !== false || schoolConfig.showPrincipalSignature !== false
-      ? await preloadCardAssets(schoolConfig)
-      : undefined;
+      ? preloadCardAssets(schoolConfig)
+      : Promise.resolve(undefined),
+    generateQrDataUrl(verifyUrl),
+    publishVerifiedResult(schoolConfig, schoolClass, result),
+  ]);
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
-  drawPersonalReportLandscapePage(doc, schoolConfig, schoolClass, result, assets);
+  drawPersonalReportLandscapePage(doc, schoolConfig, schoolClass, result, assets, {
+    dataUrl: qrDataUrl,
+    displayCode: formatVerificationCodeDisplay(code),
+  });
   if (autoPrint) {
     doc.autoPrint();
   }
@@ -497,14 +549,27 @@ export async function downloadClassBulkPdf(
   autoPrint = false
 ): Promise<void> {
   if (results.length === 0) return;
-  const assets =
+  const [assets, qrList] = await Promise.all([
     schoolConfig.showSchoolStamp !== false || schoolConfig.showPrincipalSignature !== false
-      ? await preloadCardAssets(schoolConfig)
-      : undefined;
+      ? preloadCardAssets(schoolConfig)
+      : Promise.resolve(undefined),
+    Promise.all(
+      results.map(async (res) => {
+        const code = getVerificationCode(
+          res.student.principalId || schoolClass.principalId || schoolConfig.principalId,
+          schoolClass.id,
+          res.student.id
+        );
+        const dataUrl = await generateQrDataUrl(getVerificationUrl(code));
+        return { dataUrl, displayCode: formatVerificationCodeDisplay(code) };
+      })
+    ),
+    publishVerifiedResultsBatch(schoolConfig, schoolClass, results),
+  ]);
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   results.forEach((res, idx) => {
     if (idx > 0) doc.addPage('a4', 'landscape');
-    drawPersonalReportLandscapePage(doc, schoolConfig, schoolClass, res, assets);
+    drawPersonalReportLandscapePage(doc, schoolConfig, schoolClass, res, assets, qrList[idx]);
   });
   if (autoPrint) {
     doc.autoPrint();

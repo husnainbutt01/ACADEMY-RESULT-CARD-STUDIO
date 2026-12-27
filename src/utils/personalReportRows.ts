@@ -1,4 +1,5 @@
 import type { ComputedRoundResult, ComputedStudentResult, SchoolClass } from '../types/school';
+import { getAutoRemark } from './calculations';
 
 export interface PersonalReportSubjectColumn {
   id: string;
@@ -195,7 +196,14 @@ export function buildPersonalReportData(
   const latestRoundRemarks =
     [...result.roundResults]
       .reverse()
-      .find((rr) => rr.remarks.trim().length > 0)?.remarks || result.student.remarks || '';
+      .find((rr) => rr.remarks.trim().length > 0)?.remarks ||
+    result.student.remarks ||
+    '';
+  const resolvedRemark =
+    latestRoundRemarks.trim() ||
+    (result.totalMax > 0 || result.statusLabel === 'ABSENT'
+      ? getAutoRemark(result, 'english')
+      : '');
 
   const totalDaysVal = roundWithAttendance?.totalDays ?? result.combinedTotalDays;
   const totalPresentsVal = roundWithAttendance?.presentDays ?? result.combinedPresentDays;
@@ -211,8 +219,8 @@ export function buildPersonalReportData(
       totalDays: totalDaysVal > 0 ? String(totalDaysVal) : '',
       totalPresents: totalPresentsVal > 0 ? String(totalPresentsVal) : '',
       lateComing: lateVal > 0 ? String(lateVal) : '',
-      remarks: roundWithAttendance?.remarks?.trim() || '',
+      remarks: roundWithAttendance?.remarks?.trim() || resolvedRemark,
     },
-    topRemarks: latestRoundRemarks.trim(),
+    topRemarks: resolvedRemark,
   };
 }

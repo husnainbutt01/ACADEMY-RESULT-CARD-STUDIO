@@ -32,6 +32,7 @@ import {
   MONTH_OPTIONS,
   computeClassResults,
   findDuplicateRollStudent,
+  getAutoRemark,
   getClassRounds,
   getDuplicateRollKeys,
   getStudentRoundEntry,
@@ -806,38 +807,7 @@ export function ClassMarksheet({
       const next = prev.map((s) => {
         const res = resultMap.get(s.id);
         if (!res) return s;
-        let remark = '';
-        if (res.statusLabel === 'ABSENT') {
-          remark =
-            style === 'urdu'
-              ? 'Imtihan mein ghair hazir rahe. Walidain rabta karein.'
-              : 'Absent from exam. Parents are requested to contact school.';
-        } else if (res.percentage >= 85) {
-          remark =
-            style === 'urdu'
-              ? 'Behtareen karkardagi! Aise hi mehnat jari rakhein.'
-              : 'Outstanding performance! Keep up the excellent work.';
-        } else if (res.percentage >= 70) {
-          remark =
-            style === 'urdu'
-              ? 'Bohat achi koshish. Thori aur mehnat se top kar sakte hain.'
-              : 'Very good effort and consistent progress.';
-        } else if (res.percentage >= 50 && res.passed) {
-          remark =
-            style === 'urdu'
-              ? 'Acha nateeja, mazeed tawajjo se behtari aa sakti hai.'
-              : 'Good progress, can improve further with practice.';
-        } else if (res.passed) {
-          remark =
-            style === 'urdu'
-              ? 'Pass ho gaye, lekin mazeed mehnat ki zaroorat hai.'
-              : 'Satisfactory result; needs more hard work.';
-        } else {
-          remark =
-            style === 'urdu'
-              ? 'Kamzor mazameen par zyada mehnat aur tawajjo darkar hai.'
-              : 'Needs serious improvement in weak subjects.';
-        }
+        const remark = getAutoRemark(res, style);
         const entry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
         const updated: StudentRoundData = { ...entry, remarks: remark };
         const nextRoundData = { ...(s.roundData || {}), [activeRound.id]: updated };

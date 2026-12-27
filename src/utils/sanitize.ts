@@ -284,6 +284,8 @@ export interface ValidatedScanApiResponse {
     marks: Record<string, number>;
     absentSubjects: string[];
     remarks: string;
+    needsReview?: boolean;
+    reviewReason?: string;
     rounds?: Record<
       string,
       {
@@ -401,6 +403,10 @@ export function validateScanApiResponse(raw: unknown): ValidatedScanApiResponse 
         marks: sanitizeNamedMarks(st.marks, 20),
         absentSubjects: sanitizeNameArray(st.absentSubjects, 20),
         remarks: sanitizeText(st.remarks, 200),
+        ...(typeof st.needsReview === 'boolean' ? { needsReview: st.needsReview } : {}),
+        ...(typeof st.reviewReason === 'string' && sanitizeText(st.reviewReason, 300)
+          ? { reviewReason: sanitizeText(st.reviewReason, 300) }
+          : {}),
         ...(validatedRounds ? { rounds: validatedRounds } : {}),
       });
     }

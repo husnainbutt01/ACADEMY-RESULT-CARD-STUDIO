@@ -317,6 +317,8 @@ interface EditableScanRow {
   name: string;
   fatherName: string;
   remarks: string;
+  needsReview?: boolean;
+  reviewReason?: string;
   rounds: Record<string, EditableRoundEntry>; // keyed by detectedRound.roundKey
 }
 
@@ -1354,6 +1356,8 @@ export function AIRegisterScanner({
           name: sanitizeText(st.name, 80),
           fatherName: sanitizeText(st.fatherName, 80),
           remarks: sanitizeText(st.remarks, 200),
+          needsReview: Boolean(st.needsReview),
+          reviewReason: sanitizeText(st.reviewReason, 300),
           rounds: roundsMap,
         };
       });
@@ -1557,9 +1561,11 @@ export function AIRegisterScanner({
     const byRound: Record<string, { warnCount: number; overByRow: Record<string, string[]> }> = {};
     const rowsWithMissingRoll = new Set<string>();
     const rowsWithAnyOverMax = new Set<string>();
+    const rowsNeedingReview = new Set<string>();
 
     for (const r of rows) {
       if (r.rollNo.trim().length === 0) rowsWithMissingRoll.add(r.rowKey);
+      if (r.needsReview) rowsNeedingReview.add(r.rowKey);
     }
 
     for (const dr of detectedRounds) {
@@ -1578,15 +1584,19 @@ export function AIRegisterScanner({
           overByRow[r.rowKey] = overMaxIds;
           rowsWithAnyOverMax.add(r.rowKey);
         }
-        if (overMaxIds.length > 0 || rowsWithMissingRoll.has(r.rowKey)) {
+        if (overMaxIds.length > 0 || rowsWithMissingRoll.has(r.rowKey) || rowsNeedingReview.has(r.rowKey)) {
           warnCount += 1;
         }
       }
       byRound[dr.roundKey] = { warnCount, overByRow };
     }
 
-    const totalWarnRows = new Set([...rowsWithMissingRoll, ...rowsWithAnyOverMax]).size;
-    return { byRound, rowsWithMissingRoll, rowsWithAnyOverMax, totalWarnRows };
+    const totalWarnRows = new Set([
+      ...rowsWithMissingRoll,
+      ...rowsWithAnyOverMax,
+      ...rowsNeedingReview,
+    ]).size;
+    return { byRound, rowsWithMissingRoll, rowsWithAnyOverMax, rowsNeedingReview, totalWarnRows };
   }, [activeTableSubjects, detectedRounds, rows]);
 
   // Detect duplicate Roll Numbers within the current scanned batch
@@ -2622,6 +2632,23 @@ export function AIRegisterScanner({
             </div>
           </div>
 
+          {roundWarnings.rowsNeedingReview.size > 0 && (
+            <div
+              role="alert"
+              className="mx-5 mt-4 p-3.5 rounded-xl bg-amber-50 border-2 border-amber-400 text-amber-950 flex items-start gap-2.5 shadow-xs"
+            >
+              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="space-y-0.5 text-xs">
+                <p className="font-extrabold text-amber-950">
+                  ⚠️ {roundWarnings.rowsNeedingReview.size} student(s) have unclear or doubtful marks — please double-check the highlighted rows before adding.
+                </p>
+                <p className="text-[11px] text-amber-900">
+                  Aap highlighted numbers ko table mein directly edit kar sakte hain aur save karna block nahi hoga.
+                </p>
+              </div>
+            </div>
+          )}
+
           {scanSubjects && scanSubjects.length > 0 && (
             <div className="px-5 py-3 bg-emerald-50/80 border-b border-emerald-200/80 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2888,11 +2915,18 @@ export function AIRegisterScanner({
                   {rows.map((r, idx) => {
                     const missingRoll = roundWarnings.rowsWithMissingRoll.has(r.rowKey);
                     const hasOver = roundWarnings.rowsWithAnyOverMax.has(r.rowKey);
+                    const needsReview = Boolean(r.needsReview);
                     return (
                       <tr
                         key={r.rowKey}
                         className={
-                          hasOver ? 'bg-red-50/60' : missingRoll ? 'bg-amber-50/60' : 'bg-white'
+                          needsReview
+                            ? 'bg-amber-50 border-l-4 border-l-amber-400'
+                            : hasOver
+                              ? 'bg-red-50/60'
+                              : missingRoll
+                                ? 'bg-amber-50/60'
+                                : 'bg-white'
                         }
                       >
                         <td className="py-1.5 px-2 text-center font-mono-num text-slate-500 border-r border-slate-200">
@@ -2924,8 +2958,8 @@ export function AIRegisterScanner({
                                   className={`w-full px-1.5 py-1 rounded border font-mono-num font-bold text-xs focus:outline-none ${
                                     isDupBatch
                                       ? 'border-red-500 bg-red-50 text-red-900'
-                                      : missingRoll
-                                        ? 'border-amber-500 bg-amber-100/70'
+                                      : missingRoll || needsReview
+                                        ? 'border-amber-400 bg-amber-100/70 text-amber-950'
                                         : 'border-slate-200 bg-white'
                                   }`}
                                 />
@@ -2938,13 +2972,33 @@ export function AIRegisterScanner({
                             );
                           })()}
                         </td>
-                        <td className="py-1.5 px-1.5 border-r border-slate-200">
-                          <input
-                            type="text"
-                            value={r.name}
-                            onChange={(e) => updateRowField(r.rowKey, 'name', e.target.value)}
-                            className="w-full px-1.5 py-1 rounded border border-slate-200 bg-white font-semibold text-xs focus:outline-none focus:border-emerald-600"
-                          />
+                        <td className="py-1.5 px-1.5 border-r border-slate-200 align-top">
+                          <div className="space-y-1">
+                            <input
+                              type="text"
+                              value={r.name}
+                              onChange={(e) => updateRowField(r.rowKey, 'name', e.target.value)}
+                              className={`w-full px-1.5 py-1 rounded border font-semibold text-xs focus:outline-none focus:border-emerald-600 ${
+                                needsReview ? 'border-amber-400 bg-white' : 'border-slate-200 bg-white'
+                              }`}
+                            />
+                            {needsReview && (
+                              <div
+                                className="space-y-0.5"
+                                title={r.reviewReason || 'Unclear or doubtful entry — please double-check'}
+                              >
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-200/90 border border-amber-400 text-amber-950 text-[9px] font-extrabold uppercase tracking-wide">
+                                  <AlertTriangle className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                  Double Check
+                                </span>
+                                {r.reviewReason && (
+                                  <p className="text-[10px] font-medium text-amber-900 leading-snug">
+                                    {r.reviewReason}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                          </div>
                         </td>
                         {detectedRounds.map((dr, rIdx) => {
                           const style = ROUND_GROUP_STYLES[rIdx % ROUND_GROUP_STYLES.length];
@@ -3075,11 +3129,14 @@ export function AIRegisterScanner({
                     const overMaxIds =
                       roundWarnings.byRound[focusKey]?.overByRow[r.rowKey] || [];
                     const hasOverMax = overMaxIds.length > 0;
-                    const rowBg = hasOverMax
-                      ? 'bg-red-50/75'
-                      : missingRoll
-                        ? 'bg-amber-50/80'
-                        : 'bg-white hover:bg-slate-50/60';
+                    const needsReview = Boolean(r.needsReview);
+                    const rowBg = needsReview
+                      ? 'bg-amber-50 border-l-4 border-l-amber-400'
+                      : hasOverMax
+                        ? 'bg-red-50/75'
+                        : missingRoll
+                          ? 'bg-amber-50/80'
+                          : 'bg-white hover:bg-slate-50/60';
                     const mp = previewMergeContext.byRowKey[r.rowKey];
                     const existsInClass = Boolean(mp?.existing);
 
@@ -3102,7 +3159,7 @@ export function AIRegisterScanner({
                         <td className="py-2 px-2 text-center font-mono-num text-slate-500">
                           <div>{idx + 1}</div>
                         </td>
-                        <td className="py-2 px-1.5">
+                        <td className="py-2 px-1.5 align-top">
                           {(() => {
                             const isDupBatch = duplicateScannedRollKeys.has(normalizeRollKey(r.rollNo));
                             return (
@@ -3115,8 +3172,8 @@ export function AIRegisterScanner({
                                   className={`w-full px-2 py-1.5 rounded-lg border font-mono-num font-bold text-xs focus:outline-none ${
                                     isDupBatch
                                       ? 'border-red-500 bg-red-50 text-red-900'
-                                      : missingRoll
-                                        ? 'border-amber-500 bg-amber-100/70 text-amber-950'
+                                      : missingRoll || needsReview
+                                        ? 'border-amber-400 bg-amber-100/70 text-amber-950'
                                         : 'border-slate-200 bg-white'
                                   }`}
                                 />
@@ -3129,14 +3186,34 @@ export function AIRegisterScanner({
                             );
                           })()}
                         </td>
-                        <td className="py-2 px-1.5">
-                          <input
-                            type="text"
-                            value={r.name}
-                            onChange={(e) => updateRowField(r.rowKey, 'name', e.target.value)}
-                            placeholder="Student name"
-                            className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white font-semibold text-xs focus:outline-none focus:border-emerald-600"
-                          />
+                        <td className="py-2 px-1.5 align-top">
+                          <div className="space-y-1">
+                            <input
+                              type="text"
+                              value={r.name}
+                              onChange={(e) => updateRowField(r.rowKey, 'name', e.target.value)}
+                              placeholder="Student name"
+                              className={`w-full px-2 py-1.5 rounded-lg border font-semibold text-xs focus:outline-none focus:border-emerald-600 ${
+                                needsReview ? 'border-amber-400 bg-white' : 'border-slate-200 bg-white'
+                              }`}
+                            />
+                            {needsReview && (
+                              <div
+                                className="space-y-0.5"
+                                title={r.reviewReason || 'Unclear or doubtful entry — please double-check'}
+                              >
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-200/90 border border-amber-400 text-amber-950 text-[10px] font-extrabold">
+                                  <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                  Double Check
+                                </span>
+                                {r.reviewReason && (
+                                  <p className="text-[10px] font-medium text-amber-900 leading-snug">
+                                    {r.reviewReason}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                          </div>
                         </td>
                         <td className="py-2 px-1.5 align-top">
                           {existsInClass && mp ? (

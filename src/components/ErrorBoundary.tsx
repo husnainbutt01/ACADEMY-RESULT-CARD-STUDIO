@@ -1,5 +1,5 @@
 import { AlertTriangle, RotateCcw } from 'lucide-react';
-import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { Component, Fragment, type ErrorInfo, type ReactNode } from 'react';
 import { sanitizeText } from '../utils/sanitize';
 
 interface ErrorBoundaryProps {
@@ -13,6 +13,7 @@ interface ErrorBoundaryProps {
 interface ErrorBoundaryState {
   hasError: boolean;
   message: string;
+  resetVersion: number;
 }
 
 function formatReadableError(error: unknown): string {
@@ -54,10 +55,10 @@ function haveResetKeysChanged(prevKeys?: unknown[], nextKeys?: unknown[]): boole
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   constructor(props: ErrorBoundaryProps) {
     super(props);
-    this.state = { hasError: false, message: '' };
+    this.state = { hasError: false, message: '', resetVersion: 0 };
   }
 
-  static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
+  static getDerivedStateFromError(error: unknown): Partial<ErrorBoundaryState> {
     return {
       hasError: true,
       message: formatReadableError(error),
@@ -74,12 +75,20 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   componentDidUpdate(prevProps: ErrorBoundaryProps): void {
     if (this.state.hasError && haveResetKeysChanged(prevProps.resetKeys, this.props.resetKeys)) {
-      this.setState({ hasError: false, message: '' });
+      this.setState((prev) => ({
+        hasError: false,
+        message: '',
+        resetVersion: prev.resetVersion + 1,
+      }));
     }
   }
 
   private handleReset = (): void => {
-    this.setState({ hasError: false, message: '' });
+    this.setState((prev) => ({
+      hasError: false,
+      message: '',
+      resetVersion: prev.resetVersion + 1,
+    }));
     try {
       this.props.onReset?.();
     } catch {
@@ -89,7 +98,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   render(): ReactNode {
     if (!this.state.hasError) {
-      return this.props.children;
+      return <Fragment key={this.state.resetVersion}>{this.props.children}</Fragment>;
     }
 
     const variant = this.props.variant || 'page';

@@ -3,10 +3,12 @@ import {
   ChevronRight,
   Download,
   FileStack,
+  MessageCircle,
   Printer,
   ScrollText,
   User,
 } from 'lucide-react';
+import QRCode from 'qrcode';
 import { useEffect, useMemo, useState } from 'react';
 import type {
   CardTheme,
@@ -22,6 +24,15 @@ import {
 } from '../utils/calculations';
 import { downloadClassBulkPdf, downloadSingleStudentPdf } from '../utils/pdfExport';
 import { buildPersonalReportData, formatReportNumber } from '../utils/personalReportRows';
+import {
+  formatVerificationCodeDisplay,
+  getVerificationCode,
+  getVerificationUrl,
+  publishVerifiedResult,
+} from '../utils/resultVerification';
+import { buildUrduVoiceInputFromComputed } from '../utils/urduVoiceSummary';
+import { UrduVoiceButton } from './UrduVoiceButton';
+import { WhatsAppShareModal } from './WhatsAppShareModal';
 
 interface ResultCardPreviewProps {
   schoolConfig: SchoolConfig;
@@ -111,6 +122,35 @@ export function SingleResultCardSheet({
   const reportHeading = schoolConfig.reportTitle?.trim() || 'Monthly Student Personal Report';
   const classDisplay = `${schoolClass.name}${schoolClass.section ? ` (${schoolClass.section})` : ''}`;
   const att = report.attendanceLine;
+  const verifyCode = getVerificationCode(
+    s.principalId || schoolClass.principalId || schoolConfig.principalId,
+    schoolClass.id,
+    s.id
+  );
+  const verifyUrl = getVerificationUrl(verifyCode);
+  const verifyDisplay = formatVerificationCodeDisplay(verifyCode);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+
+  useEffect(() => {
+    let active = true;
+    QRCode.toDataURL(verifyUrl, {
+      width: 180,
+      margin: 1,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#000000', light: '#ffffff' },
+    })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      });
+    // Auto-sync authentic snapshot so scanning the printed card immediately verifies
+    void publishVerifiedResult(schoolConfig, schoolClass, result);
+    return () => {
+      active = false;
+    };
+  }, [verifyUrl, schoolConfig, schoolClass, result]);
 
     return (
       <div
@@ -341,16 +381,20 @@ export function SingleResultCardSheet({
             </div>
           </div>
 
-          {/* 8. Official School Stamp & Principal Signature Footer (no teacher signature) */}
+          {/* 8. Official School Stamp, Anti-Fake QR Verification & Principal Signature Footer */}
           {(() => {
             const showStamp = schoolConfig.showSchoolStamp !== false;
             const showPrincipal = schoolConfig.showPrincipalSignature !== false;
-            if (!showStamp && !showPrincipal) return null;
+            const colCount = [showStamp, true, showPrincipal].filter(Boolean).length;
+            const gridClass =
+              colCount === 3
+                ? 'grid-cols-3'
+                : colCount === 2
+                  ? 'grid-cols-2'
+                  : 'grid-cols-1 max-w-xs mx-auto';
             return (
               <div
-                className={`border-t border-black px-8 pt-4 pb-3 bg-white text-black text-xs grid gap-8 items-end text-center ${
-                  showStamp && showPrincipal ? 'grid-cols-2' : 'grid-cols-1 max-w-xs mx-auto'
-                }`}
+                className={`border-t border-black px-8 pt-3.5 pb-2.5 bg-white text-black text-xs grid gap-6 items-end text-center ${gridClass}`}
               >
                 {showStamp && (
                   <div className="flex flex-col items-center justify-end">
@@ -371,6 +415,38 @@ export function SingleResultCardSheet({
                     </div>
                   </div>
                 )}
+
+                <div className="flex flex-col items-center justify-end">
+                  <a
+                    href={verifyUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={`Scan QR to verify authentic result (${verifyDisplay})`}
+                    className="inline-flex flex-col items-center gap-0.5 text-center group"
+                  >
+                    <div className="p-1 border border-slate-400 rounded bg-white">
+                      {qrDataUrl ? (
+                        <img
+                          src={qrDataUrl}
+                          alt={`QR Verification Code ${verifyDisplay}`}
+                          width={60}
+                          height={60}
+                          className="w-[60px] h-[60px] block"
+                        />
+                      ) : (
+                        <div className="w-[60px] h-[60px] bg-slate-100 flex items-center justify-center text-[8px] font-bold text-slate-500">
+                          QR
+                        </div>
+                      )}
+                    </div>
+                    <span className="text-[8.5px] font-extrabold uppercase tracking-wider text-black mt-0.5">
+                      Scan to Verify
+                    </span>
+                    <span className="text-[7.5px] font-mono text-slate-700 leading-none">
+                      {verifyDisplay}
+                    </span>
+                  </a>
+                </div>
 
                 {showPrincipal && (
                   <div className="flex flex-col items-center justify-end">
@@ -485,6 +561,8 @@ export function ResultCardPreview({
     }
   };
 
+  const [showWhatsAppModal, setShowWhatsAppModal] = useState(false);
+
   if (results.length === 0) {
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-12 text-center">
@@ -595,6 +673,23 @@ export function ResultCardPreview({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {viewMode === 'single' && currentResult && (
+              <>
+                <UrduVoiceButton
+                  input={buildUrduVoiceInputFromComputed(effectiveConfig, schoolClass, currentResult)}
+                  variant="compact"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowWhatsAppModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-extrabold text-white bg-gradient-to-r from-[#25D366] to-[#128C7E] hover:opacity-95 rounded-xl shadow-sm transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Send student result summary on WhatsApp"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  Send on WhatsApp
+                </button>
+              </>
+            )}
             {viewMode === 'single' && currentResult && onOpenCertificate && (
               <button
                 type="button"
@@ -651,6 +746,15 @@ export function ResultCardPreview({
             />
           ))}
         </div>
+      )}
+
+      {showWhatsAppModal && currentResult && (
+        <WhatsAppShareModal
+          schoolConfig={effectiveConfig}
+          schoolClass={schoolClass}
+          result={currentResult}
+          onClose={() => setShowWhatsAppModal(false)}
+        />
       )}
     </div>
   );

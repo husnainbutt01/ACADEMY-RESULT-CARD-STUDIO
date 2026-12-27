@@ -684,6 +684,67 @@
         "expiresAt": { "type": "string", "format": "date-time" }
       },
       "required": ["targetType", "title", "message", "severity", "durationDays", "allowDismiss", "active", "createdByUid", "createdByEmail", "createdAt", "expiresAt"]
+    },
+    "VerifiedResult": {
+      "title": "VerifiedResult",
+      "description": "Public read-only anti-tampering QR verification snapshot keyed by an unguessable deterministic code.",
+      "type": "object",
+      "properties": {
+        "verificationCode": { "type": "string", "minLength": 6, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "principalId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "schoolName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "subtitle": { "type": "string", "maxLength": 160 },
+        "reportTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "examSession": { "type": "string", "maxLength": 80 },
+        "className": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "rollNo": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "fatherName": { "type": "string", "maxLength": 80 },
+        "totalObtained": { "type": "number" },
+        "totalMax": { "type": "number" },
+        "percentage": { "type": "number" },
+        "grade": { "type": "string", "maxLength": 10 },
+        "statusLabel": { "type": "string", "enum": ["PASS", "FAIL", "ABSENT"] },
+        "displayStatusLabel": { "type": "string", "maxLength": 24 },
+        "positionLabel": { "type": "string", "maxLength": 20 },
+        "passingPercentage": { "type": "number" },
+        "totalDays": { "type": "number" },
+        "presentDays": { "type": "number" },
+        "attendancePercentage": { "type": "number" },
+        "remarks": { "type": "string", "maxLength": 300 },
+        "subjects": { "type": "array" },
+        "verifiedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "verificationCode",
+        "principalId",
+        "classId",
+        "studentId",
+        "schoolName",
+        "subtitle",
+        "reportTitle",
+        "examSession",
+        "className",
+        "rollNo",
+        "studentName",
+        "fatherName",
+        "totalObtained",
+        "totalMax",
+        "percentage",
+        "grade",
+        "statusLabel",
+        "displayStatusLabel",
+        "positionLabel",
+        "passingPercentage",
+        "totalDays",
+        "presentDays",
+        "attendancePercentage",
+        "remarks",
+        "subjects",
+        "verifiedAt"
+      ]
     }
   },
   "firestore": {
@@ -734,6 +795,10 @@
     "/adminNotices/{noticeId}": {
       "schema": { "$ref": "#/entities/AdminNotice" },
       "description": "Global and per-user time-limited notices managed by Website Owner."
+    },
+    "/verifiedResults/{code}": {
+      "schema": { "$ref": "#/entities/VerifiedResult" },
+      "description": "Public get-only (no list) QR verification snapshots published by schools."
     }
   }
 }

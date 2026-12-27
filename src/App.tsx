@@ -12,72 +12,31 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { AccountActivitiesPanel } from './components/AccountActivitiesPanel';
+import { AccountSettingsPanel } from './components/AccountSettingsPanel';
+import { AIRegisterScanner } from './components/AIRegisterScanner';
+import { AnalyticsLists } from './components/AnalyticsLists';
 import { AuthGate } from './components/AuthGate';
-import type { ChartTabId } from './components/ChartsHub';
+import { CertificateModal } from './components/CertificateModal';
+import { ChartsHub, type ChartTabId } from './components/ChartsHub';
+import { ClassMarksheet } from './components/ClassMarksheet';
 import { DashboardHome, type DashboardCardAction } from './components/DashboardHome';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import type {
-  Method3SavePayload,
-  Method3SaveResult,
+import { HiddenAdminPanel } from './components/HiddenAdminPanel';
+import {
+  Method3ResultCardEditor,
+  type Method3SavePayload,
+  type Method3SaveResult,
 } from './components/Method3ResultCardEditor';
+import { PrincipalPanel } from './components/PrincipalPanel';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAStatus';
-
-const AccountActivitiesPanel = lazy(() =>
-  import('./components/AccountActivitiesPanel').then((m) => ({ default: m.AccountActivitiesPanel }))
-);
-const AccountSettingsPanel = lazy(() =>
-  import('./components/AccountSettingsPanel').then((m) => ({ default: m.AccountSettingsPanel }))
-);
-const AIRegisterScanner = lazy(() =>
-  import('./components/AIRegisterScanner').then((m) => ({ default: m.AIRegisterScanner }))
-);
-const AnalyticsLists = lazy(() =>
-  import('./components/AnalyticsLists').then((m) => ({ default: m.AnalyticsLists }))
-);
-const CertificateModal = lazy(() =>
-  import('./components/CertificateModal').then((m) => ({ default: m.CertificateModal }))
-);
-const ChartsHub = lazy(() =>
-  import('./components/ChartsHub').then((m) => ({ default: m.ChartsHub }))
-);
-const ClassMarksheet = lazy(() =>
-  import('./components/ClassMarksheet').then((m) => ({ default: m.ClassMarksheet }))
-);
-const HiddenAdminPanel = lazy(() =>
-  import('./components/HiddenAdminPanel').then((m) => ({ default: m.HiddenAdminPanel }))
-);
-const Method3ResultCardEditor = lazy(() =>
-  import('./components/Method3ResultCardEditor').then((m) => ({ default: m.Method3ResultCardEditor }))
-);
-const PrincipalPanel = lazy(() =>
-  import('./components/PrincipalPanel').then((m) => ({ default: m.PrincipalPanel }))
-);
-const QuickClassModal = lazy(() =>
-  import('./components/QuickClassModal').then((m) => ({ default: m.QuickClassModal }))
-);
-const ResultCardPreview = lazy(() =>
-  import('./components/ResultCardPreview').then((m) => ({ default: m.ResultCardPreview }))
-);
-const SingleResultCardSheet = lazy(() =>
-  import('./components/ResultCardPreview').then((m) => ({ default: m.SingleResultCardSheet }))
-);
-const SavedResultsPanel = lazy(() =>
-  import('./components/SavedResultsPanel').then((m) => ({ default: m.SavedResultsPanel }))
-);
-const SelectClassPage = lazy(() =>
-  import('./components/SelectClassPage').then((m) => ({ default: m.SelectClassPage }))
-);
-
-function SectionLoadingFallback() {
-  return (
-    <div className="w-full py-16 flex flex-col items-center justify-center gap-3 text-slate-500">
-      <div className="w-7 h-7 rounded-full border-2 border-slate-200 border-t-indigo-600 animate-spin" />
-      <p className="text-xs font-medium">Loading...</p>
-    </div>
-  );
-}
+import { QuickClassModal } from './components/QuickClassModal';
+import { ResultCardPreview, SingleResultCardSheet } from './components/ResultCardPreview';
+import { ResultVerifyPage } from './components/ResultVerifyPage';
+import { SavedResultsPanel } from './components/SavedResultsPanel';
+import { SelectClassPage } from './components/SelectClassPage';
 import {
   DEFAULT_CREST_PATH,
   DEFAULT_SCHOOL_CONFIG,
@@ -235,6 +194,23 @@ function getTabFromLocation(): WorkspaceTab {
   if (hash === '#admin-panel' || hash === '#admin') return 'admin-hidden';
   const path = normalizePathname(window.location.pathname);
   return PATH_TO_TAB[path] || 'dashboard';
+}
+
+function getVerifyCodeFromLocation(): string | null {
+  if (typeof window === 'undefined') return null;
+  const path = normalizePathname(window.location.pathname);
+  const params = new URLSearchParams(window.location.search);
+  const queryCode = params.get('code') || params.get('verify');
+  if (path === '/verify') {
+    return (queryCode || '').trim();
+  }
+  if (path.startsWith('/verify/')) {
+    return decodeURIComponent(path.slice('/verify/'.length)).trim();
+  }
+  if (queryCode && /^rs_[a-f0-9]{16}$/i.test(queryCode.trim())) {
+    return queryCode.trim();
+  }
+  return null;
 }
 
 const CLASS_ORDER = [
@@ -2053,6 +2029,19 @@ export default function App() {
     Boolean(staffUser) &&
     (isStaffAccountDeactivated(staffUser!) || isStaffAccountExpired(staffUser!));
 
+  const verifyCodeFromUrl = getVerifyCodeFromLocation();
+  if (verifyCodeFromUrl !== null) {
+    return (
+      <ResultVerifyPage
+        code={verifyCodeFromUrl}
+        onGoHome={() => {
+          window.history.replaceState({}, '', '/');
+          window.location.reload();
+        }}
+      />
+    );
+  }
+
   if (!authReady || !staffUser || staffUser.role === 'pending' || isAccountBlocked) {
     return (
       <AuthGate
@@ -2553,24 +2542,22 @@ export default function App() {
             onNavigate={handleDashboardNavigate}
           />
         ) : activeTab === 'select-class' ? (
-          <Suspense fallback={<SectionLoadingFallback />}>
-            <SelectClassPage
-              classes={classes}
-              studentsByClass={studentsByClass}
-              isPrincipal={isPrincipal}
-              defaultPassingPercentage={schoolConfig.passingPercentage}
-              onSelectClass={(cid) => {
-                setActiveClassId(cid);
-                setActiveTab('marksheet');
-              }}
-              onOpenNewClassModal={() => setShowQuickClassModal(true)}
-              onQuickCreateClass={async (cls) => {
-                await handleCreateClass(cls);
-                setActiveTab('marksheet');
-              }}
-              onBackToDashboard={() => setActiveTab('dashboard')}
-            />
-          </Suspense>
+          <SelectClassPage
+            classes={classes}
+            studentsByClass={studentsByClass}
+            isPrincipal={isPrincipal}
+            defaultPassingPercentage={schoolConfig.passingPercentage}
+            onSelectClass={(cid) => {
+              setActiveClassId(cid);
+              setActiveTab('marksheet');
+            }}
+            onOpenNewClassModal={() => setShowQuickClassModal(true)}
+            onQuickCreateClass={async (cls) => {
+              await handleCreateClass(cls);
+              setActiveTab('marksheet');
+            }}
+            onBackToDashboard={() => setActiveTab('dashboard')}
+          />
         ) : activeTab === 'method2' ? (
           <ErrorBoundary
             variant="section"
@@ -2578,7 +2565,6 @@ export default function App() {
             resetKeys={[activeTab, activeClassId]}
             onReset={() => setActiveTab('dashboard')}
           >
-            <Suspense fallback={<SectionLoadingFallback />}>
             <AIRegisterScanner
               schoolConfig={schoolConfig}
               classes={classes}
@@ -2600,7 +2586,6 @@ export default function App() {
                 setActiveTab('saved');
               }}
             />
-            </Suspense>
           </ErrorBoundary>
         ) : activeTab === 'method3' ? (
           <ErrorBoundary
@@ -2609,7 +2594,6 @@ export default function App() {
             resetKeys={[activeTab, activeClassId]}
             onReset={() => setActiveTab('dashboard')}
           >
-            <Suspense fallback={<SectionLoadingFallback />}>
             <Method3ResultCardEditor
               schoolConfig={schoolConfig}
               classes={classes}
@@ -2620,16 +2604,13 @@ export default function App() {
               onRefreshClassStudents={handleRefreshClassStudents}
               onSaveResult={handleSaveMethod3Result}
             />
-            </Suspense>
           </ErrorBoundary>
         ) : activeTab === 'saved' ? (
           <ErrorBoundary
             variant="section"
             sectionTitle="Saved Results"
             resetKeys={[activeTab, activeClassId]}
-            onReset={() => setActiveTab('dashboard')}
           >
-            <Suspense fallback={<SectionLoadingFallback />}>
             <SavedResultsPanel
               schoolConfig={schoolConfig}
               classes={classes}
@@ -2660,7 +2641,6 @@ export default function App() {
               onDeleteAllResults={handleDeleteAllResults}
               onMoveStudents={handleMoveStudentsBetweenClasses}
             />
-            </Suspense>
           </ErrorBoundary>
         ) : activeTab === 'charts' ? (
           <ErrorBoundary
@@ -2669,7 +2649,6 @@ export default function App() {
             resetKeys={[activeTab, chartsLaunch.chart, chartsLaunch.classId]}
             onReset={() => setActiveTab('dashboard')}
           >
-            <Suspense fallback={<SectionLoadingFallback />}>
             <ChartsHub
               schoolConfig={schoolConfig}
               classes={classes}
@@ -2678,10 +2657,8 @@ export default function App() {
               initialClassId={chartsLaunch.classId}
               onBackToDashboard={() => setActiveTab('dashboard')}
             />
-            </Suspense>
           </ErrorBoundary>
         ) : activeTab === 'activities' ? (
-          <Suspense fallback={<SectionLoadingFallback />}>
           <AccountActivitiesPanel
             activities={activities}
             staffUser={staffUser}
@@ -2695,9 +2672,7 @@ export default function App() {
               logAction('class', 'Restored from Trash Bin', message);
             }}
           />
-          </Suspense>
         ) : activeTab === 'settings' ? (
-          <Suspense fallback={<SectionLoadingFallback />}>
           <AccountSettingsPanel
             staffUser={staffUser}
             schoolConfig={schoolConfig}
@@ -2751,10 +2726,47 @@ export default function App() {
             onBackToDashboard={() => setActiveTab('dashboard')}
             onBackupRestored={() => hydrateFromCache()}
             onOpenAdminPanel={isWebsiteOwner ? () => setActiveTab('admin-hidden') : undefined}
+            onBulkImportStudents={async (classId, studentsList) => {
+              if (!assertPrincipalAccess('Excel/CSV import') || !staffUser) return [];
+              const targetCls = classes.find((c) => c.id === classId);
+              const tenantPrincipalId = targetCls?.principalId || getEffectivePrincipalId(staffUser);
+              let created: StudentRecord[] = [];
+              if (canUseFirestore) {
+                created = await addStudentsBatch(classId, studentsList, tenantPrincipalId);
+                if (isOnline) markLastSyncedNow();
+              } else {
+                const stamp = Date.now().toString(36);
+                created = studentsList.map((st, idx) => {
+                  enqueuePendingOp('addStudent', { classId, student: st });
+                  return {
+                    id: `local_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+                    principalId: tenantPrincipalId,
+                    classId,
+                    ...st,
+                  };
+                });
+                setPendingCount(loadPendingOps().length);
+              }
+              setStudentsByClass((prev) => {
+                const existing = prev[classId] || [];
+                const merged = [...existing, ...created].sort((a, b) =>
+                  a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
+                );
+                const next = { ...prev, [classId]: merged };
+                cacheAllStudentsMap(next);
+                return next;
+              });
+              logAction(
+                'result',
+                'Bulk Imported Excel/CSV Class',
+                `${created.length} students added to Class ${targetCls?.name || classId}`,
+                !isOnline || offlineModeActive
+              );
+              showToast(`${created.length} students Class ${targetCls?.name || classId} mein import ho gaye!`);
+              return created;
+            }}
           />
-          </Suspense>
         ) : activeTab === 'admin-hidden' && isWebsiteOwner ? (
-          <Suspense fallback={<SectionLoadingFallback />}>
           <HiddenAdminPanel
             currentUser={staffUser}
             isWebsiteOwner={isWebsiteOwner}
@@ -2776,7 +2788,6 @@ export default function App() {
               await loadWorkspaceData(staffUser);
             }}
           />
-          </Suspense>
         ) : activeTab === 'admin-hidden' ? (
           <DashboardHome
             schoolConfig={schoolConfig}
@@ -2787,7 +2798,6 @@ export default function App() {
           />
         ) : activeTab === 'principal' ? (
           isPrincipal ? (
-            <Suspense fallback={<SectionLoadingFallback />}>
             <PrincipalPanel
               schoolConfig={schoolConfig}
               classes={classes}
@@ -2805,7 +2815,6 @@ export default function App() {
               onUpdateInvite={handleUpdateInvite}
               onDeleteInvite={handleDeleteInvite}
             />
-            </Suspense>
           ) : (
             <div className="max-w-2xl mx-auto bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-4">
               <h2 className="text-lg font-extrabold text-slate-900">Sub Users (Principal Only)</h2>
@@ -2847,7 +2856,6 @@ export default function App() {
                 sectionTitle="Class Marksheet"
                 resetKeys={[activeTab, activeClass.id]}
               >
-                <Suspense fallback={<SectionLoadingFallback />}>
                 <ClassMarksheet
                   schoolClass={activeClass}
                   students={students}
@@ -2872,7 +2880,6 @@ export default function App() {
                     setCertificateTarget({ classId: activeClass.id, studentId: sid })
                   }
                 />
-                </Suspense>
               </ErrorBoundary>
             )}
 
@@ -2882,7 +2889,6 @@ export default function App() {
                 sectionTitle="Result Card Preview"
                 resetKeys={[activeTab, activeClass.id, selectedStudentId]}
               >
-                <Suspense fallback={<SectionLoadingFallback />}>
                 <ResultCardPreview
                   schoolConfig={schoolConfig}
                   schoolClass={activeClass}
@@ -2895,7 +2901,6 @@ export default function App() {
                     setCertificateTarget({ classId: activeClass.id, studentId: sid })
                   }
                 />
-                </Suspense>
               </ErrorBoundary>
             )}
 
@@ -2905,7 +2910,6 @@ export default function App() {
                 sectionTitle="Class Analytics"
                 resetKeys={[activeTab, activeClass.id]}
               >
-                <Suspense fallback={<SectionLoadingFallback />}>
                 <AnalyticsLists
                   schoolConfig={schoolConfig}
                   schoolClass={activeClass}
@@ -2915,7 +2919,6 @@ export default function App() {
                     setActiveTab('cards');
                   }}
                 />
-                </Suspense>
               </ErrorBoundary>
             )}
           </>
@@ -2942,7 +2945,6 @@ export default function App() {
 
       {/* Quick Class Creation Modal */}
       {showQuickClassModal && isPrincipal && (
-        <Suspense fallback={null}>
         <QuickClassModal
           existingClasses={classes}
           currentClass={activeClass}
@@ -2951,7 +2953,6 @@ export default function App() {
             await handleCreateClass(cls);
           }}
         />
-        </Suspense>
       )}
 
       {/* Interactive Print Sheet Overlay + Native Print Portal */}
@@ -3020,7 +3021,6 @@ export default function App() {
           </div>
 
           <div className="p-4 sm:p-8 print:p-0">
-            <Suspense fallback={<SectionLoadingFallback />}>
             {printResultsList.map((res) => (
               <SingleResultCardSheet
                 key={res.student.id}
@@ -3030,21 +3030,18 @@ export default function App() {
                 pageBreak={printResultsList.length > 1}
               />
             ))}
-            </Suspense>
           </div>
         </div>
       )}
 
       {/* Leaving & Character Certificate Generator Modal */}
       {certificateTarget && certificateClass && certificateResult && (
-        <Suspense fallback={null}>
         <CertificateModal
           schoolConfig={schoolConfig}
           schoolClass={certificateClass}
           result={certificateResult}
           onClose={() => setCertificateTarget(null)}
         />
-        </Suspense>
       )}
     </div>
   );

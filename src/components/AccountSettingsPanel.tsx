@@ -6,6 +6,7 @@ import {
   CloudUpload,
   Database,
   Download,
+  FileSpreadsheet,
   History,
   KeyRound,
   Lock,
@@ -80,6 +81,7 @@ import {
 } from '../utils/offlineStore';
 import { getEffectivePlan } from '../utils/plans';
 import { PWAInstallButton } from './PWAStatus';
+import { ExcelBulkPanel } from './ExcelBulkPanel';
 
 interface AccountSettingsPanelProps {
   staffUser: StaffUser;
@@ -93,6 +95,10 @@ interface AccountSettingsPanelProps {
   onBackToDashboard?: () => void;
   onBackupRestored?: () => void;
   onOpenAdminPanel?: () => void;
+  onBulkImportStudents?: (
+    classId: string,
+    students: Array<Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'>>
+  ) => Promise<StudentRecord[] | void>;
 }
 
 export function AccountSettingsPanel({
@@ -107,10 +113,11 @@ export function AccountSettingsPanel({
   onBackToDashboard,
   onBackupRestored,
   onOpenAdminPanel,
+  onBulkImportStudents,
 }: AccountSettingsPanelProps) {
   const isOnline = useOnlineStatus();
   const [activeSection, setActiveSection] = useState<
-    'hub' | 'school' | 'design' | 'signatures' | 'grading' | 'backup' | 'security'
+    'hub' | 'school' | 'design' | 'signatures' | 'grading' | 'excel' | 'backup' | 'security'
   >('hub');
   const [offlineMsg, setOfflineMsg] = useState('');
   const [applyingPassAll, setApplyingPassAll] = useState(false);
@@ -513,6 +520,16 @@ export function AccountSettingsPanel({
       activeChip: 'bg-[#0284c7] text-white border-[#0284c7]',
     },
     {
+      id: 'excel' as const,
+      title: 'Excel / CSV Import & Export',
+      subtitle: 'Poori class ka Gazette / Award List Excel mein download karein ya Excel/CSV se bachay import karein.',
+      badge: 'Gazette & Import',
+      icon: FileSpreadsheet,
+      gradient: 'bg-gradient-to-br from-[#10b981] to-[#047857]',
+      shadow: 'shadow-[0_14px_30px_-14px_rgba(16,185,129,0.55)]',
+      activeChip: 'bg-[#059669] text-white border-[#059669]',
+    },
+    {
       id: 'security' as const,
       title: 'Account & Password',
       subtitle: 'Apna role/profile dekhein, login password update karein aur console access.',
@@ -690,6 +707,16 @@ export function AccountSettingsPanel({
       )}
 
       {/* SECTION: BACKUP & OFFLINE SYNC */}
+      {activeSection === 'excel' && (
+        <ExcelBulkPanel
+          schoolConfig={schoolConfig}
+          classes={classes}
+          studentsByClass={studentsByClass}
+          isPrincipal={isPrincipal}
+          onBulkImportStudents={onBulkImportStudents}
+        />
+      )}
+
       {activeSection === 'backup' && (
       <div className="space-y-5">
       {/* Offline Support, App Install & Backup Card */}

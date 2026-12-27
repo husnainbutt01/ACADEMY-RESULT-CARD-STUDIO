@@ -253,6 +253,46 @@ export function calculateGrade(
   return rules[rules.length - 1]?.grade || 'E';
 }
 
+export function getAutoRemark(
+  result: Pick<ComputedStudentResult, 'percentage' | 'statusLabel' | 'passed'>,
+  style: 'english' | 'urdu' = 'english'
+): string {
+  if (result.statusLabel === 'ABSENT') {
+    return style === 'urdu'
+      ? 'Imtihan mein ghair hazir rahe. Walidain rabta karein.'
+      : 'Absent from exam. Parents are requested to contact school.';
+  }
+  const pct = Number(result.percentage) || 0;
+  if (pct >= 80) {
+    return style === 'urdu'
+      ? 'Behtareen karkardagi! Aise hi mehnat jari rakhein.'
+      : 'Excellent performance, keep it up!';
+  }
+  if (pct >= 70) {
+    return style === 'urdu'
+      ? 'Bohat achi koshish. Thori aur mehnat se top kar sakte hain.'
+      : 'Very good effort! Keep striving for excellence.';
+  }
+  if (pct >= 60) {
+    return style === 'urdu'
+      ? 'Acha nateeja, mazeed tawajjo se behtari aa sakti hai.'
+      : 'Good work! With more focus, you can score even higher.';
+  }
+  if (pct >= 50) {
+    return style === 'urdu'
+      ? 'Tasalli bakhsh nateeja, rozana practice se behtari aaye gi.'
+      : 'Satisfactory performance. Consistent practice recommended.';
+  }
+  if (pct >= 40) {
+    return style === 'urdu'
+      ? 'Pass ho gaye, lekin mazeed mehnat ki zaroorat hai.'
+      : 'Fair effort, needs more regular study and revision.';
+  }
+  return style === 'urdu'
+    ? 'Parhai par sanjeeda tawajjo ki zaroorat hai.'
+    : 'Needs serious attention in studies.';
+}
+
 export function formatOrdinal(n: number): string {
   const mod100 = n % 100;
   if (mod100 >= 11 && mod100 <= 13) return `${n}th`;

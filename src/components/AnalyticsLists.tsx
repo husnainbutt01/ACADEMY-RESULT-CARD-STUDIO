@@ -1,8 +1,9 @@
-import { AlertOctagon, Award, Download, Printer } from 'lucide-react';
-import { useState } from 'react';
+import { AlertOctagon, Award, Download, PhoneCall, Printer } from 'lucide-react';
+import { useMemo, useState } from 'react';
 import type { ComputedStudentResult, SchoolClass, SchoolConfig } from '../types/school';
 import { getFailedStudents, getFailStatusLabel, getTopThreeToppers } from '../utils/calculations';
 import { downloadSummaryPdf } from '../utils/pdfExport';
+import { PtmCallListPanel } from './PtmCallListPanel';
 
 interface AnalyticsListsProps {
   schoolConfig: SchoolConfig;
@@ -17,11 +18,15 @@ export function AnalyticsLists({
   results,
   onOpenStudentCard,
 }: AnalyticsListsProps) {
-  const [activeList, setActiveList] = useState<'toppers' | 'failed'>('toppers');
+  const [activeList, setActiveList] = useState<'toppers' | 'failed' | 'ptm'>('toppers');
   const toppers = getTopThreeToppers(results);
   const failedStudents = getFailedStudents(results);
   const failStatusText = getFailStatusLabel(schoolConfig.failStatusLabel);
   const failTitleLabel = `${failStatusText.charAt(0)}${failStatusText.slice(1).toLowerCase()}`;
+  const ptmRows = useMemo(
+    () => results.map((result) => ({ schoolClass, result })),
+    [schoolClass, results]
+  );
 
   return (
     <div className="space-y-6">
@@ -43,7 +48,7 @@ export function AnalyticsLists({
           <button
             type="button"
             onClick={() => setActiveList('failed')}
-            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
               activeList === 'failed'
                 ? 'grad-settings text-white shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
@@ -52,49 +57,63 @@ export function AnalyticsLists({
             <AlertOctagon className="w-4 h-4" />
             {failTitleLabel} / Absent List ({failedStudents.length})
           </button>
-        </div>
-
-        <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => {
-              try {
-                window.print();
-              } catch {
-                // Ignore iframe print restriction
-              }
-              if (window.self !== window.top) {
+            onClick={() => setActiveList('ptm')}
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+              activeList === 'ptm'
+                ? 'bg-gradient-to-r from-rose-600 to-orange-500 text-white shadow-sm'
+                : 'text-rose-700 hover:text-rose-900 hover:bg-rose-50'
+            }`}
+          >
+            <PhoneCall className="w-4 h-4" />
+            PTM Call List ({failedStudents.length})
+          </button>
+        </div>
+
+        {activeList !== 'ptm' && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                try {
+                  window.print();
+                } catch {
+                  // Ignore iframe print restriction
+                }
+                if (window.self !== window.top) {
+                  downloadSummaryPdf(
+                    schoolConfig,
+                    schoolClass,
+                    activeList === 'toppers' ? toppers : failedStudents,
+                    activeList === 'toppers'
+                      ? 'Top 3 Position Holders'
+                      : `${failTitleLabel} & Absent Students List`
+                  );
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-800 bg-slate-100 rounded-xl hover:bg-slate-200 transition-colors"
+            >
+              <Printer className="w-4 h-4" />
+              Print List
+            </button>
+            <button
+              type="button"
+              onClick={() =>
                 downloadSummaryPdf(
                   schoolConfig,
                   schoolClass,
                   activeList === 'toppers' ? toppers : failedStudents,
-                  activeList === 'toppers'
-                    ? 'Top 3 Position Holders'
-                    : `${failTitleLabel} & Absent Students List`
-                );
+                  activeList === 'toppers' ? 'Top 3 Position Holders' : `${failTitleLabel} & Absent Students List`
+                )
               }
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-800 bg-slate-100 rounded-xl hover:bg-slate-200 transition-colors"
-          >
-            <Printer className="w-4 h-4" />
-            Print List
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              downloadSummaryPdf(
-                schoolConfig,
-                schoolClass,
-                activeList === 'toppers' ? toppers : failedStudents,
-                activeList === 'toppers' ? 'Top 3 Position Holders' : `${failTitleLabel} & Absent Students List`
-              )
-            }
-            className="grad-method1 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white rounded-xl shadow-sm hover:opacity-95 transition-opacity"
-          >
-            <Download className="w-4 h-4" />
-            Download PDF
-          </button>
-        </div>
+              className="grad-method1 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white rounded-xl shadow-sm hover:opacity-95 transition-opacity"
+            >
+              <Download className="w-4 h-4" />
+              Download PDF
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Top 3 Toppers View */}
@@ -242,6 +261,18 @@ export function AnalyticsLists({
           )}
           </div>
         </div>
+      )}
+
+      {/* PTM Call List View (Fail / Absent / Weak Students with Call & WhatsApp Invite) */}
+      {activeList === 'ptm' && (
+        <PtmCallListPanel
+          schoolConfig={schoolConfig}
+          rows={ptmRows}
+          classes={[schoolClass]}
+          onViewStudentCard={(_cid, sid) => onOpenStudentCard(sid)}
+          title={`PTM Call List — Class ${schoolClass.name}${schoolClass.section ? ` (${schoolClass.section})` : ''}`}
+          showClassFilter={false}
+        />
       )}
     </div>
   );
