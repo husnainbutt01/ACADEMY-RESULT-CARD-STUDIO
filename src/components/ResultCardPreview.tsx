@@ -123,6 +123,7 @@ export function SingleResultCardSheet({
   const reportHeading = schoolConfig.reportTitle?.trim() || 'Monthly Student Personal Report';
   const classDisplay = `${schoolClass.name}${schoolClass.section ? ` (${schoolClass.section})` : ''}`;
   const att = report.attendanceLine;
+  const showQr = schoolConfig.showQrCode !== false;
   const verifyCode = getVerificationCode(
     resolveVerificationPrincipalId(s.principalId, schoolClass.principalId, schoolConfig.principalId),
     schoolClass.id,
@@ -133,6 +134,10 @@ export function SingleResultCardSheet({
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
 
   useEffect(() => {
+    if (!showQr) {
+      setQrDataUrl('');
+      return;
+    }
     let active = true;
     QRCode.toDataURL(verifyUrl, {
       width: 180,
@@ -151,7 +156,7 @@ export function SingleResultCardSheet({
     return () => {
       active = false;
     };
-  }, [verifyUrl, schoolConfig, schoolClass, result]);
+  }, [showQr, verifyUrl, schoolConfig, schoolClass, result]);
 
     return (
       <div
@@ -386,7 +391,8 @@ export function SingleResultCardSheet({
           {(() => {
             const showStamp = schoolConfig.showSchoolStamp !== false;
             const showPrincipal = schoolConfig.showPrincipalSignature !== false;
-            const colCount = [showStamp, true, showPrincipal].filter(Boolean).length;
+            const colCount = [showStamp, showQr, showPrincipal].filter(Boolean).length;
+            if (colCount === 0) return null;
             const gridClass =
               colCount === 3
                 ? 'grid-cols-3'
@@ -417,37 +423,39 @@ export function SingleResultCardSheet({
                   </div>
                 )}
 
-                <div className="flex flex-col items-center justify-end">
-                  <a
-                    href={verifyUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title={`Scan QR to verify authentic result (${verifyDisplay})`}
-                    className="inline-flex flex-col items-center gap-0.5 text-center group"
-                  >
-                    <div className="p-1 border border-slate-400 rounded bg-white">
-                      {qrDataUrl ? (
-                        <img
-                          src={qrDataUrl}
-                          alt={`QR Verification Code ${verifyDisplay}`}
-                          width={60}
-                          height={60}
-                          className="w-[60px] h-[60px] block"
-                        />
-                      ) : (
-                        <div className="w-[60px] h-[60px] bg-slate-100 flex items-center justify-center text-[8px] font-bold text-slate-500">
-                          QR
-                        </div>
-                      )}
-                    </div>
-                    <span className="text-[8.5px] font-extrabold uppercase tracking-wider text-black mt-0.5">
-                      Scan to Verify
-                    </span>
-                    <span className="text-[7.5px] font-mono text-slate-700 leading-none">
-                      {verifyDisplay}
-                    </span>
-                  </a>
-                </div>
+                {showQr && (
+                  <div className="flex flex-col items-center justify-end">
+                    <a
+                      href={verifyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={`Scan QR to verify authentic result (${verifyDisplay})`}
+                      className="inline-flex flex-col items-center gap-0.5 text-center group"
+                    >
+                      <div className="p-1 border border-slate-400 rounded bg-white">
+                        {qrDataUrl ? (
+                          <img
+                            src={qrDataUrl}
+                            alt={`QR Verification Code ${verifyDisplay}`}
+                            width={60}
+                            height={60}
+                            className="w-[60px] h-[60px] block"
+                          />
+                        ) : (
+                          <div className="w-[60px] h-[60px] bg-slate-100 flex items-center justify-center text-[8px] font-bold text-slate-500">
+                            QR
+                          </div>
+                        )}
+                      </div>
+                      <span className="text-[8.5px] font-extrabold uppercase tracking-wider text-black mt-0.5">
+                        Scan to Verify
+                      </span>
+                      <span className="text-[7.5px] font-mono text-slate-700 leading-none">
+                        {verifyDisplay}
+                      </span>
+                    </a>
+                  </div>
+                )}
 
                 {showPrincipal && (
                   <div className="flex flex-col items-center justify-end">

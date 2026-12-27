@@ -518,6 +518,7 @@ export async function downloadSingleStudentPdf(
   result: ComputedStudentResult,
   autoPrint = false
 ): Promise<void> {
+  const showQr = schoolConfig.showQrCode !== false;
   const code = getVerificationCode(
     resolveVerificationPrincipalId(
       result.student.principalId,
@@ -532,14 +533,23 @@ export async function downloadSingleStudentPdf(
     schoolConfig.showSchoolStamp !== false || schoolConfig.showPrincipalSignature !== false
       ? preloadCardAssets(schoolConfig)
       : Promise.resolve(undefined),
-    generateQrDataUrl(verifyUrl),
-    publishVerifiedResult(schoolConfig, schoolClass, result),
+    showQr ? generateQrDataUrl(verifyUrl) : Promise.resolve(null),
+    showQr ? publishVerifiedResult(schoolConfig, schoolClass, result) : Promise.resolve(''),
   ]);
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
-  drawPersonalReportLandscapePage(doc, schoolConfig, schoolClass, result, assets, {
-    dataUrl: qrDataUrl,
-    displayCode: formatVerificationCodeDisplay(code),
-  });
+  drawPersonalReportLandscapePage(
+    doc,
+    schoolConfig,
+    schoolClass,
+    result,
+    assets,
+    showQr
+      ? {
+          dataUrl: qrDataUrl,
+          displayCode: formatVerificationCodeDisplay(code),
+        }
+      : undefined
+  );
   if (autoPrint) {
     doc.autoPrint();
   }
@@ -554,31 +564,43 @@ export async function downloadClassBulkPdf(
   autoPrint = false
 ): Promise<void> {
   if (results.length === 0) return;
+  const showQr = schoolConfig.showQrCode !== false;
   const [assets, qrList] = await Promise.all([
     schoolConfig.showSchoolStamp !== false || schoolConfig.showPrincipalSignature !== false
       ? preloadCardAssets(schoolConfig)
       : Promise.resolve(undefined),
-    Promise.all(
-      results.map(async (res) => {
-        const code = getVerificationCode(
-          resolveVerificationPrincipalId(
-            res.student.principalId,
-            schoolClass.principalId,
-            schoolConfig.principalId
-          ),
-          schoolClass.id,
-          res.student.id
-        );
-        const dataUrl = await generateQrDataUrl(getVerificationUrl(code));
-        return { dataUrl, displayCode: formatVerificationCodeDisplay(code) };
-      })
-    ),
-    publishVerifiedResultsBatch(schoolConfig, schoolClass, results),
+    showQr
+      ? Promise.all(
+          results.map(async (res) => {
+            const code = getVerificationCode(
+              resolveVerificationPrincipalId(
+                res.student.principalId,
+                schoolClass.principalId,
+                schoolConfig.principalId
+              ),
+              schoolClass.id,
+              res.student.id
+            );
+            const dataUrl = await generateQrDataUrl(getVerificationUrl(code));
+            return { dataUrl, displayCode: formatVerificationCodeDisplay(code) };
+          })
+        )
+      : Promise.resolve([]),
+    showQr
+      ? publishVerifiedResultsBatch(schoolConfig, schoolClass, results)
+      : Promise.resolve(null),
   ]);
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   results.forEach((res, idx) => {
     if (idx > 0) doc.addPage('a4', 'landscape');
-    drawPersonalReportLandscapePage(doc, schoolConfig, schoolClass, res, assets, qrList[idx]);
+    drawPersonalReportLandscapePage(
+      doc,
+      schoolConfig,
+      schoolClass,
+      res,
+      assets,
+      showQr ? qrList[idx] : undefined
+    );
   });
   if (autoPrint) {
     doc.autoPrint();

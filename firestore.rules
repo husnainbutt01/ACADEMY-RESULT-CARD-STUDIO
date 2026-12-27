@@ -186,7 +186,7 @@ service cloud.firestore {
           'logoDataUrl', 'passingPercentage', 'failStatusLabel', 'failGradeLabel', 'gradingScale',
           'globalResultsLocked', 'principalSignatureLabel', 'teacherSignatureLabel',
           'principalSignatureDataUrl', 'teacherSignatureDataUrl', 'schoolStampDataUrl',
-          'showPrincipalSignature', 'showSchoolStamp',
+          'showPrincipalSignature', 'showSchoolStamp', 'showQrCode',
           'cardTheme', 'resultStyle', 'updatedAt'
         ]) &&
         isValidId(data.principalId) &&
@@ -202,6 +202,7 @@ service cloud.firestore {
         (!('schoolStampDataUrl' in data) || isValidSafeImage(data.schoolStampDataUrl, 60000)) &&
         (!('showPrincipalSignature' in data) || data.showPrincipalSignature is bool) &&
         (!('showSchoolStamp' in data) || data.showSchoolStamp is bool) &&
+        (!('showQrCode' in data) || data.showQrCode is bool) &&
         (!('cardTheme' in data) || data.cardTheme in ['classic', 'modern-blue', 'formal-green']) &&
         (!('resultStyle' in data) || data.resultStyle in ['standard', 'compact', 'transcript']) &&
         data.passingPercentage is number && data.passingPercentage >= 1 && data.passingPercentage <= 90 &&

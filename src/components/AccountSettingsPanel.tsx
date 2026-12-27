@@ -13,6 +13,7 @@ import {
   Palette,
   PenTool,
   Plus,
+  QrCode,
   RefreshCw,
   RotateCcw,
   Save,
@@ -237,6 +238,7 @@ export function AccountSettingsPanel({
     schoolStampDataUrl: schoolConfig.schoolStampDataUrl || '',
     showPrincipalSignature: schoolConfig.showPrincipalSignature !== false,
     showSchoolStamp: schoolConfig.showSchoolStamp !== false,
+    showQrCode: schoolConfig.showQrCode !== false,
     cardTheme: resolveCardTheme(schoolConfig.cardTheme).id,
     resultStyle: 'standard',
   });
@@ -265,6 +267,7 @@ export function AccountSettingsPanel({
       schoolStampDataUrl: schoolConfig.schoolStampDataUrl || '',
       showPrincipalSignature: schoolConfig.showPrincipalSignature !== false,
       showSchoolStamp: schoolConfig.showSchoolStamp !== false,
+      showQrCode: schoolConfig.showQrCode !== false,
       cardTheme: resolveCardTheme(schoolConfig.cardTheme).id,
       resultStyle: 'standard',
     });
@@ -1184,22 +1187,28 @@ export function AccountSettingsPanel({
                   </span>
                 </div>
 
-                {/* School Stamp & Principal Signature Preview Row (no teacher signature) */}
+                {/* School Stamp, QR Code & Principal Signature Preview Row */}
                 {(() => {
                   const showStamp = form.showSchoolStamp !== false;
+                  const showQr = form.showQrCode !== false;
                   const showPrincipal = form.showPrincipalSignature !== false;
-                  if (!showStamp && !showPrincipal) {
+                  const activeCount = [showStamp, showQr, showPrincipal].filter(Boolean).length;
+                  if (activeCount === 0) {
                     return (
                       <div className="pt-4 text-center text-[11px] font-medium text-slate-400">
-                        School Stamp &amp; Principal Signature result card par hidden hain.
+                        School Stamp, QR Code &amp; Principal Signature result card par hidden hain.
                       </div>
                     );
                   }
+                  const gridCols =
+                    activeCount === 3
+                      ? 'grid-cols-3'
+                      : activeCount === 2
+                        ? 'grid-cols-2'
+                        : 'grid-cols-1 max-w-xs mx-auto';
                   return (
                     <div
-                      className={`grid gap-4 sm:gap-8 pt-4 text-center text-[11px] font-semibold text-slate-700 ${
-                        showStamp && showPrincipal ? 'grid-cols-2' : 'grid-cols-1 max-w-xs mx-auto'
-                      }`}
+                      className={`grid gap-4 sm:gap-6 pt-4 text-center text-[11px] font-semibold text-slate-700 items-end ${gridCols}`}
                     >
                       {showStamp && (
                         <div className="flex flex-col items-center justify-end">
@@ -1219,6 +1228,16 @@ export function AccountSettingsPanel({
                           <div className={`w-full border-t ${activeTheme.sigBorder} pt-1`}>
                             Official School Stamp
                           </div>
+                        </div>
+                      )}
+                      {showQr && (
+                        <div className="flex flex-col items-center justify-end">
+                          <div className="p-1.5 rounded border border-slate-300 bg-white mb-1 inline-flex flex-col items-center">
+                            <QrCode className="w-8 h-8 text-slate-900" aria-hidden="true" />
+                          </div>
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-700">
+                            Scan to Verify
+                          </span>
                         </div>
                       )}
                       {showPrincipal && (
@@ -1635,7 +1654,7 @@ export function AccountSettingsPanel({
         </div>
 
         {/* Show / Hide Toggles for Result Card Footer */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <label
             className={`flex items-center justify-between gap-3 rounded-xl border p-3.5 transition-colors ${
               isPrincipal ? 'cursor-pointer hover:bg-slate-50' : 'opacity-70'
@@ -1659,6 +1678,36 @@ export function AccountSettingsPanel({
               checked={form.showSchoolStamp !== false}
               onChange={(e) =>
                 setForm((prev) => ({ ...prev, showSchoolStamp: e.target.checked }))
+              }
+              className="h-4 w-4 accent-emerald-600 rounded shrink-0"
+            />
+          </label>
+
+          <label
+            className={`flex items-center justify-between gap-3 rounded-xl border p-3.5 transition-colors ${
+              isPrincipal ? 'cursor-pointer hover:bg-slate-50' : 'opacity-70'
+            } ${
+              form.showQrCode !== false
+                ? 'border-emerald-200 bg-emerald-50/50'
+                : 'border-slate-200 bg-slate-50/60'
+            }`}
+          >
+            <div>
+              <p className="text-xs font-bold text-slate-900">
+                Show QR Code on Result Card
+              </p>
+              <p className="text-[11px] text-slate-500">
+                {form.showQrCode !== false
+                  ? 'ON — Card aur PDF par QR code show hoga (auto-verified).'
+                  : 'OFF — Card aur PDF par QR code nahi aayega.'}
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              disabled={!isPrincipal}
+              checked={form.showQrCode !== false}
+              onChange={(e) =>
+                setForm((prev) => ({ ...prev, showQrCode: e.target.checked }))
               }
               className="h-4 w-4 accent-emerald-600 rounded shrink-0"
             />

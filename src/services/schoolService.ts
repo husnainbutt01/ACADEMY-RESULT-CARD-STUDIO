@@ -618,6 +618,7 @@ export async function saveSchoolConfig(
     schoolStampDataUrl: sanitizeLogoUrl(config.schoolStampDataUrl || '', 60000),
     showPrincipalSignature: config.showPrincipalSignature !== false,
     showSchoolStamp: config.showSchoolStamp !== false,
+    showQrCode: config.showQrCode !== false,
     cardTheme:
       config.cardTheme === 'modern-blue' || config.cardTheme === 'formal-green'
         ? config.cardTheme
@@ -709,6 +710,7 @@ export function subscribeSchoolConfig(
             DEFAULT_SCHOOL_CONFIG.teacherSignatureLabel,
           showPrincipalSignature: raw.showPrincipalSignature !== false,
           showSchoolStamp: raw.showSchoolStamp !== false,
+          showQrCode: raw.showQrCode !== false,
         };
         cacheSchoolConfigForPrincipal(safePrincipalId, cfg);
         onData(cfg);

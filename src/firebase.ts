@@ -410,6 +410,7 @@ export const DEFAULT_SCHOOL_CONFIG: Omit<SchoolConfig, 'updatedAt'> = {
   schoolStampDataUrl: '',
   showPrincipalSignature: true,
   showSchoolStamp: true,
+  showQrCode: true,
   cardTheme: 'classic',
   resultStyle: 'standard',
 };

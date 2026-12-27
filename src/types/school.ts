@@ -31,6 +31,7 @@ export interface SchoolConfig {
   schoolStampDataUrl?: string;
   showPrincipalSignature?: boolean;
   showSchoolStamp?: boolean;
+  showQrCode?: boolean;
   cardTheme?: CardTheme;
   resultStyle?: ResultStyle;
   updatedAt?: Timestamp;

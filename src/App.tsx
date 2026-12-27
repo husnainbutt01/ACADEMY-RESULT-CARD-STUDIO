@@ -98,7 +98,11 @@ import type {
 } from './types/school';
 import { AdminNoticesBanner } from './components/AdminNoticesBanner';
 import { computeClassResults } from './utils/calculations';
-import { publishVerifiedResult, publishVerifiedResultsBatch } from './utils/resultVerification';
+import {
+  publishVerifiedResult,
+  publishVerifiedResultsAllClasses,
+  publishVerifiedResultsBatch,
+} from './utils/resultVerification';
 import {
   appendActivity,
   cacheAllStudentsMap,
@@ -1056,6 +1060,51 @@ export default function App() {
     return true;
   };
 
+  // Automatic zero-click QR verification for all saved & existing results whenever QR is enabled
+  useEffect(() => {
+    if (
+      !canUseFirestore ||
+      !isOnline ||
+      !staffUser ||
+      schoolConfig.showQrCode === false ||
+      classes.length === 0
+    ) {
+      return;
+    }
+
+    const totalStudentRecords = classes.reduce(
+      (sum, cls) => sum + (studentsByClass[cls.id]?.length || 0),
+      0
+    );
+    if (totalStudentRecords === 0) return;
+
+    const timer = window.setTimeout(() => {
+      const gradingRules = {
+        failStatusLabel: schoolConfig.failStatusLabel,
+        failGradeLabel: schoolConfig.failGradeLabel,
+        gradingScale: schoolConfig.gradingScale,
+      };
+      const allEntries = classes.flatMap((cls) => {
+        const list = studentsByClass[cls.id] || [];
+        if (list.length === 0) return [];
+        const computed = computeClassResults(
+          cls,
+          list,
+          schoolConfig.passingPercentage,
+          undefined,
+          gradingRules
+        );
+        return computed.map((result) => ({ schoolClass: cls, result }));
+      });
+      if (allEntries.length === 0) return;
+      void publishVerifiedResultsAllClasses(schoolConfig, allEntries, { force: false });
+    }, 600);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [canUseFirestore, isOnline, staffUser, schoolConfig, classes, studentsByClass]);
+
   // Handlers with offline-first persistence + role/lock/tenant enforcement
   const handleSaveSchoolConfig = async (cfg: Omit<SchoolConfig, 'updatedAt'>) => {
     if (!assertPrincipalAccess('school settings update') || !staffUser) return;
@@ -1542,7 +1591,7 @@ export default function App() {
 
     if (canUseFirestore) {
       void saveStudentsBatch(activeClassId, changedSubset);
-      if (isOnline && activeClass) {
+      if (isOnline && activeClass && schoolConfig.showQrCode !== false) {
         markLastSyncedNow();
         const nextList = (studentsByClass[activeClassId] || [])
           .map((s) => updatedMap.get(s.id) || s);
@@ -1559,6 +1608,8 @@ export default function App() {
           activeClass,
           computed.filter((r) => changedIds.has(r.student.id))
         );
+      } else if (isOnline && activeClass) {
+        markLastSyncedNow();
       }
     } else {
       const q = enqueuePendingOp('saveStudents', {
@@ -1723,11 +1774,13 @@ export default function App() {
             gradingRules
           );
           const savedIds = new Set(saved.map((r) => r.id));
-          void publishVerifiedResultsBatch(
-            schoolConfig,
-            targetCls,
-            computed.filter((r) => savedIds.has(r.student.id))
-          );
+          if (schoolConfig.showQrCode !== false) {
+            void publishVerifiedResultsBatch(
+              schoolConfig,
+              targetCls,
+              computed.filter((r) => savedIds.has(r.student.id))
+            );
+          }
         }
       }
     } else {
@@ -1833,7 +1886,7 @@ export default function App() {
           gradingRules
         );
         const targetRes = computed.find((r) => r.student.id === savedStudent.id);
-        if (targetRes) {
+        if (targetRes && schoolConfig.showQrCode !== false) {
           void publishVerifiedResult(schoolConfig, updatedClass, targetRes);
         }
       }

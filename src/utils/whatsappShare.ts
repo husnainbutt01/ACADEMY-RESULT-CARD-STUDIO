@@ -146,14 +146,18 @@ export function buildWhatsAppResultMessage(params: {
     );
   }
   lines.push(`💬 *Remarks:* ${remark}`);
-  const verifyCode = getVerificationCode(
-    resolveVerificationPrincipalId(s.principalId, schoolClass.principalId, schoolConfig.principalId),
-    schoolClass.id,
-    s.id
-  );
-  const verifyUrl = getVerificationUrl(verifyCode);
-  lines.push('');
-  lines.push(`🔒 *Verify Result & 🔊 Urdu Audio Suniye:* ${verifyUrl}`);
+  if (schoolConfig.showQrCode !== false) {
+    const verifyCode = getVerificationCode(
+      resolveVerificationPrincipalId(s.principalId, schoolClass.principalId, schoolConfig.principalId),
+      schoolClass.id,
+      s.id
+    );
+    const verifyUrl = getVerificationUrl(verifyCode);
+    lines.push('');
+    lines.push(`🔒 *Verify Result & 🔊 Urdu Audio Suniye:* ${verifyUrl}`);
+  } else {
+    lines.push('');
+  }
   lines.push('Generated via Result Studio (https://resultstudio.web.app)');
 
   return lines.filter((line, idx, arr) => line !== '' || arr[idx - 1] !== '').join('\n');

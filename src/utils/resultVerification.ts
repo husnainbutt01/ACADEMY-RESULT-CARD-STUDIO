@@ -156,18 +156,20 @@ export function buildVerifiedResultPayload(
   const studentId = cleanId(result.student.id, 'student');
   const verificationCode = getVerificationCode(principalId, classId, studentId);
 
+  const safeRoundResults = Array.isArray(result.roundResults) ? result.roundResults : [];
   const manualRemark =
-    [...result.roundResults]
+    [...safeRoundResults]
       .reverse()
-      .find((rr) => rr.remarks.trim().length > 0)?.remarks ||
-    result.student.remarks ||
+      .find((rr) => String(rr?.remarks || '').trim().length > 0)?.remarks ||
+    result.student?.remarks ||
     '';
-  const finalRemark = manualRemark.trim() || getAutoRemark(result, 'english');
+  const finalRemark = String(manualRemark || '').trim() || getAutoRemark(result, 'english');
 
-  const classLabel = `${schoolClass.name}${schoolClass.section ? ` (${schoolClass.section})` : ''}`;
+  const classLabel = `${schoolClass.name || 'Class'}${schoolClass.section ? ` (${schoolClass.section})` : ''}`;
 
-  const subjects: VerifiedSubjectEntry[] = result.subjectDetails
-    .filter((sd) => sd.maxMarks > 0)
+  const safeSubjectDetails = Array.isArray(result.subjectDetails) ? result.subjectDetails : [];
+  const subjects: VerifiedSubjectEntry[] = safeSubjectDetails
+    .filter((sd) => Number(sd?.maxMarks) > 0)
     .slice(0, 15)
     .map((sd) => ({
       name: cleanText(sd.subjectName, 60) || 'Subject',
@@ -553,7 +555,15 @@ export async function publishVerifiedResultsAllClasses(
   const seenCodes = new Set<string>();
   const toWrite: PreparedVerificationItem[] = [];
   for (const entry of entries) {
-    const payload = buildVerifiedResultPayload(schoolConfig, entry.schoolClass, entry.result);
+    let payload: VerifiedResultRecord;
+    try {
+      payload = buildVerifiedResultPayload(schoolConfig, entry.schoolClass, entry.result);
+    } catch (err) {
+      summary.failed += 1;
+      summary.lastError = err instanceof Error ? err.message : 'Invalid student result payload.';
+      console.warn('Skipping malformed QR result payload:', err);
+      continue;
+    }
     const code = payload.verificationCode;
     if (seenCodes.has(code)) {
       summary.skipped += 1;

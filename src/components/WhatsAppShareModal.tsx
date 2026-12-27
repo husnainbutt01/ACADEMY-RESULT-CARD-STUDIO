@@ -47,6 +47,11 @@ export function WhatsAppShareModal({
 
   const syncVerificationRecord = useCallback(
     async (force = false) => {
+      if (schoolConfig.showQrCode === false) {
+        setSyncState('synced');
+        setSyncError('');
+        return;
+      }
       setSyncState('syncing');
       setSyncError('');
       const outcome = await publishVerifiedResultWithStatus(schoolConfig, schoolClass, result, {
@@ -66,6 +71,11 @@ export function WhatsAppShareModal({
     setPhone(getSavedParentPhone(schoolClass.id, s.id, s.rollNo));
     setMessage(buildWhatsAppResultMessage({ schoolConfig, schoolClass, result }));
     setCopied(false);
+    if (schoolConfig.showQrCode === false) {
+      setSyncState('synced');
+      setSyncError('');
+      return;
+    }
     let active = true;
     setSyncState('syncing');
     setSyncError('');
@@ -138,19 +148,19 @@ export function WhatsAppShareModal({
         </div>
 
         <div className="p-5 space-y-4 overflow-y-auto">
-          {syncState === 'syncing' && (
+          {schoolConfig.showQrCode !== false && syncState === 'syncing' && (
             <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-600">
               <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600 shrink-0" />
               <span>Syncing official QR verification link to database...</span>
             </div>
           )}
-          {syncState === 'synced' && (
+          {schoolConfig.showQrCode !== false && syncState === 'synced' && (
             <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800">
               <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
               <span>QR verification link is live &amp; ready for parents to scan.</span>
             </div>
           )}
-          {syncState === 'error' && (
+          {schoolConfig.showQrCode !== false && syncState === 'error' && (
             <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
               <div className="flex items-center gap-2 min-w-0">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />

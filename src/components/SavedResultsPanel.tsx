@@ -15,7 +15,6 @@ import {
   Printer,
   ScrollText,
   Search,
-  ShieldCheck,
   Trash2,
   Trophy,
   Unlock,
@@ -25,10 +24,6 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ComputedStudentResult, SchoolClass, SchoolConfig, StudentRecord } from '../types/school';
 import { computeClassResults, getFailStatusLabel } from '../utils/calculations';
-import {
-  countPendingVerificationEntries,
-  publishVerifiedResultsAllClasses,
-} from '../utils/resultVerification';
 import { ErrorBoundary } from './ErrorBoundary';
 import { PtmCallListPanel } from './PtmCallListPanel';
 import { WhatsAppShareModal } from './WhatsAppShareModal';
@@ -102,23 +97,11 @@ export function SavedResultsPanel({
     result: ComputedStudentResult;
   } | null>(null);
   const [showPtmModal, setShowPtmModal] = useState(false);
-  const [syncingQr, setSyncingQr] = useState(false);
-  const [qrProgress, setQrProgress] = useState<{ done: number; total: number } | null>(null);
-  const [qrSyncBanner, setQrSyncBanner] = useState<{
-    tone: 'success' | 'error';
-    text: string;
-  } | null>(null);
   const pdfTimerRef = useRef<number | null>(null);
-  const mountedRef = useRef(true);
-  const qrUnlockTimerRef = useRef<number | null>(null);
-  const qrBgRunningRef = useRef(false);
 
   useEffect(() => {
-    mountedRef.current = true;
     return () => {
-      mountedRef.current = false;
       if (pdfTimerRef.current) window.clearTimeout(pdfTimerRef.current);
-      if (qrUnlockTimerRef.current) window.clearTimeout(qrUnlockTimerRef.current);
     };
   }, []);
 
@@ -393,103 +376,6 @@ export function SavedResultsPanel({
             <PhoneCall className="w-4 h-4" aria-hidden="true" />
             PTM Call List ({totalFailAbsentStudents})
           </button>
-          <button
-            type="button"
-            disabled={totalStudents === 0 || syncingQr}
-            onClick={async () => {
-              if (syncingQr) return;
-              const startedAt = performance.now();
-              const allEntries = classSummaries.flatMap((s) =>
-                s.computed.map((result) => ({ schoolClass: s.schoolClass, result }))
-              );
-              if (allEntries.length === 0) return;
-
-              if (qrBgRunningRef.current) {
-                setQrSyncBanner({
-                  tone: 'success',
-                  text: `${allEntries.length} result(s) verification ke liye submit ho chuke hain — background sync jaari hai.`,
-                });
-                return;
-              }
-
-              const precheck = countPendingVerificationEntries(schoolConfig, allEntries);
-              if (precheck.pending === 0) {
-                setQrSyncBanner({
-                  tone: 'success',
-                  text: `Tamam ${precheck.total} result(s) already verified hain! Ab koi bhi QR code scan karega to student ka official result aur Verified status dikhega.`,
-                });
-                return;
-              }
-
-              qrBgRunningRef.current = true;
-              setSyncingQr(true);
-              setQrProgress({ done: precheck.alreadyVerified, total: precheck.total });
-              setQrSyncBanner(null);
-
-              let settled = false;
-              if (qrUnlockTimerRef.current) window.clearTimeout(qrUnlockTimerRef.current);
-              qrUnlockTimerRef.current = window.setTimeout(() => {
-                if (settled || !mountedRef.current) return;
-                // Unlock UI immediately on large batches while real Firestore writes finish in background
-                setSyncingQr(false);
-                setQrProgress(null);
-                setQrSyncBanner({
-                  tone: 'success',
-                  text: `${precheck.total} result(s) verification ke liye submit ho gaye hain (background sync jaari hai — aap kaam jari rakh sakte hain).`,
-                });
-              }, 800);
-
-              try {
-                const stats = await publishVerifiedResultsAllClasses(schoolConfig, allEntries, {
-                  force: false,
-                  onProgress: (done, total) => {
-                    if (!mountedRef.current || !qrBgRunningRef.current) return;
-                    setQrProgress({ done, total });
-                  },
-                });
-                settled = true;
-                if (qrUnlockTimerRef.current) {
-                  window.clearTimeout(qrUnlockTimerRef.current);
-                  qrUnlockTimerRef.current = null;
-                }
-                if (!mountedRef.current) return;
-                const elapsedSec = Math.max(0.1, (performance.now() - startedAt) / 1000).toFixed(1);
-                const verifiedTotal = stats.synced + stats.skipped;
-                if (stats.failed > 0) {
-                  setQrSyncBanner({
-                    tone: 'error',
-                    text: `${verifiedTotal} result(s) verified, ${stats.failed} failed — ${stats.lastError || 'Please check internet connection and try again.'}`,
-                  });
-                } else {
-                  setQrSyncBanner({
-                    tone: 'success',
-                    text: `Tamam ${verifiedTotal} result(s) ${elapsedSec}s mein verified ho gaye! Ab koi bhi QR code scan karega to student ka official result aur Verified status dikhega.`,
-                  });
-                }
-              } finally {
-                settled = true;
-                qrBgRunningRef.current = false;
-                if (qrUnlockTimerRef.current) {
-                  window.clearTimeout(qrUnlockTimerRef.current);
-                  qrUnlockTimerRef.current = null;
-                }
-                if (mountedRef.current) {
-                  setSyncingQr(false);
-                  setQrProgress(null);
-                }
-              }
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 border border-white/25 rounded-xl shadow-sm transition-all disabled:opacity-45 cursor-pointer"
-          >
-            {syncingQr ? (
-              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-            ) : (
-              <ShieldCheck className="w-4 h-4" aria-hidden="true" />
-            )}
-            {syncingQr && qrProgress
-              ? `Verifying ${qrProgress.done}/${qrProgress.total}...`
-              : 'Verify All Results (QR)'}
-          </button>
           {canMoveResults && (
             <button
               type="button"
@@ -520,27 +406,6 @@ export function SavedResultsPanel({
           </div>
         </div>
       </div>
-
-      {qrSyncBanner && (
-        <div
-          role="status"
-          className={`flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border text-xs font-bold ${
-            qrSyncBanner.tone === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-amber-50 border-amber-200 text-amber-900'
-          }`}
-        >
-          <span>{qrSyncBanner.text}</span>
-          <button
-            type="button"
-            onClick={() => setQrSyncBanner(null)}
-            className="p-1 rounded-md hover:bg-black/5 cursor-pointer"
-            aria-label="Dismiss QR sync status"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
 
       {/* Per-Class Quick Summary Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
