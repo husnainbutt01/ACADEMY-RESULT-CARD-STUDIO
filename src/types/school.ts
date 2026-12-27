@@ -36,6 +36,8 @@ export interface SchoolConfig {
   updatedAt?: Timestamp;
 }
 
+export type PlanId = 'trial' | 'starter' | 'term_pro' | 'premium';
+
 export interface StaffUser {
   uid: string;
   principalId?: string;
@@ -49,6 +51,10 @@ export interface StaffUser {
   accountActive?: boolean;
   validityDays?: number;
   expiresAt?: Timestamp | null;
+  planId?: PlanId;
+  customDailyScanLimit?: number | null;
+  aiScanDate?: string;
+  aiScansUsedToday?: number;
   lastLoginAt?: Timestamp;
   lastPasswordChangedAt?: Timestamp;
   passwordChangeCount?: number;

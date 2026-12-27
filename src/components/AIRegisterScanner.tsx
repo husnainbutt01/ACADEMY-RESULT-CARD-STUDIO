@@ -23,17 +23,26 @@ import {
   Zap,
 } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
-import { DEFAULT_ACADEMY_SUBJECTS, auth } from '../firebase';
+import { DEFAULT_ACADEMY_SUBJECTS, auth, isWebsiteOwnerEmail } from '../firebase';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { consumeDailyAiScan } from '../services/schoolService';
 import type {
   RoundConfig,
   SchoolClass,
   SchoolConfig,
+  StaffUser,
   StudentRecord,
   StudentRoundData,
   SubjectConfig,
 } from '../types/school';
 import { calculateGrade, getClassRounds } from '../utils/calculations';
+import {
+  getEffectiveDailyScanLimit,
+  getEffectivePlan,
+  getScansRemainingToday,
+  getScansUsedToday,
+  hasCustomScanOverride,
+} from '../utils/plans';
 import {
   sanitizeNumber,
   sanitizeText,
@@ -45,6 +54,8 @@ interface AIRegisterScannerProps {
   classes: SchoolClass[];
   studentsByClass: Record<string, StudentRecord[]>;
   isPrincipal: boolean;
+  staffUser?: StaffUser | null;
+  onScanUsageUpdated?: (aiScanDate: string, aiScansUsedToday: number) => void;
   onBackToDashboard: () => void;
   onCreateClass: (
     cls: Omit<SchoolClass, 'id' | 'classKey' | 'createdAt' | 'updatedAt'>
@@ -587,6 +598,8 @@ export function AIRegisterScanner({
   classes,
   studentsByClass,
   isPrincipal,
+  staffUser,
+  onScanUsageUpdated,
   onBackToDashboard,
   onCreateClass,
   onUpdateClassMeta,
@@ -595,6 +608,13 @@ export function AIRegisterScanner({
   onRedirectToSaved,
 }: AIRegisterScannerProps) {
   const isOnline = useOnlineStatus();
+  const isOwnerUser = isWebsiteOwnerEmail(staffUser?.email);
+  const currentPlan = getEffectivePlan(staffUser);
+  const dailyScanLimit = getEffectiveDailyScanLimit(staffUser);
+  const scansUsedToday = getScansUsedToday(staffUser);
+  const scansRemainingToday = getScansRemainingToday(staffUser);
+  const isCustomLimitActive = hasCustomScanOverride(staffUser);
+  const isDailyLimitReached = Boolean(staffUser && !isOwnerUser && scansRemainingToday <= 0);
   // Build unified class selector: all existing classes + missing 1st-to-BS presets (Principal)
   const targetOptions = useMemo(() => {
     const existingByNorm = new Map<string, SchoolClass>();
@@ -1106,6 +1126,13 @@ export function AIRegisterScanner({
     if (!selectedOption || !imagePreview || isLockedForUser || scanInFlightRef.current) {
       return;
     }
+    if (isDailyLimitReached) {
+      setIsInvalidSheetError(false);
+      setScanError(
+        `Aap ki aaj ki AI Register Scanner limit (${dailyScanLimit} pages/day — ${currentPlan.name} Plan) puri ho gayi hai. Plan upgrade karwane ya custom limit barhane ke liye Admin (0323-8849928) se rabta karein.`
+      );
+      return;
+    }
     scanInFlightRef.current = true;
     setScanning(true);
     setScanError(null);
@@ -1163,6 +1190,15 @@ export function AIRegisterScanner({
             'No readable student marks were found in this photo. Please upload a clear, well-lit photo of a school result register or marks sheet containing student names, roll numbers, and subject marks.'
         );
         return;
+      }
+
+      if (staffUser) {
+        try {
+          const updatedUsage = await consumeDailyAiScan(staffUser);
+          onScanUsageUpdated?.(updatedUsage.aiScanDate, updatedUsage.aiScansUsedToday);
+        } catch {
+          // Do not discard extracted results if quota write experiences a transient network blip
+        }
       }
 
       const passingPct =
@@ -1969,6 +2005,56 @@ export function AIRegisterScanner({
         </div>
       </div>
 
+      {/* Daily AI Scan Plan Quota Meter */}
+      {staffUser && (
+        <div
+          className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 ${
+            isDailyLimitReached
+              ? 'bg-red-50 border-red-200'
+              : 'bg-white border-slate-200 shadow-sm'
+          }`}
+        >
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`inline-flex items-center px-2.5 py-0.5 rounded-md border text-[11px] font-extrabold ${currentPlan.badgeClass}`}
+              >
+                {currentPlan.name} Plan
+              </span>
+              {isCustomLimitActive && !isOwnerUser && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-purple-100 border border-purple-200 text-purple-800 text-[10px] font-extrabold">
+                  Custom Limit Active
+                </span>
+              )}
+              <span className="text-xs font-extrabold text-slate-900 font-mono-num">
+                {isOwnerUser
+                  ? 'Unlimited Daily Scans (Owner)'
+                  : `${scansUsedToday} / ${dailyScanLimit} Pages Used Today (${scansRemainingToday} left)`}
+              </span>
+            </div>
+            {isDailyLimitReached ? (
+              <p className="text-xs font-semibold text-red-700">
+                Aaj ki AI scan limit puri ho gayi hai. Plan upgrade ya limit barhane ke liye call/WhatsApp karein: <strong>0323-8849928</strong>.
+              </p>
+            ) : !isOwnerUser ? (
+              <div className="w-60 max-w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    scansRemainingToday <= 2 ? 'bg-amber-500' : 'bg-emerald-500'
+                  }`}
+                  style={{ width: `${Math.min(100, Math.round((scansUsedToday / Math.max(1, dailyScanLimit)) * 100))}%` }}
+                />
+              </div>
+            ) : null}
+          </div>
+          {!isOwnerUser && (
+            <span className="text-[11px] font-semibold text-slate-500">
+              Need more pages/day? Contact <strong>0323-8849928</strong>
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Step 1: Class & Round Selection */}
       <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2301,17 +2387,19 @@ export function AIRegisterScanner({
                   <div className="flex flex-wrap gap-2.5">
                     <button
                       type="button"
-                      disabled={!isOnline || scanning || rotating || saving || isLockedForUser}
+                      disabled={!isOnline || scanning || rotating || saving || isLockedForUser || isDailyLimitReached}
                       aria-busy={scanning}
                       aria-label={
                         !isOnline
                           ? 'AI Register Scanner unavailable offline'
-                          : 'Scan register photo with AI'
+                          : isDailyLimitReached
+                            ? 'Daily AI scan limit reached'
+                            : 'Scan register photo with AI'
                       }
                       onClick={handleScanWithAI}
                       className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white rounded-xl shadow-md hover:opacity-95 disabled:opacity-60 disabled:cursor-not-allowed"
                       style={{
-                        background: !isOnline
+                        background: !isOnline || isDailyLimitReached
                           ? '#64748b'
                           : 'linear-gradient(135deg, #39d24a 0%, #08b93a 100%)',
                       }}
@@ -2320,6 +2408,11 @@ export function AIRegisterScanner({
                         <>
                           <WifiOff className="w-4 h-4" />
                           Offline — Internet Required
+                        </>
+                      ) : isDailyLimitReached ? (
+                        <>
+                          <Lock className="w-4 h-4" />
+                          Daily Limit Reached ({dailyScanLimit}/day)
                         </>
                       ) : scanning ? (
                         <>

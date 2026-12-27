@@ -7,6 +7,7 @@ import {
   CalendarClock,
   Check,
   Copy,
+  Crown,
   Database,
   Eye,
   EyeOff,
@@ -18,6 +19,7 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   Unlock,
   UserPlus,
@@ -60,6 +62,7 @@ import {
   timestampToMillis,
   toggleAdminNoticeActive,
   updateStaffAccountAccess,
+  updateStaffPlanAndLimits,
   type CrossAcademyAuditLogItem,
 } from '../services/schoolService';
 import type {
@@ -68,12 +71,22 @@ import type {
   AdminNoticeSeverity,
   AdminNoticeTargetType,
   AdminWarningRecord,
+  PlanId,
   SchoolClass,
   SchoolConfig,
   StaffUser,
   StudentRecord,
   UserRole,
 } from '../types/school';
+import {
+  PLAN_DEFINITIONS,
+  PLAN_LIST,
+  getEffectiveDailyScanLimit,
+  getEffectivePlan,
+  getEffectivePlanId,
+  getScansUsedToday,
+  hasCustomScanOverride,
+} from '../utils/plans';
 import {
   generateStrongPassword,
   hashAdminPassword,
@@ -171,6 +184,8 @@ export function HiddenAdminPanel({
   const [newRole, setNewRole] = useState<Extract<UserRole, 'teacher' | 'principal'>>('principal');
   const [newOwnerPrincipalId, setNewOwnerPrincipalId] = useState<string>(currentUser.uid);
   const [newDays, setNewDays] = useState<number>(30);
+  const [newPlanId, setNewPlanId] = useState<PlanId>('starter');
+  const [newCustomScanLimit, setNewCustomScanLimit] = useState<string>('');
   const [selectedClassIds, setSelectedClassIds] = useState<string[]>(() =>
     classes[0] ? [classes[0].id] : []
   );
@@ -183,6 +198,13 @@ export function HiddenAdminPanel({
   // Set / Cut exact validity days inline editor
   const [editingDaysUid, setEditingDaysUid] = useState<string | null>(null);
   const [editingDaysValue, setEditingDaysValue] = useState<string>('5');
+
+  // Plan Upgrade & Custom Daily Scan Limit Editor modal state
+  const [editingPlanUser, setEditingPlanUser] = useState<StaffUser | null>(null);
+  const [editPlanId, setEditPlanId] = useState<PlanId>('starter');
+  const [editCustomLimit, setEditCustomLimit] = useState<string>('');
+  const [editSyncDaysWithPlan, setEditSyncDaysWithPlan] = useState<boolean>(false);
+  const [savingPlanEdit, setSavingPlanEdit] = useState<boolean>(false);
 
   // Change Admin Panel Password form
   const [showChangePw, setShowChangePw] = useState(false);
@@ -481,6 +503,8 @@ export function HiddenAdminPanel({
 
     setCreating(true);
     try {
+      const parsedCustomLimit =
+        newCustomScanLimit.trim() !== '' ? Math.max(1, Math.min(1000, Math.floor(Number(newCustomScanLimit)))) : null;
       const created = await provisionStaffAccountWithExpiry({
         email: newEmail.trim(),
         password: newPassword,
@@ -497,6 +521,8 @@ export function HiddenAdminPanel({
               ? selectedClassIds
               : [],
         validityDays: newDays,
+        planId: newPlanId,
+        customDailyScanLimit: Number.isFinite(parsedCustomLimit) ? parsedCustomLimit : null,
         existingUsersForSharding: users,
       });
       const updated = [...users, created].sort((a, b) => a.email.localeCompare(b.email));
@@ -507,11 +533,12 @@ export function HiddenAdminPanel({
           ? 'Primary DB'
           : created.databaseId;
       flashMsg(
-        `${created.academyName || created.email} (${newDays === 0 ? 'Unlimited' : `${newDays} days`}) account "${dbLabel}" par ban gaya!`
+        `${created.academyName || created.email} (${PLAN_DEFINITIONS[newPlanId].name} · ${newDays === 0 ? 'Unlimited' : `${newDays} days`}) account "${dbLabel}" par ban gaya!`
       );
       setNewName('');
       setNewAcademyName('');
       setNewEmail('');
+      setNewCustomScanLimit('');
       setNewPassword(generateStrongPassword(10));
     } catch (err) {
       const raw = err instanceof Error ? err.message : String(err);
@@ -644,6 +671,59 @@ export function HiddenAdminPanel({
     }
     const nextDays = Math.max(0, currentRemaining - cutDays);
     await handleSetExactDays(user, nextDays);
+  };
+
+  const openPlanEditor = (u: StaffUser) => {
+    setEditingPlanUser(u);
+    setEditPlanId(getEffectivePlanId(u));
+    setEditCustomLimit(hasCustomScanOverride(u) ? String(u.customDailyScanLimit) : '');
+    setEditSyncDaysWithPlan(false);
+  };
+
+  const handleSavePlanAndLimit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPlanUser) return;
+    setPanelError(null);
+    setSavingPlanEdit(true);
+    try {
+      const trimmed = editCustomLimit.trim();
+      const parsedCustom =
+        trimmed === ''
+          ? null
+          : Math.max(1, Math.min(1000, Math.floor(Number(trimmed))));
+      if (trimmed !== '' && (!Number.isFinite(parsedCustom) || parsedCustom === null)) {
+        setPanelError('Custom daily scan limit 1 se 1000 ke darmiyan valid number hona chahiye.');
+        setSavingPlanEdit(false);
+        return;
+      }
+      const planDef = PLAN_DEFINITIONS[editPlanId];
+      const payload: {
+        planId: PlanId;
+        customDailyScanLimit: number | null;
+        validityDays?: number;
+        expiresAt?: Timestamp | null;
+      } = {
+        planId: editPlanId,
+        customDailyScanLimit: parsedCustom,
+      };
+      if (editSyncDaysWithPlan) {
+        payload.validityDays = planDef.durationDays;
+        payload.expiresAt = computeExpiresAtFromDays(planDef.durationDays);
+      }
+      await updateStaffPlanAndLimits(editingPlanUser.uid, payload);
+      await loadUsers();
+      const effectiveLimit = parsedCustom ?? planDef.dailyScanLimit;
+      flashMsg(
+        `${editingPlanUser.email} updated: ${planDef.name} plan · ${effectiveLimit} AI scans/day${
+          parsedCustom !== null ? ' (Custom Limit)' : ''
+        }${editSyncDaysWithPlan ? ` · Validity set to ${planDef.durationDays} days` : ''}.`
+      );
+      setEditingPlanUser(null);
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Plan & limit update failed.');
+    } finally {
+      setSavingPlanEdit(false);
+    }
   };
 
   const handleToggleActive = async (user: StaffUser) => {
@@ -1357,6 +1437,62 @@ export function HiddenAdminPanel({
           </div>
         </div>
 
+        {/* Plan Selector & Custom Scan Limit */}
+        <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
+              <Crown className="w-4 h-4 text-amber-600" />
+              Subscription Plan (Select to auto-set features &amp; daily AI scan limit)
+            </label>
+            <span className="text-[11px] font-bold text-indigo-700">
+              Active limit: {newCustomScanLimit.trim() !== '' ? `${newCustomScanLimit} (Custom)` : `${PLAN_DEFINITIONS[newPlanId].dailyScanLimit}`} pages/day
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            {PLAN_LIST.map((plan) => {
+              const selected = newPlanId === plan.id;
+              return (
+                <button
+                  key={plan.id}
+                  type="button"
+                  onClick={() => {
+                    setNewPlanId(plan.id);
+                    setNewDays(plan.durationDays);
+                  }}
+                  className={`text-left rounded-xl border p-3 transition-all ${
+                    selected
+                      ? 'border-emerald-500 bg-emerald-50 ring-2 ring-emerald-200'
+                      : 'border-slate-200 bg-white hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-xs font-extrabold text-slate-900">{plan.name}</span>
+                    <span className="text-[10px] font-bold text-emerald-700">{plan.priceLabel}</span>
+                  </div>
+                  <p className="text-[10px] text-slate-500 mt-0.5">{plan.durationLabel}</p>
+                  <p className="text-[11px] font-bold text-indigo-700 mt-1">
+                    AI Scanner: {plan.dailyScanLimit} pages/day
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <label className="text-xs font-semibold text-slate-700">
+              Optional Custom AI Scan Limit (pages/day, blank = plan default):
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={1000}
+              value={newCustomScanLimit}
+              onChange={(e) => setNewCustomScanLimit(e.target.value)}
+              placeholder={`${PLAN_DEFINITIONS[newPlanId].dailyScanLimit}`}
+              className="w-24 px-2.5 py-1.5 text-xs font-mono-num font-bold bg-white border border-slate-200 rounded-lg"
+            />
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           {/* Role & Validity Days */}
           <div className="space-y-3">
@@ -1535,6 +1671,7 @@ export function HiddenAdminPanel({
                 <th className="py-3 px-4">Registered Academy (Click for Records)</th>
                 <th className="py-3 px-3">User &amp; Email</th>
                 <th className="py-3 px-3">Login &amp; Password</th>
+                <th className="py-3 px-3">Plan &amp; Scan Limit</th>
                 <th className="py-3 px-3">Records</th>
                 <th className="py-3 px-3">Status</th>
                 <th className="py-3 px-3">Days Left / Expiry</th>
@@ -1609,6 +1746,32 @@ export function HiddenAdminPanel({
                       ) : (
                         <div className="text-[10px] text-slate-400">No in-app change</div>
                       )}
+                    </td>
+                    <td className="py-3 px-3 text-[11px] space-y-1">
+                      {(() => {
+                        const effPlan = getEffectivePlan(u);
+                        const effLimit = getEffectiveDailyScanLimit(u);
+                        const usedToday = getScansUsedToday(u);
+                        const isCustom = hasCustomScanOverride(u);
+                        return (
+                          <>
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-extrabold ${effPlan.badgeClass}`}
+                            >
+                              <Crown className="w-3 h-3" />
+                              {effPlan.name}
+                            </span>
+                            <div className="font-mono-num text-[11px] font-bold text-slate-800">
+                              {isRoot ? 'Unlimited scans' : `${usedToday} / ${effLimit} pages today`}
+                            </div>
+                            {isCustom && !isRoot && (
+                              <span className="inline-block px-1.5 py-0.5 rounded bg-purple-100 border border-purple-200 text-purple-800 text-[9px] font-extrabold">
+                                Custom Limit
+                              </span>
+                            )}
+                          </>
+                        );
+                      })()}
                     </td>
                     <td className="py-3 px-3 font-mono-num text-slate-700">
                       {isOwnerTenant ? (
@@ -1709,6 +1872,15 @@ export function HiddenAdminPanel({
                         </div>
                       ) : (
                         <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openPlanEditor(u)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold bg-amber-50 text-amber-900 border border-amber-200 rounded-lg hover:bg-amber-100"
+                            title="Plan upgrade karein ya plan badle baghair AI scan limit barhayein"
+                          >
+                            <SlidersHorizontal className="w-3 h-3" />
+                            Plan / Limit
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
@@ -1863,6 +2035,156 @@ export function HiddenAdminPanel({
             await loadUsers();
           }}
         />
+      )}
+
+      {/* Plan Upgrade & Custom Daily Scan Limit Editor Modal */}
+      {editingPlanUser && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setEditingPlanUser(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleSavePlanAndLimit}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl bg-white border border-slate-200 rounded-3xl overflow-hidden shadow-2xl"
+          >
+            <div className="bg-slate-950 text-white px-6 py-4 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-extrabold flex items-center gap-2">
+                  <Crown className="w-4 h-4 text-amber-400" />
+                  Manage Plan &amp; AI Scan Limit
+                </h3>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  {editingPlanUser.academyName || editingPlanUser.displayName} · {editingPlanUser.email}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingPlanUser(null)}
+                className="px-3 py-1.5 text-xs font-bold bg-white/10 hover:bg-white/20 rounded-xl"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5">
+              {/* Plan Selection */}
+              <div className="space-y-2">
+                <label className="block text-xs font-extrabold text-slate-800">
+                  1. Subscription Plan Upgrade / Change
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {PLAN_LIST.map((plan) => {
+                    const selected = editPlanId === plan.id;
+                    return (
+                      <button
+                        key={plan.id}
+                        type="button"
+                        onClick={() => setEditPlanId(plan.id)}
+                        className={`text-left rounded-2xl border p-3 transition-all ${
+                          selected
+                            ? 'border-emerald-500 bg-emerald-50 ring-2 ring-emerald-200'
+                            : 'border-slate-200 bg-white hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-extrabold text-slate-900">{plan.name}</span>
+                          <span className="text-[11px] font-extrabold text-emerald-700">
+                            {plan.priceLabel}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-500 mt-0.5">{plan.durationLabel}</p>
+                        <p className="text-[11px] font-bold text-indigo-700 mt-1">
+                          Default Limit: {plan.dailyScanLimit} pages/day
+                        </p>
+                        <p className="text-[10px] text-slate-600 mt-0.5">
+                          {plan.features.cloudBackupSnapshots
+                            ? '✓ Cloud Backup + Toppers'
+                            : plan.features.autoPositionsToppers
+                              ? '✓ Auto Positions & Toppers'
+                              : 'Basic Reports & A4 PDFs'}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+                <label className="flex items-center gap-2 pt-1 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={editSyncDaysWithPlan}
+                    onChange={(e) => setEditSyncDaysWithPlan(e.target.checked)}
+                    className="w-4 h-4 accent-emerald-600"
+                  />
+                  <span className="text-xs font-semibold text-slate-700">
+                    Validity days bhi plan ke mutabiq set karein ({PLAN_DEFINITIONS[editPlanId].durationDays} days from today)
+                  </span>
+                </label>
+              </div>
+
+              {/* Custom Daily AI Scan Limit Override (without changing plan) */}
+              <div className="rounded-2xl border border-purple-200 bg-purple-50/60 p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-extrabold text-purple-950">
+                    2. Custom Daily AI Scan Limit (Plan change kiye baghair limit barhayein)
+                  </label>
+                  {editCustomLimit.trim() !== '' && (
+                    <button
+                      type="button"
+                      onClick={() => setEditCustomLimit('')}
+                      className="text-[11px] font-bold text-purple-700 hover:underline"
+                    >
+                      Reset to Plan Default ({PLAN_DEFINITIONS[editPlanId].dailyScanLimit})
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={1000}
+                    value={editCustomLimit}
+                    onChange={(e) => setEditCustomLimit(e.target.value)}
+                    placeholder={`Default: ${PLAN_DEFINITIONS[editPlanId].dailyScanLimit}`}
+                    className="w-36 px-3 py-2 text-sm font-mono-num font-bold bg-white border border-purple-300 rounded-xl focus:outline-none focus:border-purple-600"
+                  />
+                  <span className="text-xs text-slate-600">pages / day</span>
+                  {[20, 35, 75, 100].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setEditCustomLimit(String(preset))}
+                      className="px-2.5 py-1 text-[11px] font-bold bg-white border border-purple-200 text-purple-800 rounded-lg hover:bg-purple-100"
+                    >
+                      {preset}/day
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  Agar ye box khaali chhorein to user ko <strong>{PLAN_DEFINITIONS[editPlanId].name}</strong> plan ki default limit (<strong>{PLAN_DEFINITIONS[editPlanId].dailyScanLimit} pages/day</strong>) milegi. Number likhne se wahi plan rahega lekin limit custom ho jayegi.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setEditingPlanUser(null)}
+                  className="px-4 py-2.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingPlanEdit}
+                  className="px-5 py-2.5 text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl disabled:opacity-50"
+                >
+                  {savingPlanEdit ? 'Saving...' : 'Save Plan & Limit'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

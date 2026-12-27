@@ -78,6 +78,7 @@ import {
   restoreBackupToLocalCache,
   type OfflineBackupPayload,
 } from '../utils/offlineStore';
+import { getEffectivePlan } from '../utils/plans';
 import { PWAInstallButton } from './PWAStatus';
 
 interface AccountSettingsPanelProps {
@@ -128,9 +129,11 @@ export function AccountSettingsPanel({
   const [snapErr, setSnapErr] = useState('');
 
   const tenantPrincipalId = getEffectivePrincipalId(staffUser);
+  const currentPlan = getEffectivePlan(staffUser);
+  const hasCloudBackup = currentPlan.features.cloudBackupSnapshots;
 
   useEffect(() => {
-    if (!isPrincipal || !tenantPrincipalId) return;
+    if (!isPrincipal || !tenantPrincipalId || !hasCloudBackup) return;
     const unsub = subscribeDailySnapshots(
       tenantPrincipalId,
       (list) => {
@@ -143,10 +146,10 @@ export function AccountSettingsPanel({
       staffUser.databaseId
     );
     return () => unsub();
-  }, [isPrincipal, tenantPrincipalId, staffUser.databaseId]);
+  }, [isPrincipal, tenantPrincipalId, hasCloudBackup, staffUser.databaseId]);
 
   const handleManualSnapshot = async () => {
-    if (!isPrincipal || !tenantPrincipalId || snapBusy) return;
+    if (!isPrincipal || !tenantPrincipalId || !hasCloudBackup || snapBusy) return;
     setSnapBusy(true);
     setSnapMsg('');
     setSnapErr('');
@@ -830,7 +833,7 @@ export function AccountSettingsPanel({
         })()}
       </div>
 
-      {/* Automated Daily Cloud Backup Snapshots (Principal Only) */}
+      {/* Automated Daily Cloud Backup Snapshots (Principal Only · Premium Feature) */}
       {isPrincipal && (
         <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
@@ -843,26 +846,52 @@ export function AccountSettingsPanel({
                   <h3 className="text-base font-bold text-slate-900">
                     Daily Cloud Backup Snapshots
                   </h3>
-                  <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
-                    Auto-backup active · Every 24h
-                  </span>
+                  {hasCloudBackup ? (
+                    <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      Auto-backup active · Every 24h
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-amber-50 text-amber-800 border border-amber-300">
+                      Premium Plan Feature
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Har 24 ghante baad compressed cloud snapshot khud save hota hai (akhri {DAILY_SNAPSHOT_KEEP_COUNT} din mehfooz). Kisi bhi tareekh par 1 click se restore karein.
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              disabled={snapBusy || !isOnline || classes.length === 0}
-              onClick={handleManualSnapshot}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-700 hover:bg-blue-800 rounded-xl transition-colors disabled:opacity-50"
-            >
-              <CloudUpload className="w-4 h-4" />
-              {snapBusy ? 'Backing up...' : 'Backup Now'}
-            </button>
+            {hasCloudBackup && (
+              <button
+                type="button"
+                disabled={snapBusy || !isOnline || classes.length === 0}
+                onClick={handleManualSnapshot}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-700 hover:bg-blue-800 rounded-xl transition-colors disabled:opacity-50"
+              >
+                <CloudUpload className="w-4 h-4" />
+                {snapBusy ? 'Backing up...' : 'Backup Now'}
+              </button>
+            )}
           </div>
 
+          {!hasCloudBackup && (
+            <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <Lock className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-sm font-extrabold text-amber-950">
+                    Cloud Backup sirf Premium Plan mein available hai (Rs. 18,000 / 1 Year)
+                  </p>
+                  <p className="text-xs text-amber-900/90 mt-0.5">
+                    Aap ka maujooda plan <strong>{currentPlan.name}</strong> hai. Automated daily cloud backup &amp; priority support unlock karne ke liye Admin se rabta karein: <strong>0323-8849928</strong>.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {hasCloudBackup && (
+          <>
           {snapErr && (
             <div
               role="alert"
@@ -978,6 +1007,8 @@ export function AccountSettingsPanel({
               </table>
             </div>
           )}
+          </>
+          )}
         </div>
       )}
       </div>
@@ -1000,6 +1031,14 @@ export function AccountSettingsPanel({
                 {isPrincipal ? 'Principal Account (Full Control)' : 'Class Teacher Account'}
               </span>
             </p>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <span className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-extrabold ${currentPlan.badgeClass}`}>
+                {currentPlan.name} Plan ({currentPlan.priceLabel})
+              </span>
+              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[10px] font-bold text-slate-700 font-mono-num">
+                AI Scan: {currentPlan.dailyScanLimit}/day default
+              </span>
+            </div>
           </div>
         </div>
         <div className="text-xs text-slate-600">

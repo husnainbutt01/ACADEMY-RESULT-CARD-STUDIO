@@ -59,6 +59,7 @@ import type {
   DailySnapshotRecord,
   DeletedBackupEntityType,
   DeletedBackupRecord,
+  PlanId,
   SchoolClass,
   SchoolConfig,
   StaffUser,
@@ -66,6 +67,7 @@ import type {
   TeacherInvite,
   UserRole,
 } from '../types/school';
+import { getTodayScanDateKey } from '../utils/plans';
 import {
   compressSnapshotJson,
   decompressSnapshotJson,
@@ -281,6 +283,8 @@ async function mirrorUserProfileToShard(
     accountActive?: boolean;
     validityDays?: number;
     expiresAt?: Timestamp | null;
+    planId?: PlanId;
+    customDailyScanLimit?: number | null;
   },
   targetDatabaseId: string
 ): Promise<void> {
@@ -307,6 +311,16 @@ async function mirrorUserProfileToShard(
   }
   if (userData.inviteId) {
     payload.inviteId = sanitizeId(userData.inviteId);
+  }
+  if (userData.planId) {
+    payload.planId = userData.planId;
+  }
+  if (
+    typeof userData.customDailyScanLimit === 'number' &&
+    Number.isFinite(userData.customDailyScanLimit) &&
+    userData.customDailyScanLimit >= 1
+  ) {
+    payload.customDailyScanLimit = Math.min(1000, Math.floor(userData.customDailyScanLimit));
   }
   await setDoc(doc(targetDb, 'users', safeUid), payload);
 }
@@ -1973,6 +1987,8 @@ export async function provisionStaffAccountWithExpiry(params: {
   ownerPrincipalId?: string;
   assignedClassIds: string[];
   validityDays: number;
+  planId?: PlanId;
+  customDailyScanLimit?: number | null;
   existingUsersForSharding?: StaffUser[];
 }): Promise<StaffUser> {
   const cleanEmail = sanitizeEmail(params.email, 120);
@@ -1980,6 +1996,13 @@ export async function provisionStaffAccountWithExpiry(params: {
   const cleanAcademy = sanitizeText(params.academyName || '', 120);
   const validityDays = sanitizeInt(params.validityDays, 0, 3650, 0);
   const expiresAt = computeExpiresAtFromDays(validityDays);
+  const resolvedPlanId: PlanId = params.planId || 'starter';
+  const resolvedCustomLimit =
+    typeof params.customDailyScanLimit === 'number' &&
+    Number.isFinite(params.customDailyScanLimit) &&
+    params.customDailyScanLimit >= 1
+      ? Math.min(1000, Math.floor(params.customDailyScanLimit))
+      : null;
 
   // Determine optimal target databaseId automatically (30 schools/shard or quota failover)
   let assignedDatabaseId = PRIMARY_DATABASE_ID;
@@ -2030,6 +2053,8 @@ export async function provisionStaffAccountWithExpiry(params: {
     accountActive: true,
     validityDays,
     expiresAt,
+    planId: resolvedPlanId,
+    ...(resolvedCustomLimit !== null ? { customDailyScanLimit: resolvedCustomLimit } : {}),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -2055,6 +2080,8 @@ export async function provisionStaffAccountWithExpiry(params: {
           accountActive: true,
           validityDays,
           expiresAt,
+          planId: resolvedPlanId,
+          ...(resolvedCustomLimit !== null ? { customDailyScanLimit: resolvedCustomLimit } : {}),
         },
         assignedDatabaseId
       ).catch(() => {
@@ -2112,6 +2139,82 @@ export async function updateStaffAccountAccess(
   }
   try {
     await updateDoc(ref, sanitized);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${safeUid}`);
+  }
+}
+
+export async function updateStaffPlanAndLimits(
+  uid: string,
+  updates: {
+    planId?: PlanId;
+    customDailyScanLimit?: number | null;
+    validityDays?: number;
+    expiresAt?: Timestamp | null;
+  }
+): Promise<void> {
+  const safeUid = sanitizeId(uid);
+  const ref = doc(primaryDb, 'users', safeUid);
+  const sanitized: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (
+    updates.planId === 'trial' ||
+    updates.planId === 'starter' ||
+    updates.planId === 'term_pro' ||
+    updates.planId === 'premium'
+  ) {
+    sanitized.planId = updates.planId;
+  }
+  if (updates.customDailyScanLimit !== undefined) {
+    if (updates.customDailyScanLimit === null) {
+      sanitized.customDailyScanLimit = null;
+    } else if (
+      typeof updates.customDailyScanLimit === 'number' &&
+      Number.isFinite(updates.customDailyScanLimit) &&
+      updates.customDailyScanLimit >= 1
+    ) {
+      sanitized.customDailyScanLimit = Math.min(1000, Math.floor(updates.customDailyScanLimit));
+    }
+  }
+  if (updates.validityDays !== undefined) {
+    sanitized.validityDays = sanitizeInt(updates.validityDays, 0, 3650, 0);
+  }
+  if (updates.expiresAt !== undefined) {
+    sanitized.expiresAt = updates.expiresAt;
+  }
+  try {
+    await updateDoc(ref, sanitized);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${safeUid}`);
+  }
+}
+
+export async function consumeDailyAiScan(
+  staffUser: StaffUser
+): Promise<{ aiScanDate: string; aiScansUsedToday: number }> {
+  const today = getTodayScanDateKey();
+  if (isWebsiteOwnerEmail(staffUser.email)) {
+    const prevUsed = staffUser.aiScanDate === today ? staffUser.aiScansUsedToday || 0 : 0;
+    return { aiScanDate: today, aiScansUsedToday: prevUsed + 1 };
+  }
+  const safeUid = sanitizeId(staffUser.uid);
+  const ref = doc(primaryDb, 'users', safeUid);
+  try {
+    const snap = await getDoc(ref);
+    const data = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
+    const prevDate = typeof data.aiScanDate === 'string' ? data.aiScanDate : '';
+    const prevCount =
+      typeof data.aiScansUsedToday === 'number' && Number.isFinite(data.aiScansUsedToday)
+        ? Math.max(0, Math.floor(data.aiScansUsedToday))
+        : 0;
+    const nextCount = prevDate === today ? prevCount + 1 : 1;
+    await updateDoc(ref, {
+      aiScanDate: today,
+      aiScansUsedToday: nextCount,
+      updatedAt: serverTimestamp(),
+    });
+    return { aiScanDate: today, aiScansUsedToday: nextCount };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `users/${safeUid}`);
   }

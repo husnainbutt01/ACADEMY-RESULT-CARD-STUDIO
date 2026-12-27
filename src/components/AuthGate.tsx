@@ -29,9 +29,9 @@ import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { isStaffAccountDeactivated, isStaffAccountExpired } from '../services/schoolService';
 import type { StaffUser } from '../types/school';
 import { clearOfflineCache } from '../utils/offlineStore';
+import { PAID_PLAN_LIST, PLAN_DEFINITIONS, PRICING_POSTER_IMAGE } from '../utils/plans';
 import { PWAInstallButton } from './PWAStatus';
 
-const PACKAGE_PLAN_IMAGE = '/assets/aistudio/package_plan_a9c58a82.jpeg';
 const ACTIVATION_CONTACT_NAME = 'Husnain Butt';
 const ACTIVATION_CONTACT_NUMBER = '0323-8849928';
 const ACTIVATION_PHONE_HREF = 'tel:03238849928';
@@ -474,21 +474,27 @@ export function AuthGate({
                 </div>
 
                 <div className="grid grid-cols-3 gap-2 text-center">
-                  <div className="rounded-xl bg-white border border-amber-200 p-2.5">
-                    <p className="text-[11px] font-semibold text-slate-600">Starter</p>
-                    <p className="text-sm font-extrabold text-slate-900 mt-0.5">Rs. 3,000</p>
-                    <p className="text-[10px] font-medium text-slate-500">1 Month</p>
-                  </div>
-                  <div className="rounded-xl bg-white border border-indigo-300 p-2.5">
-                    <p className="text-[11px] font-semibold text-indigo-700">Term Pro</p>
-                    <p className="text-sm font-extrabold text-slate-900 mt-0.5">Rs. 7,500</p>
-                    <p className="text-[10px] font-medium text-slate-500">3 Months</p>
-                  </div>
-                  <div className="rounded-xl bg-white border border-amber-200 p-2.5">
-                    <p className="text-[11px] font-semibold text-slate-600">Premium</p>
-                    <p className="text-sm font-extrabold text-slate-900 mt-0.5">Rs. 18,000</p>
-                    <p className="text-[10px] font-medium text-slate-500">1 Year</p>
-                  </div>
+                  {PAID_PLAN_LIST.map((plan) => (
+                    <div
+                      key={plan.id}
+                      className={`rounded-xl bg-white border p-2.5 ${
+                        plan.mostPopular ? 'border-emerald-400 ring-1 ring-emerald-200' : 'border-amber-200'
+                      }`}
+                    >
+                      <p
+                        className={`text-[11px] font-bold ${
+                          plan.mostPopular ? 'text-emerald-700' : 'text-slate-600'
+                        }`}
+                      >
+                        {plan.name}
+                      </p>
+                      <p className="text-sm font-extrabold text-slate-900 mt-0.5">{plan.priceLabel}</p>
+                      <p className="text-[10px] font-medium text-slate-500">{plan.durationLabel}</p>
+                      <p className="text-[10px] font-bold text-indigo-700 mt-1">
+                        {plan.dailyScanLimit} Scans/Day
+                      </p>
+                    </div>
+                  ))}
                 </div>
 
                 <button
@@ -497,7 +503,7 @@ export function AuthGate({
                   className="w-full h-[44px] inline-flex items-center justify-center gap-2 px-4 text-sm font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-xl transition-colors"
                 >
                   <Eye className="w-4 h-4 shrink-0" />
-                  View Full Package Plan
+                  See Pricing Plan
                 </button>
               </div>
             </div>
@@ -605,6 +611,17 @@ export function AuthGate({
                           : 'Send Reset Link'}
                 </button>
               </form>
+
+              {mode === 'login' && (
+                <button
+                  type="button"
+                  onClick={() => setShowPackageModal(true)}
+                  className="mt-3.5 w-full h-[44px] inline-flex items-center justify-center gap-2 px-4 text-sm font-extrabold text-slate-950 bg-amber-400 hover:bg-amber-300 border border-amber-500/40 rounded-lg shadow-sm transition-colors"
+                >
+                  <Sparkles className="w-4 h-4 shrink-0" />
+                  See Pricing Plan
+                </button>
+              )}
             </>
           )}
 
@@ -728,14 +745,34 @@ export function AuthGate({
 
             <div className="p-3 sm:p-5 flex flex-col items-center gap-4">
               <img
-                src={PACKAGE_PLAN_IMAGE}
-                alt="Result Studio Package Plans: Starter Rs. 3,000/1 Month, Term Pro Rs. 7,500/3 Months, Premium Rs. 18,000/1 Year"
+                src={PRICING_POSTER_IMAGE}
+                alt="Result Studio Pricing Plans: 3-Day Free Trial (5 Pages/Day), Starter Rs. 3,000/1 Month (10 Pages/Day), Term Pro Rs. 7,500/3 Months (25 Pages/Day), Premium Rs. 18,000/1 Year (50 Pages/Day)"
                 width={520}
                 height={693}
                 loading="lazy"
                 decoding="async"
                 className="w-full max-w-[520px] max-h-[68vh] object-contain rounded-2xl border border-slate-200 shadow-md"
               />
+
+              <div className="w-full grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                {[PLAN_DEFINITIONS.trial, ...PAID_PLAN_LIST].map((plan) => (
+                  <div
+                    key={plan.id}
+                    className={`rounded-xl border p-2.5 ${
+                      plan.mostPopular
+                        ? 'border-emerald-400 bg-emerald-50'
+                        : 'border-slate-200 bg-slate-50'
+                    }`}
+                  >
+                    <p className="text-[11px] font-extrabold text-slate-900">{plan.name}</p>
+                    <p className="text-xs font-extrabold text-emerald-700 mt-0.5">{plan.priceLabel}</p>
+                    <p className="text-[10px] text-slate-500">{plan.durationLabel}</p>
+                    <p className="text-[10px] font-bold text-indigo-700 mt-1">
+                      AI Scan: {plan.dailyScanLimit}/day
+                    </p>
+                  </div>
+                ))}
+              </div>
 
               <div className="w-full rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-center space-y-2">
                 <p className="text-xs sm:text-sm font-bold text-emerald-800">

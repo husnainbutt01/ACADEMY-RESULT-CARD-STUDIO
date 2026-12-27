@@ -221,6 +221,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'uid', 'principalId', 'databaseId', 'email', 'displayName', 'academyName', 'role', 'inviteId',
           'assignedClassIds', 'accountActive', 'validityDays', 'expiresAt',
+          'planId', 'customDailyScanLimit', 'aiScanDate', 'aiScansUsedToday',
           'lastLoginAt', 'lastPasswordChangedAt', 'passwordChangeCount', 'createdAt', 'updatedAt'
         ]) &&
         data.uid == userId &&
@@ -237,6 +238,10 @@ service cloud.firestore {
         (!('accountActive' in data) || data.accountActive is bool) &&
         (!('validityDays' in data) || (data.validityDays is number && data.validityDays >= 0 && data.validityDays <= 3650)) &&
         (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp) &&
+        (!('planId' in data) || data.planId in ['trial', 'starter', 'term_pro', 'premium']) &&
+        (!('customDailyScanLimit' in data) || data.customDailyScanLimit == null || (data.customDailyScanLimit is number && data.customDailyScanLimit >= 1 && data.customDailyScanLimit <= 5000)) &&
+        (!('aiScanDate' in data) || (data.aiScanDate is string && data.aiScanDate.matches('^\\d{4}-\\d{2}-\\d{2}$'))) &&
+        (!('aiScansUsedToday' in data) || (data.aiScansUsedToday is number && data.aiScansUsedToday >= 0 && data.aiScansUsedToday <= 5000)) &&
         (!('lastLoginAt' in data) || data.lastLoginAt is timestamp) &&
         (!('lastPasswordChangedAt' in data) || data.lastPasswordChangedAt is timestamp) &&
         (!('passwordChangeCount' in data) || (data.passwordChangeCount is number && data.passwordChangeCount >= 0 && data.passwordChangeCount <= 10000)) &&
@@ -630,7 +635,13 @@ service cloud.firestore {
                 incoming().lastPasswordChangedAt == request.time &&
                 (!('passwordChangeCount' in existing())
                   ? incoming().passwordChangeCount == 1
-                  : incoming().passwordChangeCount == existing().passwordChangeCount + 1))
+                  : incoming().passwordChangeCount == existing().passwordChangeCount + 1)) ||
+              (incoming().diff(existing()).affectedKeys().hasOnly(['aiScanDate', 'aiScansUsedToday', 'updatedAt']) &&
+                incoming().aiScanDate is string &&
+                incoming().aiScanDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+                ((incoming().aiScanDate != existing().get('aiScanDate', '') && incoming().aiScansUsedToday == 1) ||
+                  (incoming().aiScanDate == existing().get('aiScanDate', '') &&
+                    incoming().aiScansUsedToday == existing().get('aiScansUsedToday', 0) + 1)))
             )
           )
         );

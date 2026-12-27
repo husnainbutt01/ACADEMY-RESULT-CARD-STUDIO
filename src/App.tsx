@@ -121,6 +121,7 @@ import {
   updateTeacherInvite,
   upsertStudentsForScanBatch,
 } from './services/schoolService';
+import { getEffectivePlan } from './utils/plans';
 import type {
   ActivityCategory,
   ActivityItem,
@@ -1022,10 +1023,11 @@ export default function App() {
   // Firestore persistentLocalCache accepts reads, writes, and deletes offline without blocking UI
   const canUseFirestore = !offlineModeActive && Boolean(auth.currentUser);
 
-  // Automated Daily Cloud Backup Snapshot (once per 24h for Principals when online)
+  // Automated Daily Cloud Backup Snapshot (once per 24h for Premium Principals when online)
   const autoSnapshotCheckedRef = useRef<string>('');
   useEffect(() => {
     if (!isPrincipal || !canUseCloud || !staffUser || classes.length === 0) return;
+    if (!getEffectivePlan(staffUser).features.cloudBackupSnapshots) return;
     const pid = getEffectivePrincipalId(staffUser);
     if (!pid) return;
     const today = new Date().toISOString().slice(0, 10);
@@ -2416,6 +2418,12 @@ export default function App() {
               classes={classes}
               studentsByClass={studentsByClass}
               isPrincipal={isPrincipal}
+              staffUser={staffUser}
+              onScanUsageUpdated={(aiScanDate, aiScansUsedToday) => {
+                setStaffUser((prev) =>
+                  prev ? { ...prev, aiScanDate, aiScansUsedToday } : prev
+                );
+              }}
               onBackToDashboard={() => setActiveTab('dashboard')}
               onCreateClass={handleCreateClass}
               onUpdateClassMeta={(cid, updates) => handleUpdateClass(cid, updates)}
