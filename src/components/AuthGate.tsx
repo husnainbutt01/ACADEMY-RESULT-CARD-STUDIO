@@ -328,40 +328,13 @@ export function AuthGate({
 
           {/* Top Brand Lockup */}
           <div className="relative z-10 flex items-center gap-3 min-h-[40px]">
-            <svg
-              viewBox="0 0 40 40"
-              width="40"
-              height="40"
-              className="w-10 h-10 shrink-0"
-              aria-hidden="true"
-              fill="none"
-            >
-              <defs>
-                <linearGradient id="rsCapGrad" x1="0" y1="0" x2="40" y2="30" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stopColor="#38bdf8" />
-                  <stop offset="50%" stopColor="#818cf8" />
-                  <stop offset="100%" stopColor="#a855f7" />
-                </linearGradient>
-                <linearGradient id="rsBarGrad" x1="10" y1="20" x2="30" y2="36" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stopColor="#6366f1" />
-                  <stop offset="100%" stopColor="#c084fc" />
-                </linearGradient>
-              </defs>
-              <path
-                d="M20 6L4 14L20 22L36 14L20 6Z"
-                fill="url(#rsCapGrad)"
-              />
-              <path
-                d="M34 15.5V24"
-                stroke="#38bdf8"
-                strokeWidth="2.4"
-                strokeLinecap="round"
-              />
-              <circle cx="34" cy="25.5" r="2" fill="#38bdf8" />
-              <rect x="11" y="26" width="4" height="8" rx="1.2" fill="url(#rsBarGrad)" />
-              <rect x="18" y="22.5" width="4" height="11.5" rx="1.2" fill="url(#rsBarGrad)" />
-              <rect x="25" y="19" width="4" height="15" rx="1.2" fill="url(#rsBarGrad)" />
-            </svg>
+            <img
+              src="/assets/aistudio/image_56f19a07.png"
+              alt="Result Studio logo"
+              width={40}
+              height={40}
+              className="w-10 h-10 rounded-xl object-cover shrink-0 shadow-sm"
+            />
             <h1 className="text-[1.4rem] leading-8 font-extrabold tracking-tight text-white">
               Result Studio
             </h1>

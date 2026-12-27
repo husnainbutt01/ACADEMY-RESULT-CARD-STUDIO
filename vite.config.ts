@@ -13,6 +13,7 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
+          'favicon.png',
           'favicon.ico',
           'favicon-48x48.png',
           'favicon-96x96.png',
@@ -27,8 +28,8 @@ export default defineConfig(() => {
           short_name: 'ResultCard',
           description:
             'Offline-ready school result card maker, class marksheet editor, multi-round tracker, and A4 PDF/print studio.',
-          theme_color: '#3d5af1',
-          background_color: '#f4f6fa',
+          theme_color: '#0e1424',
+          background_color: '#0e1424',
           display: 'standalone',
           start_url: '/',
           scope: '/',
