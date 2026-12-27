@@ -1,15 +1,20 @@
 import {
+  AlertTriangle,
   ChevronLeft,
   ChevronRight,
   Download,
+  ExternalLink,
   FileStack,
+  Loader2,
   MessageCircle,
   Printer,
+  RefreshCw,
   ScrollText,
+  ShieldCheck,
   User,
 } from 'lucide-react';
 import QRCode from 'qrcode';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CardTheme,
   ComputedStudentResult,
@@ -28,8 +33,11 @@ import {
   formatVerificationCodeDisplay,
   getVerificationCode,
   getVerificationUrl,
-  publishVerifiedResult,
+  isCodeMarkedSyncedInSession,
+  publishVerifiedResultWithStatus,
+  publishVerifiedResultsBatch,
   resolveVerificationPrincipalId,
+  verifyCloudRecordExists,
 } from '../utils/resultVerification';
 import { buildUrduVoiceInputFromComputed } from '../utils/urduVoiceSummary';
 import { UrduVoiceButton } from './UrduVoiceButton';
@@ -44,6 +52,7 @@ interface ResultCardPreviewProps {
   isPrincipal?: boolean;
   onSaveSchoolConfig?: (cfg: Omit<SchoolConfig, 'updatedAt'>) => Promise<void>;
   onOpenCertificate?: (studentId: string) => void;
+  onNotify?: (msg: string) => void;
 }
 
 function FragmentSubHeaders() {
@@ -108,11 +117,13 @@ export function SingleResultCardSheet({
   schoolClass,
   result,
   pageBreak,
+  skipAutoPublish,
 }: {
   schoolConfig: SchoolConfig;
   schoolClass: SchoolClass;
   result: ComputedStudentResult;
   pageBreak?: boolean;
+  skipAutoPublish?: boolean;
   overrideTheme?: CardTheme;
   overrideStyle?: ResultStyle;
 }) {
@@ -151,12 +162,21 @@ export function SingleResultCardSheet({
       .catch(() => {
         if (active) setQrDataUrl('');
       });
-    // Quietly keep the printed card's QR record up to date in Firestore
-    void publishVerifiedResult(schoolConfig, schoolClass, result);
+    if (!skipAutoPublish) {
+      // Keep the printed card's QR record up to date in Firestore (and queue if offline)
+      void publishVerifiedResultWithStatus(schoolConfig, schoolClass, result, {
+        queueIfOffline: true,
+      }).then((outcome) => {
+        if (!active) return;
+        if (!outcome.ok && outcome.error && !outcome.queuedOffline) {
+          console.warn('[QR Verify] Sheet auto-publish failed:', outcome);
+        }
+      });
+    }
     return () => {
       active = false;
     };
-  }, [showQr, verifyUrl, schoolConfig, schoolClass, result]);
+  }, [showQr, skipAutoPublish, verifyUrl, schoolConfig, schoolClass, result]);
 
     return (
       <div
@@ -491,11 +511,27 @@ export function ResultCardPreview({
   selectedStudentId,
   onSelectStudentId,
   onOpenCertificate,
+  onNotify,
 }: ResultCardPreviewProps) {
   const [viewMode, setViewMode] = useState<'single' | 'all'>('single');
   const [roundFilter, setRoundFilter] = useState<string>('all');
   const [exportingPdf, setExportingPdf] = useState(false);
   const [printNotice, setPrintNotice] = useState(false);
+  const [qrSyncing, setQrSyncing] = useState(false);
+  const [qrSyncState, setQrSyncState] = useState<{
+    status: 'checking' | 'synced' | 'pending';
+    code: string;
+    databaseId?: string;
+    error?: string;
+  }>({ status: 'checking', code: '' });
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const effectiveConfig = schoolConfig;
 
@@ -543,6 +579,152 @@ export function ResultCardPreview({
     }
   }, [rounds, roundFilter]);
 
+
+  const activePrincipalId = useMemo(
+    () =>
+      currentResult
+        ? resolveVerificationPrincipalId(
+            currentResult.student.principalId,
+            schoolClass.principalId,
+            effectiveConfig.principalId
+          )
+        : resolveVerificationPrincipalId(schoolClass.principalId, effectiveConfig.principalId),
+    [currentResult, schoolClass.principalId, effectiveConfig.principalId]
+  );
+
+  const activeVerifyCode = useMemo(
+    () =>
+      currentResult
+        ? getVerificationCode(activePrincipalId, schoolClass.id, currentResult.student.id)
+        : '',
+    [activePrincipalId, schoolClass.id, currentResult]
+  );
+  const activeVerifyUrl = activeVerifyCode ? getVerificationUrl(activeVerifyCode) : '';
+
+  useEffect(() => {
+    if (effectiveConfig.showQrCode === false || !currentResult || !activeVerifyCode) {
+      return;
+    }
+    let cancelled = false;
+
+    const verifyAndPublish = async () => {
+      setQrSyncState({
+        status: 'checking',
+        code: activeVerifyCode,
+      });
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (!cancelled) {
+          setQrSyncState({
+            status: 'pending',
+            code: activeVerifyCode,
+            error: 'Offline — queued to sync automatically when online.',
+          });
+        }
+        return;
+      }
+
+      if (isCodeMarkedSyncedInSession(activeVerifyCode)) {
+        const probe = await verifyCloudRecordExists(activeVerifyCode, activePrincipalId);
+        if (cancelled) return;
+        if (probe.exists) {
+          setQrSyncState({
+            status: 'synced',
+            code: activeVerifyCode,
+            databaseId: probe.databaseId,
+          });
+          return;
+        }
+      }
+
+      const outcome = await publishVerifiedResultWithStatus(
+        effectiveConfig,
+        schoolClass,
+        currentResult,
+        { force: true, queueIfOffline: true }
+      );
+      if (cancelled) return;
+      if (outcome.ok) {
+        setQrSyncState({
+          status: 'synced',
+          code: outcome.code,
+          databaseId: outcome.syncedDatabases?.[0],
+        });
+      } else {
+        setQrSyncState({
+          status: 'pending',
+          code: outcome.code,
+          error: outcome.error || 'QR record not yet synced to Firestore.',
+        });
+      }
+    };
+
+    void verifyAndPublish();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    effectiveConfig,
+    schoolClass,
+    currentResult,
+    activePrincipalId,
+    activeVerifyCode,
+  ]);
+
+  const handleManualQrSync = async () => {
+    if (qrSyncing || results.length === 0) return;
+    setQrSyncing(true);
+    try {
+      if (viewMode === 'all') {
+        const summary = await publishVerifiedResultsBatch(
+          effectiveConfig,
+          schoolClass,
+          results,
+          { force: true, queueIfOffline: true }
+        );
+        if (!mountedRef.current) return;
+        if (summary.failed === 0) {
+          setQrSyncState({
+            status: 'synced',
+            code: activeVerifyCode,
+          });
+          onNotify?.(`Synced ${summary.synced + summary.skipped} class QR codes to Firestore!`);
+        } else {
+          setQrSyncState({
+            status: 'pending',
+            code: activeVerifyCode,
+            error: summary.lastError || `${summary.failed} QR records failed to sync.`,
+          });
+          onNotify?.(`QR Sync Error: ${summary.lastError || 'Sync failed'}`);
+        }
+      } else if (currentResult) {
+        const outcome = await publishVerifiedResultWithStatus(
+          effectiveConfig,
+          schoolClass,
+          currentResult,
+          { force: true, queueIfOffline: true }
+        );
+        if (!mountedRef.current) return;
+        if (outcome.ok) {
+          setQrSyncState({
+            status: 'synced',
+            code: outcome.code,
+            databaseId: outcome.syncedDatabases?.[0],
+          });
+          onNotify?.(`QR code ${formatVerificationCodeDisplay(outcome.code)} verified & synced!`);
+        } else {
+          setQrSyncState({
+            status: 'pending',
+            code: outcome.code,
+            error: outcome.error || 'QR sync failed.',
+          });
+          onNotify?.(`QR Sync Error: ${outcome.error || 'Sync failed'}`);
+        }
+      }
+    } finally {
+      if (mountedRef.current) setQrSyncing(false);
+    }
+  };
 
   const handleDownloadPdf = async (autoPrint = false) => {
     if (results.length === 0) return;
@@ -734,6 +916,73 @@ export function ResultCardPreview({
           </div>
         </div>
 
+        {effectiveConfig.showQrCode !== false && currentResult && (
+          <div
+            className={`pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs ${
+              qrSyncState.status === 'pending' ? 'text-amber-900' : 'text-slate-700'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              {qrSyncState.status === 'checking' || qrSyncing ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-slate-700 font-semibold">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3d5af1]" />
+                  {qrSyncing ? 'Syncing QR Verification...' : 'Checking QR Cloud Sync...'}
+                </span>
+              ) : qrSyncState.status === 'synced' ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  QR Verified &amp; Synced
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-red-50 border border-red-200 text-red-800 font-bold">
+                  <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                  Pending Cloud Sync
+                </span>
+              )}
+
+              {activeVerifyCode && (
+                <span className="font-mono text-[11px] font-semibold text-slate-600 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded">
+                  {formatVerificationCodeDisplay(activeVerifyCode)}
+                </span>
+              )}
+
+              {qrSyncState.databaseId && qrSyncState.status === 'synced' && (
+                <span className="text-[11px] text-slate-500 font-mono truncate max-w-[260px]">
+                  DB: {qrSyncState.databaseId}
+                </span>
+              )}
+
+              {qrSyncState.status === 'pending' && qrSyncState.error && (
+                <span className="text-[11px] font-medium text-red-700 break-all">
+                  {qrSyncState.error}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {activeVerifyUrl && (
+                <a
+                  href={activeVerifyUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Open Verify Page
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={handleManualQrSync}
+                disabled={qrSyncing}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold transition-colors disabled:opacity-55 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${qrSyncing ? 'animate-spin' : ''}`} />
+                {viewMode === 'all' ? 'Sync Class QR Codes' : 'Sync Now'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Rendered A4 Monthly Personal Report Card(s) */}
@@ -742,6 +991,7 @@ export function ResultCardPreview({
           schoolConfig={effectiveConfig}
           schoolClass={schoolClass}
           result={currentResult}
+          skipAutoPublish
         />
       ) : (
         <div>
@@ -752,6 +1002,7 @@ export function ResultCardPreview({
               schoolClass={schoolClass}
               result={r}
               pageBreak
+              skipAutoPublish
             />
           ))}
         </div>

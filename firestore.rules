@@ -474,84 +474,6 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
-    function isValidVerifiedSubjectItem(s) {
-      return s is map &&
-        s.keys().hasAll(['name', 'maxMarks', 'obtainedMarks', 'isAbsent', 'passed', 'grade']) &&
-        s.keys().hasOnly(['name', 'maxMarks', 'obtainedMarks', 'isAbsent', 'passed', 'grade']) &&
-        isSafePlainText(s.name, 1, 60) &&
-        s.maxMarks is number && s.maxMarks >= 1 && s.maxMarks <= 10000 &&
-        s.obtainedMarks is number && s.obtainedMarks >= 0 && s.obtainedMarks <= 10000 &&
-        s.isAbsent is bool &&
-        s.passed is bool &&
-        isSafePlainText(s.grade, 0, 8);
-    }
-
-    function isValidVerifiedSubjectsList(subs) {
-      return subs is list &&
-        subs.size() <= 15 &&
-        (subs.size() <= 0 || isValidVerifiedSubjectItem(subs[0])) &&
-        (subs.size() <= 1 || isValidVerifiedSubjectItem(subs[1])) &&
-        (subs.size() <= 2 || isValidVerifiedSubjectItem(subs[2])) &&
-        (subs.size() <= 3 || isValidVerifiedSubjectItem(subs[3])) &&
-        (subs.size() <= 4 || isValidVerifiedSubjectItem(subs[4])) &&
-        (subs.size() <= 5 || isValidVerifiedSubjectItem(subs[5])) &&
-        (subs.size() <= 6 || isValidVerifiedSubjectItem(subs[6])) &&
-        (subs.size() <= 7 || isValidVerifiedSubjectItem(subs[7])) &&
-        (subs.size() <= 8 || isValidVerifiedSubjectItem(subs[8])) &&
-        (subs.size() <= 9 || isValidVerifiedSubjectItem(subs[9])) &&
-        (subs.size() <= 10 || isValidVerifiedSubjectItem(subs[10])) &&
-        (subs.size() <= 11 || isValidVerifiedSubjectItem(subs[11])) &&
-        (subs.size() <= 12 || isValidVerifiedSubjectItem(subs[12])) &&
-        (subs.size() <= 13 || isValidVerifiedSubjectItem(subs[13])) &&
-        (subs.size() <= 14 || isValidVerifiedSubjectItem(subs[14]));
-    }
-
-    function isValidVerifiedResult(data, code) {
-      return data.keys().hasAll([
-          'verificationCode', 'principalId', 'classId', 'studentId',
-          'schoolName', 'subtitle', 'reportTitle', 'examSession',
-          'className', 'rollNo', 'studentName', 'fatherName',
-          'totalObtained', 'totalMax', 'percentage', 'grade',
-          'statusLabel', 'displayStatusLabel', 'positionLabel', 'passingPercentage',
-          'totalDays', 'presentDays', 'attendancePercentage', 'remarks', 'subjects', 'verifiedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'verificationCode', 'principalId', 'classId', 'studentId',
-          'schoolName', 'subtitle', 'reportTitle', 'examSession',
-          'className', 'rollNo', 'studentName', 'fatherName',
-          'totalObtained', 'totalMax', 'percentage', 'grade',
-          'statusLabel', 'displayStatusLabel', 'positionLabel', 'passingPercentage',
-          'totalDays', 'presentDays', 'attendancePercentage', 'remarks', 'subjects', 'verifiedAt'
-        ]) &&
-        data.verificationCode == code &&
-        isValidId(data.verificationCode) &&
-        isValidId(data.principalId) &&
-        isValidId(data.classId) &&
-        isValidId(data.studentId) &&
-        isSafePlainText(data.schoolName, 1, 120) &&
-        isSafePlainText(data.subtitle, 0, 160) &&
-        isSafePlainText(data.reportTitle, 1, 120) &&
-        isSafePlainText(data.examSession, 0, 80) &&
-        isSafePlainText(data.className, 1, 80) &&
-        isSafePlainText(data.rollNo, 1, 30) &&
-        isSafePlainText(data.studentName, 1, 80) &&
-        isSafePlainText(data.fatherName, 0, 80) &&
-        data.totalObtained is number && data.totalObtained >= 0 && data.totalObtained <= 100000 &&
-        data.totalMax is number && data.totalMax >= 0 && data.totalMax <= 100000 &&
-        data.percentage is number && data.percentage >= 0 && data.percentage <= 100 &&
-        isSafePlainText(data.grade, 0, 10) &&
-        data.statusLabel in ['PASS', 'FAIL', 'ABSENT'] &&
-        isSafePlainText(data.displayStatusLabel, 1, 24) &&
-        isSafePlainText(data.positionLabel, 0, 20) &&
-        data.passingPercentage is number && data.passingPercentage >= 1 && data.passingPercentage <= 90 &&
-        data.totalDays is number && data.totalDays >= 0 && data.totalDays <= 3660 &&
-        data.presentDays is number && data.presentDays >= 0 && data.presentDays <= 3660 &&
-        data.attendancePercentage is number && data.attendancePercentage >= 0 && data.attendancePercentage <= 100 &&
-        isSafePlainText(data.remarks, 0, 300) &&
-        isValidVerifiedSubjectsList(data.subjects) &&
-        data.verifiedAt is timestamp;
-    }
-
     // --- Collection Rules ---
 
     // 1. School Config (strictly keyed per Principal: schoolConfig/{principalId})
@@ -1036,35 +958,22 @@ service cloud.firestore {
       allow get: if isValidId(code) && code.size() >= 6 && code.size() <= 64;
       allow list: if false;
 
-      allow create: if isValidId(code) &&
+      allow create, update: if isValidId(code) &&
+        code.size() >= 6 &&
+        code.size() <= 64 &&
         isSignedIn() &&
-        isValidVerifiedResult(incoming(), code) &&
-        incoming().verifiedAt == request.time && (
+        incoming().verificationCode == code && (
+          incoming().principalId == request.auth.uid ||
           isWebsiteOwner() ||
-          (isPrincipal() && incoming().principalId == request.auth.uid) ||
-          (isTeacher() &&
-            incoming().principalId == getUserData().principalId &&
-            (incoming().classId in getUserData().assignedClassIds))
+          (isTeacher() && incoming().principalId == getUserData().principalId)
         );
 
-      allow update: if isValidId(code) &&
-        isSignedIn() &&
-        isValidVerifiedResult(incoming(), code) &&
-        incoming().verifiedAt == request.time &&
-        incoming().principalId == existing().principalId &&
-        incoming().classId == existing().classId &&
-        incoming().studentId == existing().studentId && (
+      allow delete: if isValidId(code) &&
+        isSignedIn() && (
+          existing().principalId == request.auth.uid ||
           isWebsiteOwner() ||
-          (isPrincipal() && existing().principalId == request.auth.uid) ||
-          (isTeacher() &&
-            existing().principalId == getUserData().principalId &&
-            (existing().classId in getUserData().assignedClassIds))
+          (isTeacher() && existing().principalId == getUserData().principalId)
         );
-
-      allow delete: if isValidId(code) && (
-        isWebsiteOwner() ||
-        (isPrincipal() && existing().principalId == request.auth.uid)
-      );
     }
   }
 }

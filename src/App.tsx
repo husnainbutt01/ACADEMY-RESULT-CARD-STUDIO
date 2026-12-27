@@ -99,9 +99,12 @@ import type {
 import { AdminNoticesBanner } from './components/AdminNoticesBanner';
 import { computeClassResults } from './utils/calculations';
 import {
-  publishVerifiedResult,
+  publishDirectVerifiedPayload,
+  publishVerifiedResultWithStatus,
   publishVerifiedResultsAllClasses,
   publishVerifiedResultsBatch,
+  setActiveVerificationPrincipalId,
+  type VerifiedResultRecord,
 } from './utils/resultVerification';
 import {
   appendActivity,
@@ -212,12 +215,11 @@ function getVerifyCodeFromLocation(): string | null {
   if (path.startsWith('/verify/')) {
     return decodeURIComponent(path.slice('/verify/'.length)).trim();
   }
-  if (queryCode && /^rs_[a-f0-9]{16}$/i.test(queryCode.trim())) {
-    return queryCode.trim();
-  }
-  // Fallback: if any query parameter or pathname ends with an rs_ code
-  if (queryCode && queryCode.startsWith('rs_')) {
-    return queryCode.trim();
+  if (queryCode) {
+    const trimmed = queryCode.trim();
+    if (/^rs[_-][a-z0-9_-]{6,}$/i.test(trimmed)) {
+      return trimmed;
+    }
   }
   return null;
 }
@@ -364,14 +366,19 @@ export default function App() {
     };
   }, [authReady, staffUser]);
 
-  // Keep URL aligned with auth state (keep '/' intact for SEO when logged out)
+  // Keep URL aligned with auth state (keep '/' and public '/verify' QR links intact when logged out)
   useEffect(() => {
     if (!authReady || typeof window === 'undefined') return;
+    if (getVerifyCodeFromLocation() !== null) return;
     const blocked =
       Boolean(staffUser) &&
       (isStaffAccountDeactivated(staffUser!) || isStaffAccountExpired(staffUser!));
     const isAuthenticated = Boolean(staffUser) && staffUser?.role !== 'pending' && !blocked;
     const currentPath = normalizePathname(window.location.pathname);
+
+    if (currentPath === '/verify' || currentPath.startsWith('/verify/')) {
+      return;
+    }
 
     if (!isAuthenticated) {
       if (currentPath !== '/' && currentPath !== '/login') {
@@ -656,6 +663,11 @@ export default function App() {
           await deleteStudent(p.classId, p.studentId, staffUser.principalId || staffUser.uid, {
             academyName: schoolConfig.schoolName,
           });
+        } else if (op.type === 'publishVerified') {
+          const outcome = await publishDirectVerifiedPayload(op.payload as VerifiedResultRecord);
+          if (!outcome.ok) {
+            throw new Error(outcome.error || 'QR verification sync failed');
+          }
         }
         syncedCount += 1;
       } catch {
@@ -687,6 +699,12 @@ export default function App() {
       syncPendingOps();
     }
   }, [isOnline, pendingCount, syncing, syncPendingOps]);
+
+  useEffect(() => {
+    setActiveVerificationPrincipalId(
+      staffUser ? getEffectivePrincipalId(staffUser) || staffUser.uid : ''
+    );
+  }, [staffUser]);
 
   const refreshCurrentUser = useCallback(async () => {
     const fbUser = auth.currentUser;
@@ -1101,13 +1119,23 @@ export default function App() {
         return computed.map((result) => ({ schoolClass: cls, result }));
       });
       if (allEntries.length === 0) return;
-      void publishVerifiedResultsAllClasses(schoolConfig, allEntries, { force: false });
+      void publishVerifiedResultsAllClasses(schoolConfig, allEntries, {
+        force: false,
+        queueIfOffline: true,
+      }).then((summary) => {
+        if (summary.queuedOffline) {
+          setPendingCount(loadPendingOps().length);
+        } else if (summary.failed > 0 && summary.lastError) {
+          console.error('[QR Verify] Background auto-sync error:', summary);
+          showToast(`QR Cloud Sync Error: ${summary.lastError}`);
+        }
+      });
     }, 600);
 
     return () => {
       window.clearTimeout(timer);
     };
-  }, [canUseFirestore, isOnline, staffUser, schoolConfig, classes, studentsByClass]);
+  }, [canUseFirestore, isOnline, staffUser, schoolConfig, classes, studentsByClass, showToast]);
 
   // Handlers with offline-first persistence + role/lock/tenant enforcement
   const handleSaveSchoolConfig = async (cfg: Omit<SchoolConfig, 'updatedAt'>) => {
@@ -1610,17 +1638,45 @@ export default function App() {
         void publishVerifiedResultsBatch(
           schoolConfig,
           activeClass,
-          computed.filter((r) => changedIds.has(r.student.id))
-        );
+          computed.filter((r) => changedIds.has(r.student.id)),
+          { force: true, queueIfOffline: true }
+        ).then((summary) => {
+          if (summary.queuedOffline) {
+            setPendingCount(loadPendingOps().length);
+          } else if (summary.failed > 0 && summary.lastError) {
+            showToast(`QR Sync Error: ${summary.lastError}`);
+          }
+        });
       } else if (isOnline && activeClass) {
         markLastSyncedNow();
       }
     } else {
-      const q = enqueuePendingOp('saveStudents', {
+      enqueuePendingOp('saveStudents', {
         classId: activeClassId,
         students: changedSubset,
       });
-      setPendingCount(q.length);
+      if (activeClass && schoolConfig.showQrCode !== false) {
+        const nextList = (studentsByClass[activeClassId] || []).map(
+          (s) => updatedMap.get(s.id) || s
+        );
+        const computed = computeClassResults(
+          activeClass,
+          nextList,
+          schoolConfig.passingPercentage,
+          undefined,
+          gradingRules
+        );
+        const changedIds = new Set(changedSubset.map((s) => s.id));
+        void publishVerifiedResultsBatch(
+          schoolConfig,
+          activeClass,
+          computed.filter((r) => changedIds.has(r.student.id)),
+          { force: true, queueIfOffline: true }
+        ).then(() => {
+          setPendingCount(loadPendingOps().length);
+        });
+      }
+      setPendingCount(loadPendingOps().length);
     }
 
     const subjectNameMap = new Map(
@@ -1782,8 +1838,15 @@ export default function App() {
             void publishVerifiedResultsBatch(
               schoolConfig,
               targetCls,
-              computed.filter((r) => savedIds.has(r.student.id))
-            );
+              computed.filter((r) => savedIds.has(r.student.id)),
+              { force: true, queueIfOffline: true }
+            ).then((summary) => {
+              if (summary.queuedOffline) {
+                setPendingCount(loadPendingOps().length);
+              } else if (summary.failed > 0 && summary.lastError) {
+                showToast(`QR Sync Error: ${summary.lastError}`);
+              }
+            });
           }
         }
       }
@@ -1891,7 +1954,16 @@ export default function App() {
         );
         const targetRes = computed.find((r) => r.student.id === savedStudent.id);
         if (targetRes && schoolConfig.showQrCode !== false) {
-          void publishVerifiedResult(schoolConfig, updatedClass, targetRes);
+          void publishVerifiedResultWithStatus(schoolConfig, updatedClass, targetRes, {
+            force: true,
+            queueIfOffline: true,
+          }).then((outcome) => {
+            if (outcome.queuedOffline) {
+              setPendingCount(loadPendingOps().length);
+            } else if (!outcome.ok && outcome.error) {
+              showToast(`QR Sync Error: ${outcome.error}`);
+            }
+          });
         }
       }
     } else {
@@ -2753,6 +2825,7 @@ export default function App() {
               isPrincipal={isPrincipal}
               onDeleteAllResults={handleDeleteAllResults}
               onMoveStudents={handleMoveStudentsBetweenClasses}
+              onNotify={showToast}
             />
           </ErrorBoundary>
         ) : activeTab === 'charts' ? (
@@ -3013,6 +3086,7 @@ export default function App() {
                   onOpenCertificate={(sid) =>
                     setCertificateTarget({ classId: activeClass.id, studentId: sid })
                   }
+                  onNotify={showToast}
                 />
               </ErrorBoundary>
             )}

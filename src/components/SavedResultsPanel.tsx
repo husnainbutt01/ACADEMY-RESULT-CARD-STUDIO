@@ -3,8 +3,10 @@ import {
   ArrowLeft,
   ArrowRightLeft,
   BarChart3,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  CloudUpload,
   Download,
   Edit3,
   Eye,
@@ -15,6 +17,7 @@ import {
   Printer,
   ScrollText,
   Search,
+  ShieldCheck,
   Trash2,
   Trophy,
   Unlock,
@@ -24,6 +27,10 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ComputedStudentResult, SchoolClass, SchoolConfig, StudentRecord } from '../types/school';
 import { computeClassResults, getFailStatusLabel } from '../utils/calculations';
+import {
+  countPendingVerificationEntries,
+  publishVerifiedResultsAllClasses,
+} from '../utils/resultVerification';
 import { ErrorBoundary } from './ErrorBoundary';
 import { PtmCallListPanel } from './PtmCallListPanel';
 import { WhatsAppShareModal } from './WhatsAppShareModal';
@@ -50,6 +57,7 @@ interface SavedResultsPanelProps {
     mode: 'move' | 'copy';
     resetMarks: boolean;
   }) => Promise<void>;
+  onNotify?: (msg: string) => void;
 }
 
 interface FlatResultRow {
@@ -73,6 +81,7 @@ export function SavedResultsPanel({
   isPrincipal = false,
   onDeleteAllResults,
   onMoveStudents,
+  onNotify,
 }: SavedResultsPanelProps) {
   const [search, setSearch] = useState('');
   const [classFilter, setClassFilter] = useState<string>('all');
@@ -97,6 +106,14 @@ export function SavedResultsPanel({
     result: ComputedStudentResult;
   } | null>(null);
   const [showPtmModal, setShowPtmModal] = useState(false);
+  const [syncingQrAll, setSyncingQrAll] = useState(false);
+  const [qrSyncProgress, setQrSyncProgress] = useState<{ done: number; total: number } | null>(null);
+  const [qrSyncBanner, setQrSyncBanner] = useState<{
+    ok: boolean;
+    message: string;
+    detail?: string;
+  } | null>(null);
+  const [qrSyncRevision, setQrSyncRevision] = useState(0);
   const pdfTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -170,6 +187,75 @@ export function SavedResultsPanel({
       ),
     [classSummaries]
   );
+
+  const pendingQrStats = useMemo(() => {
+    void qrSyncRevision;
+    return countPendingVerificationEntries(schoolConfig, allPtmRows);
+  }, [schoolConfig, allPtmRows, qrSyncRevision]);
+
+  const handleSyncAllQrCodes = async () => {
+    if (syncingQrAll || allPtmRows.length === 0) return;
+    const totalCount = allPtmRows.length;
+    setSyncingQrAll(true);
+    setQrSyncProgress({ done: 0, total: totalCount });
+    setQrSyncBanner(null);
+
+    let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const safetyTimeoutMs = Math.max(25000, Math.min(180000, Math.ceil(totalCount / 4) * 12000 + 5000));
+      const safetyTimeoutPromise = new Promise<never>((_, reject) => {
+        safetyTimer = setTimeout(() => {
+          reject(
+            new Error(
+              `QR sync timed out after ${Math.round(safetyTimeoutMs / 1000)} seconds. Check your internet connection or Firestore rules and try again.`
+            )
+          );
+        }, safetyTimeoutMs);
+      });
+
+      const summary = await Promise.race([
+        publishVerifiedResultsAllClasses(schoolConfig, allPtmRows, {
+          force: true,
+          queueIfOffline: true,
+          onProgress: (done, total) => setQrSyncProgress({ done, total }),
+        }),
+        safetyTimeoutPromise,
+      ]);
+
+      setQrSyncRevision((r) => r + 1);
+      if (summary.failed === 0) {
+        const totalOk = summary.synced + summary.skipped;
+        const msg = `Synced ${totalOk}/${totalCount} QR record${totalOk === 1 ? '' : 's'} successfully`;
+        setQrSyncBanner({ ok: true, message: msg });
+        onNotify?.(msg);
+      } else {
+        const firstBad = summary.failedStudents?.[0];
+        const msg = summary.queuedOffline
+          ? `Offline: ${summary.queuedOffline} QR records queued for auto-sync.`
+          : firstBad
+            ? `Failed on ${firstBad.studentName}: ${firstBad.error}`
+            : `Synced ${summary.synced}/${totalCount}, failed ${summary.failed} QR records.`;
+        setQrSyncBanner({
+          ok: false,
+          message: msg,
+          detail: summary.lastError && summary.lastError !== firstBad?.error ? summary.lastError : undefined,
+        });
+        onNotify?.(msg);
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Failed to sync QR verification records.';
+      setQrSyncBanner({
+        ok: false,
+        message: 'QR Sync Failed',
+        detail: errMsg,
+      });
+      onNotify?.(`QR Sync Error: ${errMsg}`);
+    } finally {
+      if (safetyTimer !== null) clearTimeout(safetyTimer);
+      setSyncingQrAll(false);
+      setQrSyncProgress(null);
+    }
+  };
 
   useEffect(() => {
     setPage(1);
@@ -367,6 +453,32 @@ export function SavedResultsPanel({
               Open Charts
             </button>
           )}
+          {schoolConfig.showQrCode !== false && totalStudents > 0 && (
+            <button
+              type="button"
+              onClick={handleSyncAllQrCodes}
+              disabled={syncingQrAll}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl shadow-sm transition-all cursor-pointer disabled:opacity-60 border ${
+                pendingQrStats.pending > 0
+                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400/50'
+                  : 'bg-white text-slate-900 hover:bg-emerald-50 border-white/40'
+              }`}
+              title="Publish or re-sync all student QR verification records to Firestore"
+            >
+              {syncingQrAll ? (
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              ) : pendingQrStats.pending > 0 ? (
+                <CloudUpload className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <ShieldCheck className="w-4 h-4 text-emerald-600" aria-hidden="true" />
+              )}
+              {syncingQrAll && qrSyncProgress
+                ? `Syncing ${Math.min(Math.max(1, qrSyncProgress.done || 1), qrSyncProgress.total)}/${qrSyncProgress.total}...`
+                : pendingQrStats.pending > 0
+                  ? `Sync All QR Codes (${pendingQrStats.pending} Pending)`
+                  : 'Re-Sync All QR Codes'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowPtmModal(true)}
@@ -406,6 +518,38 @@ export function SavedResultsPanel({
           </div>
         </div>
       </div>
+
+      {qrSyncBanner && (
+        <div
+          className={`rounded-xl border p-3.5 text-xs flex items-start justify-between gap-3 ${
+            qrSyncBanner.ok
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-red-50 border-red-200 text-red-900'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            {qrSyncBanner.ok ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+            )}
+            <div>
+              <p className="font-bold">{qrSyncBanner.message}</p>
+              {qrSyncBanner.detail && (
+                <p className="font-mono text-[11px] mt-0.5 break-all">{qrSyncBanner.detail}</p>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setQrSyncBanner(null)}
+            className="text-slate-500 hover:text-slate-800 shrink-0"
+            aria-label="Dismiss QR sync status"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Per-Class Quick Summary Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

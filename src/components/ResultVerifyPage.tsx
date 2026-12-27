@@ -1,19 +1,27 @@
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   AlertTriangle,
   ArrowLeft,
   CalendarCheck,
   CheckCircle2,
+  CloudUpload,
+  Database,
   Loader2,
   Printer,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  WifiOff,
   XCircle,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { auth } from '../firebase';
 import {
-  fetchVerifiedResultByCode,
+  fetchVerifiedResultWithDiagnostics,
+  forcePublishFromLocalStore,
   formatVerificationCodeDisplay,
+  normalizeVerificationCode,
+  type VerificationDiagnostics,
   type VerifiedResultRecord,
 } from '../utils/resultVerification';
 import { buildUrduVoiceInputFromVerified } from '../utils/urduVoiceSummary';
@@ -43,14 +51,27 @@ function formatVerifiedTimestamp(val: VerifiedResultRecord['verifiedAt']): strin
 export function ResultVerifyPage({ code, onGoHome }: ResultVerifyPageProps) {
   const [loading, setLoading] = useState(true);
   const [record, setRecord] = useState<VerifiedResultRecord | null>(null);
+  const [diagnostics, setDiagnostics] = useState<VerificationDiagnostics | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
+  const [signedInUser, setSignedInUser] = useState(() => auth.currentUser);
+  const [publishingNow, setPublishingNow] = useState(false);
+  const [publishNotice, setPublishNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setSignedInUser(u);
+    });
+    return unsub;
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setErrorMsg(null);
     setRecord(null);
+    setDiagnostics(null);
+    setPublishNotice(null);
 
     if (!code || !code.trim()) {
       setLoading(false);
@@ -58,13 +79,20 @@ export function ResultVerifyPage({ code, onGoHome }: ResultVerifyPageProps) {
       return;
     }
 
-    fetchVerifiedResultByCode(code)
-      .then((res) => {
+    fetchVerifiedResultWithDiagnostics(code)
+      .then(({ record: res, diagnostics: diag }) => {
         if (cancelled) return;
+        setDiagnostics(diag);
         if (!res) {
-          setErrorMsg(
-            'Yeh verification code Result Studio ke official records mein nahi mila. Mumkin hai school ne abhi is result ka QR record sync na kiya ho, ya report card purana/tampered ho.'
-          );
+          if (!diag.isOnline) {
+            setErrorMsg(
+              'You are currently offline. Connect to the internet to verify this official QR code.'
+            );
+          } else {
+            setErrorMsg(
+              'Result Record Not Found or Not Published Yet. Mumkin hai school ne abhi is result ka QR record cloud par sync na kiya ho, ya report card purana/tampered ho.'
+            );
+          }
         } else {
           setRecord(res);
         }
@@ -73,7 +101,9 @@ export function ResultVerifyPage({ code, onGoHome }: ResultVerifyPageProps) {
         console.error('Result verification lookup failed:', err);
         if (cancelled) return;
         setErrorMsg(
-          'Internet connection check karein ya thori dair baad QR code dobara scan karein.'
+          err instanceof Error
+            ? `Verification error: ${err.message}`
+            : 'Internet connection check karein ya thori dair baad QR code dobara scan karein.'
         );
       })
       .finally(() => {
@@ -84,6 +114,36 @@ export function ResultVerifyPage({ code, onGoHome }: ResultVerifyPageProps) {
       cancelled = true;
     };
   }, [code, retryTick]);
+
+  const handlePublishNow = async () => {
+    if (publishingNow || !code) return;
+    setPublishingNow(true);
+    setPublishNotice(null);
+    try {
+      const outcome = await forcePublishFromLocalStore(code);
+      if (outcome.ok) {
+        setPublishNotice({
+          ok: true,
+          text: `Synced ${outcome.code} to ${(outcome.syncedDatabases || []).join(', ')}. Refreshing...`,
+        });
+        setRetryTick((t) => t + 1);
+      } else {
+        setPublishNotice({
+          ok: false,
+          text: outcome.error || 'Publish failed.',
+        });
+      }
+    } catch (err) {
+      setPublishNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unexpected publish error.',
+      });
+    } finally {
+      setPublishingNow(false);
+    }
+  };
+
+  const normalized = normalizeVerificationCode(code);
 
   const statusTone =
     record?.statusLabel === 'PASS'
@@ -103,6 +163,14 @@ export function ResultVerifyPage({ code, onGoHome }: ResultVerifyPageProps) {
             text: 'text-red-800',
             badge: 'bg-red-600 text-white',
           };
+
+  const uniqueErrorSummary = diagnostics
+    ? Array.from(
+        new Map(
+          diagnostics.getDocErrors.map((e) => [`${e.databaseId}:${e.code}:${e.docId}`, e])
+        ).values()
+      )
+    : [];
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 py-6 px-4 sm:py-10">
@@ -147,13 +215,19 @@ export function ResultVerifyPage({ code, onGoHome }: ResultVerifyPageProps) {
           <div className="bg-white border-2 border-red-200 rounded-2xl overflow-hidden shadow-lg">
             <div className="bg-gradient-to-r from-red-600 to-rose-600 px-6 py-5 text-white text-center space-y-2">
               <div className="w-14 h-14 mx-auto rounded-2xl bg-white/20 flex items-center justify-center">
-                <ShieldAlert className="w-8 h-8" />
+                {diagnostics && !diagnostics.isOnline ? (
+                  <WifiOff className="w-8 h-8" />
+                ) : (
+                  <ShieldAlert className="w-8 h-8" />
+                )}
               </div>
               <h1 className="text-xl font-extrabold tracking-tight">
-                Result Not Verified
+                {diagnostics && !diagnostics.isOnline ? 'Offline — Cannot Verify' : 'Result Not Verified'}
               </h1>
               <p className="text-xs text-red-100">
-                Yeh QR code official Result Studio record se match nahi hua
+                {diagnostics && !diagnostics.isOnline
+                  ? 'Internet connection band hai — online ho kar dobara check karein'
+                  : 'Yeh QR code official Result Studio record se match nahi hua'}
               </p>
             </div>
             <div className="p-6 text-center space-y-4">
@@ -163,27 +237,183 @@ export function ResultVerifyPage({ code, onGoHome }: ResultVerifyPageProps) {
                   Code: {formatVerificationCodeDisplay(code)}
                 </div>
               )}
+
+              {/* Diagnostic Box exposing exact Firestore DBs, doc IDs, getDoc errors, localStorage status, setDoc errors */}
+              {diagnostics && (
+                <div className="rounded-xl bg-slate-900 text-slate-100 border border-slate-700 p-4 text-left text-[11px] font-mono space-y-2">
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-700 pb-1.5">
+                    <span className="font-bold text-amber-300 flex items-center gap-1.5">
+                      <Database className="w-3.5 h-3.5 shrink-0" />
+                      Firestore &amp; Sync Diagnostics
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                        diagnostics.isOnline ? 'bg-emerald-900/70 text-emerald-300' : 'bg-red-900/70 text-red-300'
+                      }`}
+                    >
+                      {diagnostics.isOnline ? 'ONLINE' : 'OFFLINE'}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1 text-slate-300 break-all">
+                    <p>
+                      <span className="text-slate-400">Raw Code:</span> {diagnostics.rawCode || '—'}
+                    </p>
+                    <p>
+                      <span className="text-slate-400">Canonical ID:</span>{' '}
+                      {normalized.canonicalId || '—'} |{' '}
+                      <span className="text-slate-400">Legacy ID:</span>{' '}
+                      {normalized.legacyId || '—'}
+                    </p>
+                    <p>
+                      <span className="text-slate-400">Databases Queried:</span>{' '}
+                      {diagnostics.databasesQueried.join(', ') || 'none'}
+                    </p>
+                    <p>
+                      <span className="text-slate-400">Doc IDs Checked:</span>{' '}
+                      {diagnostics.docIdsChecked.join(', ') || 'none'}
+                    </p>
+                    <p>
+                      <span className="text-slate-400">Local Storage Match (ar_offline_*):</span>{' '}
+                      {diagnostics.localStudentMatched
+                        ? `YES — ${diagnostics.localStudentLabel}`
+                        : 'NO (empty or no matching student on this device)'}
+                    </p>
+                    {diagnostics.localPublishError && (
+                      <p className="text-rose-300">
+                        <span className="text-rose-400 font-bold">setDoc Error:</span>{' '}
+                        {diagnostics.localPublishError}
+                      </p>
+                    )}
+                    <p>
+                      <span className="text-slate-400">Session Auth:</span>{' '}
+                      {signedInUser
+                        ? `${signedInUser.email || signedInUser.uid} (verified: ${String(signedInUser.emailVerified)})`
+                        : 'Logged out (public parent scan)'}
+                    </p>
+                  </div>
+
+                  {uniqueErrorSummary.length > 0 && (
+                    <div className="pt-1.5 border-t border-slate-700 space-y-1">
+                      <p className="text-slate-400 font-bold">Firestore getDoc Responses:</p>
+                      <ul className="space-y-0.5 max-h-36 overflow-y-auto text-[10px]">
+                        {uniqueErrorSummary.map((entry, idx) => (
+                          <li
+                            key={`${entry.databaseId}_${entry.docId}_${idx}`}
+                            className="text-slate-300 break-all"
+                          >
+                            • [{entry.databaseId}] verifiedResults/{entry.docId} →{' '}
+                            <span
+                              className={
+                                entry.code === 'not-found' ? 'text-amber-300' : 'text-rose-300 font-bold'
+                              }
+                            >
+                              {entry.code}
+                            </span>
+                            {entry.code !== 'not-found' ? ` (${entry.message})` : ''}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {publishNotice && (
+                <div
+                  className={`rounded-xl px-3.5 py-2.5 text-xs font-semibold text-left border ${
+                    publishNotice.ok
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-red-50 border-red-200 text-red-800'
+                  }`}
+                >
+                  {publishNotice.text}
+                </div>
+              )}
+
               <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 text-left text-xs text-amber-900">
                 <p className="font-bold flex items-center gap-1.5 mb-1">
                   <AlertTriangle className="w-4 h-4 shrink-0" />
                   Important Note for Parents:
                 </p>
                 <p>
-                  Barah-e-karam school office se raabta karein aur dobara verified printed report
-                  card talab karein.
+                  Barah-e-karam school office se raabta karein aur report card ko app se sync
+                  karwane ke baad dobara scan karein.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setRetryTick((t) => t + 1)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Check Again
-              </button>
+
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setRetryTick((t) => t + 1)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Check Again
+                </button>
+                {signedInUser && diagnostics?.localStudentMatched && (
+                  <button
+                    type="button"
+                    disabled={publishingNow}
+                    onClick={() => void handlePublishNow()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-colors disabled:opacity-60 cursor-pointer"
+                  >
+                    {publishingNow ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <CloudUpload className="w-3.5 h-3.5" />
+                    )}
+                    {publishingNow ? 'Publishing...' : 'Publish This Student Now'}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         )}
+
+        {/* Warning Strip if loaded only from local cache and cloud publish failed */}
+        {!loading &&
+          record &&
+          diagnostics?.matchedSource === 'local-store' &&
+          !diagnostics.localPublishOk && (
+            <div className="no-print rounded-xl bg-amber-50 border border-amber-300 p-4 text-xs text-amber-950 space-y-2 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-extrabold flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                  Local Preview Only — Not Synced to Firestore Cloud Yet
+                </p>
+                {signedInUser && (
+                  <button
+                    type="button"
+                    disabled={publishingNow}
+                    onClick={() => void handlePublishNow()}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-bold disabled:opacity-60 cursor-pointer"
+                  >
+                    {publishingNow ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <CloudUpload className="w-3 h-3" />
+                    )}
+                    {publishingNow ? 'Syncing...' : 'Publish This Student Now'}
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-amber-900">
+                Yeh result abhi sirf is device ke local storage se dikhaya ja raha hai; parents ke
+                mobile par verify hone ke liye cloud sync zaroori hai.
+                {diagnostics.localPublishError ? ` Error: ${diagnostics.localPublishError}` : ''}
+              </p>
+              {publishNotice && (
+                <p
+                  className={`font-bold text-[11px] ${
+                    publishNotice.ok ? 'text-emerald-700' : 'text-red-700'
+                  }`}
+                >
+                  {publishNotice.text}
+                </p>
+              )}
+            </div>
+          )}
 
         {/* Authentic Verified Result Sheet */}
         {!loading && record && (

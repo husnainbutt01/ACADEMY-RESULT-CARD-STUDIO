@@ -108,6 +108,10 @@
           "type": "boolean",
           "description": "Whether the Official School Stamp slot appears on result cards."
         },
+        "showQrCode": {
+          "type": "boolean",
+          "description": "Whether the anti-tampering QR verification block appears on result cards, PDFs, and WhatsApp shares."
+        },
         "cardTheme": {
           "type": "string",
           "enum": ["classic", "modern-blue", "formal-green"],

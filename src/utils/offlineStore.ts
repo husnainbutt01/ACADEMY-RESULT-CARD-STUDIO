@@ -47,7 +47,8 @@ export interface PendingOfflineOp {
     | 'deleteClass'
     | 'addStudent'
     | 'saveStudents'
-    | 'deleteStudent';
+    | 'deleteStudent'
+    | 'publishVerified';
   payload: unknown;
   createdAt: string;
 }
@@ -121,6 +122,43 @@ export function invalidateSchoolConfigCacheForPrincipal(principalId: string): vo
     delete map[principalId];
     writeJson(STORAGE_KEYS.configByPrincipal, map);
   }
+}
+
+export function loadAllCachedSchoolConfigs(): SchoolConfig[] {
+  const out: SchoolConfig[] = [];
+  const mainCfg = loadCachedSchoolConfig();
+  if (mainCfg) out.push(mainCfg);
+  const byPrincipal = readJson<Record<string, CachedSchoolConfigEntry>>(
+    STORAGE_KEYS.configByPrincipal,
+    {}
+  );
+  Object.values(byPrincipal).forEach((entry) => {
+    if (entry?.config) out.push(entry.config);
+  });
+  return out;
+}
+
+const VERIFIED_CACHE_PREFIX = 'verified_cache_';
+
+export function saveVerifiedResultCache(codes: string[], payload: unknown): void {
+  if (typeof window === 'undefined') return;
+  const cleanPayload = stripTimestamps(payload);
+  for (const raw of codes) {
+    const code = String(raw || '').trim();
+    if (!code) continue;
+    writeJson(`${VERIFIED_CACHE_PREFIX}${code}`, cleanPayload);
+  }
+}
+
+export function loadVerifiedResultCache<T>(codes: string[]): T | null {
+  if (typeof window === 'undefined') return null;
+  for (const raw of codes) {
+    const code = String(raw || '').trim();
+    if (!code) continue;
+    const hit = readJson<T | null>(`${VERIFIED_CACHE_PREFIX}${code}`, null);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 export function cacheClasses(classes: SchoolClass[]): void {
