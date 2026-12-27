@@ -215,6 +215,10 @@ function getVerifyCodeFromLocation(): string | null {
   if (queryCode && /^rs_[a-f0-9]{16}$/i.test(queryCode.trim())) {
     return queryCode.trim();
   }
+  // Fallback: if any query parameter or pathname ends with an rs_ code
+  if (queryCode && queryCode.startsWith('rs_')) {
+    return queryCode.trim();
+  }
   return null;
 }
 
