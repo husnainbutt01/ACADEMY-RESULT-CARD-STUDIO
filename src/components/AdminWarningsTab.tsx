@@ -84,7 +84,7 @@ export function AdminWarningsTab({
             type="button"
             disabled={loading}
             onClick={onRefresh}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-xl disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-extrabold text-white bg-gradient-to-r from-amber-500 to-rose-600 hover:from-amber-400 hover:to-rose-500 rounded-xl shadow-sm transition-all whitespace-nowrap shrink-0 disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             {loading ? 'Loading...' : 'Refresh Warnings'}
@@ -93,18 +93,23 @@ export function AdminWarningsTab({
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            {(['all', 'critical', 'warning', 'info'] as const).map((sev) => (
+            {([
+              { id: 'all', label: 'All Severities', activeCls: 'bg-indigo-600 text-white shadow-sm' },
+              { id: 'critical', label: 'Critical', activeCls: 'bg-red-600 text-white shadow-sm' },
+              { id: 'warning', label: 'Warning', activeCls: 'bg-amber-500 text-white shadow-sm' },
+              { id: 'info', label: 'Info', activeCls: 'bg-sky-600 text-white shadow-sm' },
+            ] as const).map((sev) => (
               <button
-                key={sev}
+                key={sev.id}
                 type="button"
-                onClick={() => setSeverityFilter(sev)}
-                className={`px-3 py-1.5 text-[11px] font-bold rounded-lg capitalize ${
-                  severityFilter === sev
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                onClick={() => setSeverityFilter(sev.id)}
+                className={`px-3 py-1.5 text-xs font-extrabold rounded-xl transition-all whitespace-nowrap shrink-0 ${
+                  severityFilter === sev.id
+                    ? sev.activeCls
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
               >
-                {sev === 'all' ? 'All Severities' : sev}
+                {sev.label}
               </button>
             ))}
           </div>

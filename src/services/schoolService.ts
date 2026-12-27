@@ -64,6 +64,8 @@ import type {
   SchoolConfig,
   StaffUser,
   StudentRecord,
+  StudentRoundData,
+  SubjectConfig,
   TeacherInvite,
   UserRole,
 } from '../types/school';
@@ -1313,6 +1315,203 @@ export async function deleteClass(
   );
 }
 
+export async function deleteAllResultsForAccount(
+  classEntries: Array<{ id: string; principalId?: string; name?: string }>,
+  fallbackPrincipalId: string,
+  context?: DeleteArchiveContext
+): Promise<{ deletedClassesCount: number; deletedStudentsCount: number }> {
+  const safeFallbackPrincipal = sanitizeId(fallbackPrincipalId);
+  let deletedClassesCount = 0;
+  let deletedStudentsCount = 0;
+
+  // Deduplicate by class id and strictly enforce tenant ownership
+  const seenClasses = new Set<string>();
+  const targets = classEntries.filter((entry) => {
+    const id = sanitizeId(entry.id);
+    if (!id || seenClasses.has(id)) return false;
+    const owner = entry.principalId ? sanitizeId(entry.principalId) : safeFallbackPrincipal;
+    if (owner !== safeFallbackPrincipal) return false;
+    seenClasses.add(id);
+    return true;
+  });
+
+  if (targets.length === 0) {
+    return { deletedClassesCount: 0, deletedStudentsCount: 0 };
+  }
+
+  try {
+    await runWithQuotaFailover(
+      {
+        principalId: safeFallbackPrincipal,
+        operation: `delete all results (${targets.length} classes)`,
+      },
+      async (targetDb, activeDbId) => {
+        for (const entry of targets) {
+          const safeClassId = sanitizeId(entry.id);
+          const classRef = doc(targetDb, 'classes', safeClassId);
+          const classSnap = await getDoc(classRef);
+
+          if (classSnap.exists()) {
+            const existingOwner = String(
+              (classSnap.data() as Record<string, unknown>).principalId || ''
+            );
+            if (existingOwner && existingOwner !== safeFallbackPrincipal) {
+              continue;
+            }
+          }
+
+          const backupId = makeBackupDocId('class', safeClassId);
+          const expiresAt = getBackupExpiryTimestamp();
+          const classData = classSnap.exists()
+            ? (classSnap.data() as Record<string, unknown>)
+            : null;
+          const clsLabelName = sanitizeText(
+            String(classData?.name || entry.name || safeClassId),
+            60
+          );
+          const clsSection = sanitizeText(String(classData?.section || ''), 30);
+          const archivePayload = classData
+            ? (stripFirestoreValuesForArchive({
+                ...classData,
+                id: safeClassId,
+              }) as Record<string, unknown>)
+            : null;
+
+          let classStudentCount = 0;
+          let backupCreated = false;
+          const seenStudentIds = new Set<string>();
+
+          // Archive & delete students in bounded chunks of 300
+          for (let chunkIdx = 0; chunkIdx < 25; chunkIdx += 1) {
+            const studentsSnap = await getDocs(
+              query(
+                collection(targetDb, 'classes', safeClassId, 'students'),
+                where('principalId', '==', safeFallbackPrincipal),
+                limit(300)
+              )
+            );
+            if (studentsSnap.empty) break;
+
+            const freshDocs = studentsSnap.docs.filter((d) => !seenStudentIds.has(d.id));
+            if (freshDocs.length === 0) break;
+            freshDocs.forEach((d) => seenStudentIds.add(d.id));
+
+            classStudentCount += freshDocs.length;
+
+            if (classData && archivePayload && auth.currentUser && navigator.onLine) {
+              const chunkBackupId =
+                chunkIdx === 0 ? backupId : makeBackupDocId('class', `${safeClassId}_p${chunkIdx + 1}`);
+              const chunkSuffix = chunkIdx > 0 ? ` · Part ${chunkIdx + 1}` : '';
+              const label = `Class ${clsLabelName}${clsSection ? ` (${clsSection})` : ''} · ${freshDocs.length} students${chunkSuffix} (Bulk Delete)`.slice(
+                0,
+                160
+              );
+              const archiveOps: BatchOp[] = [
+                (b) =>
+                  b.set(doc(primaryDb, 'deletedBackups', chunkBackupId), {
+                    principalId: safeFallbackPrincipal,
+                    databaseId: normalizeDatabaseId(activeDbId),
+                    ...(context?.academyName
+                      ? { academyName: sanitizeText(context.academyName, 120) }
+                      : {}),
+                    entityType: 'class',
+                    entityId: safeClassId,
+                    classId: safeClassId,
+                    label,
+                    itemCount: Math.min(freshDocs.length, 300),
+                    deletedByUid: auth.currentUser!.uid,
+                    deletedByEmail: sanitizeEmail(auth.currentUser!.email || 'unknown', 120),
+                    deletedAt: serverTimestamp(),
+                    expiresAt,
+                    payload: archivePayload,
+                  }),
+                ...freshDocs.map((stuDoc) => (b: ReturnType<typeof writeBatch>) => {
+                  const stuData = stripFirestoreValuesForArchive(stuDoc.data()) as Record<
+                    string,
+                    unknown
+                  >;
+                  b.set(doc(primaryDb, 'deletedBackups', chunkBackupId, 'students', stuDoc.id), {
+                    principalId: safeFallbackPrincipal,
+                    classId: safeClassId,
+                    studentId: stuDoc.id,
+                    deletedAt: serverTimestamp(),
+                    expiresAt,
+                    payload: stuData,
+                  });
+                }),
+              ];
+              await commitOpsInBatches(primaryDb, archiveOps).catch(() => {});
+              backupCreated = true;
+            }
+
+            const deleteStudentOps: BatchOp[] = freshDocs.map(
+              (d) => (b: ReturnType<typeof writeBatch>) => b.delete(d.ref)
+            );
+            await commitOpsInBatches(targetDb, deleteStudentOps);
+            deletedStudentsCount += freshDocs.length;
+          }
+
+          // Archive class metadata if it had zero students
+          if (!backupCreated && classData && archivePayload && auth.currentUser && navigator.onLine) {
+            const label = `Class ${clsLabelName}${clsSection ? ` (${clsSection})` : ''} · 0 students (Bulk Delete)`.slice(
+              0,
+              160
+            );
+            await commitOpsInBatches(primaryDb, [
+              (b) =>
+                b.set(doc(primaryDb, 'deletedBackups', backupId), {
+                  principalId: safeFallbackPrincipal,
+                  databaseId: normalizeDatabaseId(activeDbId),
+                  ...(context?.academyName
+                    ? { academyName: sanitizeText(context.academyName, 120) }
+                    : {}),
+                  entityType: 'class',
+                  entityId: safeClassId,
+                  classId: safeClassId,
+                  label,
+                  itemCount: 0,
+                  deletedByUid: auth.currentUser!.uid,
+                  deletedByEmail: sanitizeEmail(auth.currentUser!.email || 'unknown', 120),
+                  deletedAt: serverTimestamp(),
+                  expiresAt,
+                  payload: archivePayload,
+                }),
+            ]).catch(() => {});
+          }
+
+          if (classSnap.exists()) {
+            await commitOpsInBatches(targetDb, [(b) => b.delete(classRef)]);
+            deletedClassesCount += 1;
+          }
+        }
+      }
+    );
+
+    if (
+      auth.currentUser &&
+      !isWebsiteOwnerEmail(auth.currentUser.email || '') &&
+      (deletedClassesCount > 0 || deletedStudentsCount > 0)
+    ) {
+      recordAdminWarning({
+        type: 'delete_alert',
+        severity: 'warning',
+        title: 'All Saved Results Deleted',
+        detail: `${deletedClassesCount} classes and ${deletedStudentsCount} student results were deleted by ${auth.currentUser.email || auth.currentUser.uid}. Backup saved in Trash.`,
+        actorUid: auth.currentUser.uid,
+        actorEmail: auth.currentUser.email || '',
+        actorName: auth.currentUser.displayName || '',
+        academyName: context?.academyName,
+        principalId: safeFallbackPrincipal,
+      });
+    }
+
+    return { deletedClassesCount, deletedStudentsCount };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'classes');
+    throw error;
+  }
+}
+
 export async function fetchStudents(
   classId: string,
   principalId: string,
@@ -1600,6 +1799,235 @@ export async function addStudentsBatch(
     `classes/${safeClassId}/students`
   );
   return prepared.map((p) => p.local);
+}
+
+export interface MoveStudentsOptions {
+  mode?: 'move' | 'copy';
+  resetMarks?: boolean;
+  sourceSubjects?: SubjectConfig[];
+  targetSubjects?: SubjectConfig[];
+}
+
+export function mapStudentForTargetClass(
+  student: StudentRecord,
+  options?: Pick<MoveStudentsOptions, 'resetMarks' | 'sourceSubjects' | 'targetSubjects'>
+): Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'> {
+  if (options?.resetMarks) {
+    return {
+      rollNo: student.rollNo,
+      name: student.name,
+      fatherName: student.fatherName,
+      totalDays: 0,
+      presentDays: 0,
+      lateDays: 0,
+      remarks: '',
+      marks: {},
+      absentSubjects: [],
+      isOverallAbsent: false,
+    };
+  }
+
+  const sourceSubjects = options?.sourceSubjects || [];
+  const targetSubjects = options?.targetSubjects || [];
+  const targetIds = new Set(targetSubjects.map((s) => s.id));
+  const targetByName = new Map(
+    targetSubjects.map((s) => [s.name.trim().toLowerCase(), s.id])
+  );
+  const sourceById = new Map(sourceSubjects.map((s) => [s.id, s]));
+
+  const resolveSubjectId = (rawId: string): string | null => {
+    if (targetSubjects.length === 0) return rawId;
+    if (targetIds.has(rawId)) return rawId;
+    const src = sourceById.get(rawId);
+    if (src) {
+      const matched = targetByName.get(src.name.trim().toLowerCase());
+      if (matched) return matched;
+    }
+    return null;
+  };
+
+  const mapMarks = (rawMarks: Record<string, number> | undefined): Record<string, number> => {
+    const out: Record<string, number> = {};
+    if (!rawMarks) return out;
+    for (const [k, v] of Object.entries(rawMarks)) {
+      const nextId = resolveSubjectId(k);
+      if (nextId) out[nextId] = v;
+    }
+    return out;
+  };
+
+  const mapAbsent = (rawAbsent: string[] | undefined): string[] => {
+    if (!rawAbsent || rawAbsent.length === 0) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const rawId of rawAbsent) {
+      const nextId = resolveSubjectId(rawId);
+      if (nextId && !seen.has(nextId)) {
+        seen.add(nextId);
+        out.push(nextId);
+      }
+    }
+    return out;
+  };
+
+  const mappedRoundData: Record<string, StudentRoundData> | undefined = student.roundData
+    ? Object.fromEntries(
+        Object.entries(student.roundData).map(([roundId, rd]) => [
+          roundId,
+          {
+            ...rd,
+            marks: mapMarks(rd.marks),
+            absentSubjects: mapAbsent(rd.absentSubjects),
+          },
+        ])
+      )
+    : undefined;
+
+  return {
+    rollNo: student.rollNo,
+    name: student.name,
+    fatherName: student.fatherName,
+    totalDays: student.totalDays,
+    presentDays: student.presentDays,
+    lateDays: student.lateDays,
+    remarks: student.remarks,
+    marks: mapMarks(student.marks),
+    absentSubjects: mapAbsent(student.absentSubjects),
+    isOverallAbsent: Boolean(student.isOverallAbsent),
+    ...(mappedRoundData && Object.keys(mappedRoundData).length > 0
+      ? { roundData: mappedRoundData }
+      : {}),
+  };
+}
+
+export async function moveStudentsBetweenClasses(
+  sourceClassId: string,
+  targetClassId: string,
+  studentsToMove: StudentRecord[],
+  principalId: string,
+  options?: MoveStudentsOptions
+): Promise<{ movedStudents: StudentRecord[]; removedIds: string[] }> {
+  const safeSourceId = sanitizeId(sourceClassId);
+  const safeTargetId = sanitizeId(targetClassId);
+  const safePrincipalId = sanitizeId(principalId);
+  const mode = options?.mode === 'copy' ? 'copy' : 'move';
+
+  if (!safeSourceId || !safeTargetId || safeSourceId === safeTargetId) {
+    throw new Error('Please select two different classes.');
+  }
+  if (studentsToMove.length === 0) {
+    return { movedStudents: [], removedIds: [] };
+  }
+
+  const stamp = Date.now().toString(36);
+  const prepared = studentsToMove.slice(0, 300).map((student, idx) => {
+    const mapped = mapStudentForTargetClass(student, options);
+    const newStudentId = `stu_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`;
+    const cleanRoundData = sanitizeRoundData(compactRoundDataForStorage(mapped), 12);
+    const cleanRoll = sanitizeText(mapped.rollNo, 30) || String(idx + 1);
+    const cleanName = sanitizeText(mapped.name, 80) || 'Student';
+    const cleanFather = sanitizeText(mapped.fatherName, 80);
+    const cleanRemarks = sanitizeText(mapped.remarks, 300);
+    const cleanMarks = sanitizeMarksMap(mapped.marks, 15, 1000);
+    const cleanAbsent = sanitizeIdArray(mapped.absentSubjects, 15, 60);
+    const totalDays = sanitizeInt(mapped.totalDays, 0, 366, 0);
+    const presentDays = sanitizeInt(mapped.presentDays, 0, 366, 0);
+    const lateDays = sanitizeInt(mapped.lateDays, 0, 366, 0);
+
+    const payload: Record<string, unknown> = {
+      principalId: safePrincipalId,
+      classId: safeTargetId,
+      rollNo: cleanRoll,
+      name: cleanName,
+      fatherName: cleanFather,
+      totalDays,
+      presentDays,
+      lateDays,
+      remarks: cleanRemarks,
+      marks: cleanMarks,
+      absentSubjects: cleanAbsent,
+      isOverallAbsent: Boolean(mapped.isOverallAbsent),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (cleanRoundData) {
+      payload.roundData = cleanRoundData;
+    }
+
+    const local: StudentRecord = {
+      id: newStudentId,
+      principalId: safePrincipalId,
+      classId: safeTargetId,
+      rollNo: cleanRoll,
+      name: cleanName,
+      fatherName: cleanFather,
+      totalDays,
+      presentDays,
+      lateDays,
+      remarks: cleanRemarks,
+      marks: cleanMarks,
+      absentSubjects: cleanAbsent,
+      isOverallAbsent: Boolean(mapped.isOverallAbsent),
+      ...(cleanRoundData ? { roundData: cleanRoundData } : {}),
+    };
+
+    return { oldStudentId: sanitizeId(student.id), newStudentId, payload, local };
+  });
+
+  try {
+    await runWithQuotaFailover(
+      {
+        principalId: safePrincipalId,
+        operation: `${mode} ${prepared.length} students ${safeSourceId} -> ${safeTargetId}`,
+      },
+      async (targetDb) => {
+        const [sourceSnap, targetSnap] = await Promise.all([
+          getDoc(doc(targetDb, 'classes', safeSourceId)),
+          getDoc(doc(targetDb, 'classes', safeTargetId)),
+        ]);
+
+        if (!sourceSnap.exists() || !targetSnap.exists()) {
+          throw new Error('Selected source or target class no longer exists.');
+        }
+
+        const srcOwner = String((sourceSnap.data() as Record<string, unknown>).principalId || '');
+        const tgtOwner = String((targetSnap.data() as Record<string, unknown>).principalId || '');
+        if (
+          (srcOwner && srcOwner !== safePrincipalId) ||
+          (tgtOwner && tgtOwner !== safePrincipalId)
+        ) {
+          throw new Error('Access denied: Cannot move students across different accounts.');
+        }
+
+        // 1. Create student docs in target class first so data is never lost
+        const createOps: BatchOp[] = prepared.map((item) => (batch) => {
+          batch.set(
+            doc(targetDb, 'classes', safeTargetId, 'students', item.newStudentId),
+            item.payload
+          );
+        });
+        await commitOpsInBatches(targetDb, createOps);
+
+        // 2. Delete from source class only in move mode
+        if (mode === 'move') {
+          const deleteOps: BatchOp[] = prepared.map((item) => (batch) => {
+            batch.delete(
+              doc(targetDb, 'classes', safeSourceId, 'students', item.oldStudentId)
+            );
+          });
+          await commitOpsInBatches(targetDb, deleteOps);
+        }
+      }
+    );
+
+    return {
+      movedStudents: prepared.map((p) => p.local),
+      removedIds: mode === 'move' ? prepared.map((p) => p.oldStudentId) : [],
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `classes/${safeTargetId}/students`);
+    throw error;
+  }
 }
 
 export async function upsertStudentsForScanBatch(

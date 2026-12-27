@@ -832,16 +832,16 @@ export function HiddenAdminPanel({
   if (!unlocked) {
     const isFirstSetup = !lockDoc;
     return (
-      <div className="max-w-md mx-auto my-10 bg-white border border-slate-200 rounded-3xl overflow-hidden shadow-[0_24px_60px_-20px_rgba(15,23,42,0.22)]">
-        <div className="bg-slate-950 p-6 text-white flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-2xl bg-white/10 flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-6 h-6 text-emerald-400" />
+      <div className="max-w-md mx-auto my-10 bg-white border border-slate-200 rounded-3xl overflow-hidden shadow-[0_24px_60px_-20px_rgba(30,58,138,0.28)]">
+        <div className="bg-gradient-to-br from-[#0f172a] via-[#1e3a8a] to-[#4c1d95] p-6 text-white flex items-center gap-3.5">
+          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-500 flex items-center justify-center shrink-0 shadow-md">
+            <ShieldCheck className="w-6 h-6 text-white" />
           </div>
           <div>
             <h1 className="text-lg font-extrabold tracking-tight">
-              {isFirstSetup ? 'Set Admin Panel Password' : 'Hidden Admin Console'}
+              {isFirstSetup ? 'Set Admin Panel Password' : 'Admin Control Center'}
             </h1>
-            <p className="text-xs text-slate-300 mt-0.5">
+            <p className="text-xs text-blue-100/90 mt-0.5">
               {isFirstSetup
                 ? 'Pehli dafa apna secret Admin password set karein'
                 : 'Aage barhne ke liye Admin password darj karein'}
@@ -910,7 +910,7 @@ export function HiddenAdminPanel({
             <button
               type="submit"
               disabled={gateBusy}
-              className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-bold text-white bg-slate-900 rounded-xl hover:bg-slate-800 disabled:opacity-50"
+              className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-extrabold text-white bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 hover:from-blue-500 hover:to-violet-500 rounded-xl shadow-md transition-all disabled:opacity-50"
             >
               <Unlock className="w-4 h-4" />
               {gateBusy ? 'Checking...' : isFirstSetup ? 'Save & Unlock Panel' : 'Unlock Admin Panel'}
@@ -918,7 +918,7 @@ export function HiddenAdminPanel({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2.5 text-xs font-bold text-slate-600 bg-slate-100 rounded-xl hover:bg-slate-200"
+              className="px-4 py-2.5 text-xs font-extrabold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors"
             >
               Cancel
             </button>
@@ -931,23 +931,23 @@ export function HiddenAdminPanel({
   // UNLOCKED ADMIN CONSOLE
   return (
     <div className="space-y-6 animate-view-in">
-      {/* Header Banner */}
-      <div className="bg-slate-950 text-white rounded-3xl p-6 flex flex-wrap items-center justify-between gap-4 shadow-lg">
-        <div className="flex items-center gap-4">
+      {/* Vibrant Gradient Admin Header Banner */}
+      <div className="bg-gradient-to-r from-[#0f172a] via-[#1e3a8a] to-[#581c87] text-white rounded-3xl p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4 shadow-[0_18px_42px_-18px_rgba(30,58,138,0.55)]">
+        <div className="flex items-center gap-3.5 min-w-0">
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 transition-colors"
+            className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-white/15 hover:bg-white/25 text-white transition-colors shrink-0"
             aria-label="Back to Dashboard"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
-          <div>
-            <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight">
-              Hidden Admin Panel
+          <div className="min-w-0">
+            <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight truncate">
+              Admin Control Center
             </h1>
-            <p className="text-xs text-slate-300 mt-0.5">
-              Accounts banayein, days limit lagayein, aur data security manage karein
+            <p className="text-xs text-blue-100/90 mt-0.5">
+              Users, plans, AI scan limits, activity, warnings aur notices ek jagah se manage karein
             </p>
           </div>
         </div>
@@ -957,7 +957,7 @@ export function HiddenAdminPanel({
             type="button"
             disabled={migratingLegacy}
             onClick={handleMigrateLegacyData}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-colors disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-extrabold text-white bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 rounded-xl shadow-sm transition-all whitespace-nowrap shrink-0 disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${migratingLegacy ? 'animate-spin' : ''}`} />
             {migratingLegacy ? 'Migrating...' : 'Tag Legacy Data'}
@@ -965,7 +965,7 @@ export function HiddenAdminPanel({
           <button
             type="button"
             onClick={() => setShowChangePw((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold bg-white/10 hover:bg-white/20 rounded-xl transition-colors"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-extrabold text-white bg-gradient-to-r from-violet-500 to-fuchsia-500 hover:from-violet-400 hover:to-fuchsia-400 rounded-xl shadow-sm transition-all whitespace-nowrap shrink-0"
           >
             <KeyRound className="w-3.5 h-3.5" />
             Change Password
@@ -976,7 +976,7 @@ export function HiddenAdminPanel({
               setUnlocked(false);
               setGatePassword('');
             }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold bg-red-600 hover:bg-red-700 rounded-xl transition-colors"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-extrabold text-white bg-gradient-to-r from-rose-500 to-red-600 hover:from-rose-400 hover:to-red-500 rounded-xl shadow-sm transition-all whitespace-nowrap shrink-0"
           >
             <Lock className="w-3.5 h-3.5" />
             Lock Panel
@@ -985,89 +985,197 @@ export function HiddenAdminPanel({
       </div>
 
       {panelError && (
-        <div className="p-3.5 bg-red-50 border border-red-200 rounded-2xl text-xs font-semibold text-red-700">
-          {panelError}
+        <div className="p-3.5 bg-red-50 border border-red-200 rounded-2xl text-xs font-bold text-red-700 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{panelError}</span>
         </div>
       )}
       {panelMsg && (
-        <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs font-semibold text-emerald-700 flex items-center gap-2">
-          <Check className="w-4 h-4" />
-          {panelMsg}
+        <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs font-bold text-emerald-800 flex items-center gap-2">
+          <Check className="w-4 h-4 shrink-0" />
+          <span>{panelMsg}</span>
         </div>
       )}
 
-      {/* Organized Admin Console Navigation Tabs */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-2 shadow-sm overflow-x-auto">
-        <div className="flex items-center gap-1.5 min-w-max">
-          {(
-            [
-              { id: 'users', label: 'Users', icon: Users, badge: users.length, badgeTone: 'slate' },
-              {
-                id: 'activity',
-                label: 'Activity',
-                icon: Activity,
-                badge: activityLogs.length,
-                badgeTone: 'blue',
-              },
-              {
-                id: 'warnings',
-                label: 'Warnings',
-                icon: ShieldAlert,
-                badge: unresolvedWarningsCount,
-                badgeTone: unresolvedWarningsCount > 0 ? 'red' : 'slate',
-              },
-              {
-                id: 'notices',
-                label: 'Notices',
-                icon: Bell,
-                badge: activeNoticesCount,
-                badgeTone: activeNoticesCount > 0 ? 'indigo' : 'slate',
-              },
-              { id: 'trash', label: 'Trash & Recovery', icon: Trash2, badge: 0, badgeTone: 'slate' },
-              { id: 'system', label: 'System & Shards', icon: Database, badge: 0, badgeTone: 'slate' },
-            ] as const
-          ).map((tab) => {
-            const Icon = tab.icon;
-            const active = adminTab === tab.id;
-            const badgeClass =
-              tab.badgeTone === 'red'
-                ? 'bg-red-600 text-white'
-                : tab.badgeTone === 'indigo'
-                  ? 'bg-[#3d5af1] text-white'
-                  : tab.badgeTone === 'blue'
-                    ? 'bg-blue-100 text-blue-800'
-                    : active
-                      ? 'bg-white/20 text-white'
-                      : 'bg-slate-200 text-slate-700';
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setAdminTab(tab.id);
-                  if (tab.id === 'warnings' && warnings.length === 0) void loadWarnings();
-                  if (tab.id === 'notices' && notices.length === 0) void loadNotices();
-                  if (tab.id === 'activity' && activityLogs.length === 0) void loadCrossAcademyActivity();
-                }}
-                className={`inline-flex items-center gap-2 px-4 py-2.5 text-xs font-extrabold rounded-xl transition-colors whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'bg-slate-900 text-white shadow-sm'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <Icon className="w-4 h-4" />
-                {tab.label}
-                {tab.badge > 0 && (
-                  <span
-                    className={`px-1.5 py-0.5 text-[10px] font-bold rounded-full leading-none ${badgeClass}`}
-                  >
-                    {tab.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
+      {/* 4-Column Live KPI Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <button
+          type="button"
+          onClick={() => {
+            setAdminTab('users');
+            setUserStatusFilter('all');
+          }}
+          className="text-left bg-white border border-slate-200 hover:border-blue-300 rounded-2xl p-4 flex items-center gap-3.5 transition-all hover:shadow-sm"
+        >
+          <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+            <Users className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[11px] font-bold text-slate-500 truncate">Total Accounts</p>
+            <p className="text-xl font-extrabold text-slate-900 font-mono-num leading-tight">
+              {users.length}
+            </p>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setAdminTab('users');
+            setUserStatusFilter('active');
+          }}
+          className="text-left bg-white border border-slate-200 hover:border-emerald-300 rounded-2xl p-4 flex items-center gap-3.5 transition-all hover:shadow-sm"
+        >
+          <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+            <ShieldCheck className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[11px] font-bold text-slate-500 truncate">Active Accounts</p>
+            <p className="text-xl font-extrabold text-emerald-700 font-mono-num leading-tight">
+              {users.filter((u) => !isStaffAccountDeactivated(u) && !isStaffAccountExpired(u)).length}
+            </p>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setAdminTab('warnings');
+            if (warnings.length === 0) void loadWarnings();
+          }}
+          className="text-left bg-white border border-slate-200 hover:border-rose-300 rounded-2xl p-4 flex items-center gap-3.5 transition-all hover:shadow-sm"
+        >
+          <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-amber-500 to-rose-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+            <ShieldAlert className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[11px] font-bold text-slate-500 truncate">Active Warnings</p>
+            <p className="text-xl font-extrabold text-rose-700 font-mono-num leading-tight">
+              {unresolvedWarningsCount}
+            </p>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setAdminTab('notices');
+            if (notices.length === 0) void loadNotices();
+          }}
+          className="text-left bg-white border border-slate-200 hover:border-violet-300 rounded-2xl p-4 flex items-center gap-3.5 transition-all hover:shadow-sm"
+        >
+          <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-violet-500 to-fuchsia-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+            <Bell className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[11px] font-bold text-slate-500 truncate">Live Notices</p>
+            <p className="text-xl font-extrabold text-violet-700 font-mono-num leading-tight">
+              {activeNoticesCount}
+            </p>
+          </div>
+        </button>
+      </div>
+
+      {/* Colorful 6-Section Navigation Buttons */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+        {(
+          [
+            {
+              id: 'users',
+              label: 'Users',
+              icon: Users,
+              badge: users.length,
+              activeCls: 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-[0_10px_24px_-10px_rgba(37,99,235,0.65)]',
+              idleIconCls: 'bg-blue-50 text-blue-700',
+              idleHoverCls: 'hover:border-blue-300 hover:bg-blue-50/40',
+            },
+            {
+              id: 'activity',
+              label: 'Activity',
+              icon: Activity,
+              badge: activityLogs.length,
+              activeCls: 'bg-gradient-to-r from-cyan-600 to-teal-600 text-white shadow-[0_10px_24px_-10px_rgba(8,145,178,0.65)]',
+              idleIconCls: 'bg-cyan-50 text-cyan-700',
+              idleHoverCls: 'hover:border-cyan-300 hover:bg-cyan-50/40',
+            },
+            {
+              id: 'warnings',
+              label: 'Warnings',
+              icon: ShieldAlert,
+              badge: unresolvedWarningsCount,
+              activeCls: 'bg-gradient-to-r from-amber-500 to-rose-600 text-white shadow-[0_10px_24px_-10px_rgba(225,29,72,0.6)]',
+              idleIconCls: 'bg-rose-50 text-rose-700',
+              idleHoverCls: 'hover:border-rose-300 hover:bg-rose-50/40',
+            },
+            {
+              id: 'notices',
+              label: 'Notices',
+              icon: Bell,
+              badge: activeNoticesCount,
+              activeCls: 'bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white shadow-[0_10px_24px_-10px_rgba(124,58,237,0.65)]',
+              idleIconCls: 'bg-violet-50 text-violet-700',
+              idleHoverCls: 'hover:border-violet-300 hover:bg-violet-50/40',
+            },
+            {
+              id: 'trash',
+              label: 'Trash',
+              icon: Trash2,
+              badge: 0,
+              activeCls: 'bg-gradient-to-r from-orange-500 to-amber-600 text-white shadow-[0_10px_24px_-10px_rgba(234,88,12,0.6)]',
+              idleIconCls: 'bg-orange-50 text-orange-700',
+              idleHoverCls: 'hover:border-orange-300 hover:bg-orange-50/40',
+            },
+            {
+              id: 'system',
+              label: 'Shards',
+              icon: Database,
+              badge: 0,
+              activeCls: 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-[0_10px_24px_-10px_rgba(5,150,105,0.65)]',
+              idleIconCls: 'bg-emerald-50 text-emerald-700',
+              idleHoverCls: 'hover:border-emerald-300 hover:bg-emerald-50/40',
+            },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = adminTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setAdminTab(tab.id);
+                if (tab.id === 'warnings' && warnings.length === 0) void loadWarnings();
+                if (tab.id === 'notices' && notices.length === 0) void loadNotices();
+                if (tab.id === 'activity' && activityLogs.length === 0) void loadCrossAcademyActivity();
+              }}
+              className={`flex items-center justify-between gap-2 px-3.5 py-3 rounded-2xl text-xs font-extrabold transition-all whitespace-nowrap shrink-0 border ${
+                active
+                  ? `${tab.activeCls} border-transparent`
+                  : `bg-white border-slate-200 text-slate-800 ${tab.idleHoverCls}`
+              }`}
+            >
+              <span className="inline-flex items-center gap-2 min-w-0">
+                <span
+                  className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                    active ? 'bg-white/20 text-white' : tab.idleIconCls
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                </span>
+                <span className="truncate">{tab.label}</span>
+              </span>
+              {tab.badge > 0 && (
+                <span
+                  className={`font-mono-num text-[11px] font-extrabold shrink-0 ${
+                    active ? 'text-white' : 'text-slate-600'
+                  }`}
+                >
+                  {tab.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
       {/* Optional Change Admin Panel Password Form (visible inside System or via header shortcut) */}
@@ -1105,7 +1213,7 @@ export function HiddenAdminPanel({
           <button
             type="submit"
             disabled={savingAdminPw}
-            className="px-4 py-2 text-xs font-bold text-white bg-slate-900 rounded-xl hover:bg-slate-800 disabled:opacity-50"
+            className="px-4 py-2.5 text-xs font-extrabold text-white bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 rounded-xl shadow-sm transition-all disabled:opacity-50"
           >
             {savingAdminPw ? 'Updating...' : 'Update Lock Password'}
           </button>
@@ -1180,7 +1288,7 @@ export function HiddenAdminPanel({
                   clearFailoverEvents();
                   setFailoverEvents([]);
                 }}
-                className="px-3 py-1.5 text-[11px] font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl"
+                className="px-3.5 py-2 text-xs font-extrabold text-white bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 rounded-xl shadow-sm transition-all whitespace-nowrap shrink-0"
               >
                 Clear Alerts
               </button>
@@ -1189,7 +1297,7 @@ export function HiddenAdminPanel({
               type="button"
               disabled={probingShards}
               onClick={handleProbeShards}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-xl disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-extrabold text-white bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 rounded-xl shadow-sm transition-all whitespace-nowrap shrink-0 disabled:opacity-60"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${probingShards ? 'animate-spin' : ''}`} />
               {probingShards ? 'Checking...' : 'Test Shards'}
@@ -1298,35 +1406,42 @@ export function HiddenAdminPanel({
       {/* TAB: USERS & ACCOUNTS */}
       {adminTab === 'users' && (
       <div className="space-y-5">
-      {/* Quick Toggle Bar for Create Account */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Colorful Filter & Create Account Bar */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-sm flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
-              { id: 'all', label: `All (${users.length})` },
+              { id: 'all', label: `All (${users.length})`, activeCls: 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm' },
               {
                 id: 'active',
                 label: `Active (${users.filter((u) => !isStaffAccountDeactivated(u) && !isStaffAccountExpired(u)).length})`,
+                activeCls: 'bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-sm',
               },
               {
                 id: 'expired',
                 label: `Expired (${users.filter((u) => isStaffAccountExpired(u)).length})`,
+                activeCls: 'bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-sm',
               },
               {
                 id: 'deactivated',
                 label: `Deactivated (${users.filter((u) => isStaffAccountDeactivated(u)).length})`,
+                activeCls: 'bg-gradient-to-r from-rose-500 to-red-600 text-white shadow-sm',
               },
-              { id: 'pw_changed', label: `Password Changed (${pwChangedUsersCount})` },
+              {
+                id: 'pw_changed',
+                label: `Password Changed (${pwChangedUsersCount})`,
+                activeCls: 'bg-gradient-to-r from-violet-500 to-purple-600 text-white shadow-sm',
+              },
             ] as const
           ).map((f) => (
             <button
               key={f.id}
               type="button"
               onClick={() => setUserStatusFilter(f.id)}
-              className={`px-3 py-1.5 text-xs font-bold rounded-xl transition-colors ${
+              className={`px-3 py-1.5 text-xs font-extrabold rounded-xl transition-all whitespace-nowrap shrink-0 ${
                 userStatusFilter === f.id
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                  ? f.activeCls
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
               {f.label}
@@ -1337,9 +1452,9 @@ export function HiddenAdminPanel({
         <button
           type="button"
           onClick={() => setShowCreateUserForm((v) => !v)}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white grad-method1 rounded-xl shadow-sm"
+          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-extrabold text-white bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 hover:from-blue-500 hover:to-violet-500 rounded-xl shadow-md transition-all whitespace-nowrap shrink-0"
         >
-          <UserPlus className="w-3.5 h-3.5" />
+          <UserPlus className="w-4 h-4" />
           {showCreateUserForm ? 'Hide Create Form' : 'Create New Account'}
         </button>
       </div>
@@ -1630,15 +1745,15 @@ export function HiddenAdminPanel({
       </form>
       )}
 
-      {/* Registered Academies & Users Management Table */}
-      <div className="bg-white border border-slate-200 rounded-3xl overflow-hidden shadow-sm">
-        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+      {/* Registered Academies & Users Card Directory */}
+      <div className="space-y-4">
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-extrabold text-slate-900">
               Registered Academies &amp; Users ({filteredUsers.length})
             </h2>
-            <p className="text-xs text-slate-500">
-              Kisi bhi academy ke naam par click karein — tamam records &amp; results dekh kar PDF backup download karein.
+            <p className="text-xs text-slate-500 mt-0.5">
+              Har account ke neeche colorful action buttons se Plan, Scan Limit, Activity, Notice aur Validity manage karein
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1649,14 +1764,14 @@ export function HiddenAdminPanel({
                 value={userSearch}
                 onChange={(e) => setUserSearch(e.target.value)}
                 placeholder="Search academy or email..."
-                className="pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900 w-52"
+                className="pl-8 pr-3 py-2 text-xs border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 w-56"
               />
             </div>
             <button
               type="button"
               onClick={loadUsers}
               disabled={loadingUsers}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-extrabold text-white bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 rounded-xl shadow-sm transition-all whitespace-nowrap shrink-0 disabled:opacity-60"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingUsers ? 'animate-spin' : ''}`} />
               Refresh
@@ -1664,221 +1779,291 @@ export function HiddenAdminPanel({
           </div>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
-                <th className="py-3 px-4">Registered Academy (Click for Records)</th>
-                <th className="py-3 px-3">User &amp; Email</th>
-                <th className="py-3 px-3">Login &amp; Password</th>
-                <th className="py-3 px-3">Plan &amp; Scan Limit</th>
-                <th className="py-3 px-3">Records</th>
-                <th className="py-3 px-3">Status</th>
-                <th className="py-3 px-3">Days Left / Expiry</th>
-                <th className="py-3 px-4 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200">
-              {filteredUsers.map((u) => {
-                const isRoot =
-                  u.email.toLowerCase() === BOOTSTRAPPED_PRINCIPAL_EMAIL.toLowerCase();
-                const isSelf = u.uid === currentUser.uid;
-                const expired = isStaffAccountExpired(u);
-                const deactivated = isStaffAccountDeactivated(u);
-                const remaining = getRemainingDays(u.expiresAt);
-                const expMs = timestampToMillis(u.expiresAt);
-                const academyTitle =
-                  (u.academyName || '').trim() ||
-                  (isRoot ? schoolConfig.schoolName : u.displayName);
-                const { isOwnerTenant, classCount, studentCount } = getUserCounts(u);
+        {filteredUsers.length === 0 ? (
+          <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-3 shadow-sm">
+            <Users className="w-8 h-8 text-slate-300 mx-auto" />
+            <p className="text-sm font-bold text-slate-800">Koi account match nahi hua</p>
+            <p className="text-xs text-slate-500">Search ya filter clear kar ke dobara check karein.</p>
+            <button
+              type="button"
+              onClick={() => {
+                setUserSearch('');
+                setUserStatusFilter('all');
+              }}
+              className="px-4 py-2 text-xs font-extrabold text-white bg-gradient-to-r from-blue-600 to-indigo-600 rounded-xl shadow-sm"
+            >
+              Reset Filters
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {filteredUsers.map((u, idx) => {
+              const isRoot =
+                u.email.toLowerCase() === BOOTSTRAPPED_PRINCIPAL_EMAIL.toLowerCase();
+              const isSelf = u.uid === currentUser.uid;
+              const expired = isStaffAccountExpired(u);
+              const deactivated = isStaffAccountDeactivated(u);
+              const remaining = getRemainingDays(u.expiresAt);
+              const expMs = timestampToMillis(u.expiresAt);
+              const academyTitle =
+                (u.academyName || '').trim() ||
+                (isRoot ? schoolConfig.schoolName : u.displayName);
+              const { isOwnerTenant, classCount, studentCount } = getUserCounts(u);
+              const effPlan = getEffectivePlan(u);
+              const effLimit = getEffectiveDailyScanLimit(u);
+              const usedToday = getScansUsedToday(u);
+              const isCustom = hasCustomScanOverride(u);
+              const scanPct = isRoot
+                ? 0
+                : Math.min(100, Math.round((usedToday / Math.max(1, effLimit)) * 100));
+              const avatarGradients = [
+                'from-blue-600 to-indigo-600',
+                'from-emerald-500 to-teal-600',
+                'from-violet-600 to-purple-600',
+                'from-amber-500 to-orange-600',
+                'from-cyan-600 to-blue-600',
+                'from-rose-500 to-pink-600',
+              ];
+              const avatarGrad = isRoot
+                ? 'from-amber-500 to-orange-600'
+                : avatarGradients[idx % avatarGradients.length];
 
-                return (
-                  <tr key={u.uid} className="hover:bg-slate-50/70">
-                    <td className="py-3 px-4">
+              return (
+                <div
+                  key={u.uid}
+                  className="bg-white border border-slate-200 hover:border-slate-300 rounded-2xl overflow-hidden shadow-sm transition-all"
+                >
+                  {/* Top Structured Info Grid */}
+                  <div className="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+                    {/* Academy & User Identity */}
+                    <div className="md:col-span-5 flex items-start gap-3.5 min-w-0">
                       <button
                         type="button"
                         disabled={loadingAcademyUid === u.uid}
                         onClick={() => handleOpenAcademyBackup(u)}
-                        className="group text-left flex items-center gap-2.5 disabled:opacity-60"
+                        className={`w-11 h-11 rounded-xl bg-gradient-to-br ${avatarGrad} text-white flex items-center justify-center shrink-0 shadow-sm hover:opacity-90 transition-opacity`}
+                        title="Open Academy Records & PDF Backup"
                       >
-                        <div className="w-8 h-8 rounded-xl bg-indigo-50 text-[#3d5af1] group-hover:bg-[#3d5af1] group-hover:text-white flex items-center justify-center shrink-0 transition-colors">
-                          <Building2 className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <p className="font-extrabold text-slate-900 group-hover:text-[#3d5af1] underline decoration-slate-300 group-hover:decoration-[#3d5af1] underline-offset-2">
-                            {academyTitle}
-                          </p>
-                          <p className="text-[10px] font-semibold text-slate-500 flex items-center gap-1">
-                            <FileDown className="w-3 h-3" />
-                            {loadingAcademyUid === u.uid
-                              ? 'Loading isolated records...'
-                              : 'View Records & PDF Backup'}
-                          </p>
-                        </div>
+                        <Building2 className="w-5 h-5" />
                       </button>
-                    </td>
-                    <td className="py-3 px-3">
-                      <p className="font-bold text-slate-900">
-                        {u.displayName}{' '}
-                        <span className="text-[10px] font-semibold text-slate-500 capitalize">
-                          ({u.role}{isRoot ? ' · Owner' : ''})
-                        </span>
-                      </p>
-                      <p className="text-[11px] font-mono-num text-slate-500">{u.email}</p>
-                    </td>
-                    <td className="py-3 px-3 text-[11px] space-y-1">
-                      <div className="text-slate-600">
-                        <span className="text-slate-400">Login:</span>{' '}
-                        {timestampToMillis(u.lastLoginAt)
-                          ? new Date(timestampToMillis(u.lastLoginAt)!).toLocaleDateString()
-                          : '—'}
-                      </div>
-                      {u.lastPasswordChangedAt || (u.passwordChangeCount && u.passwordChangeCount > 0) ? (
-                        <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-bold text-[10px]">
-                          <KeyRound className="w-3 h-3" />
-                          Changed {u.passwordChangeCount || 1}x
-                          {timestampToMillis(u.lastPasswordChangedAt) && (
-                            <span className="font-mono-num font-normal">
-                              ({new Date(timestampToMillis(u.lastPasswordChangedAt)!).toLocaleDateString()})
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <button
+                            type="button"
+                            disabled={loadingAcademyUid === u.uid}
+                            onClick={() => handleOpenAcademyBackup(u)}
+                            className="text-sm font-extrabold text-slate-900 hover:text-blue-700 truncate text-left"
+                          >
+                            {academyTitle}
+                          </button>
+                          <span className="text-[11px] font-semibold text-slate-500 capitalize">
+                            {u.role}{isRoot ? ' · Owner' : ''}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-700 truncate">
+                          {u.displayName} <span className="text-slate-300">·</span>{' '}
+                          <span className="font-mono-num text-slate-600">{u.email}</span>
+                        </p>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
+                          <span className="font-mono-num">
+                            Login:{' '}
+                            {timestampToMillis(u.lastLoginAt)
+                              ? new Date(timestampToMillis(u.lastLoginAt)!).toLocaleDateString()
+                              : 'Never'}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          {u.lastPasswordChangedAt || (u.passwordChangeCount && u.passwordChangeCount > 0) ? (
+                            <span className="text-amber-700 font-bold font-mono-num">
+                              PW Changed {u.passwordChangeCount || 1}x
+                              {timestampToMillis(u.lastPasswordChangedAt)
+                                ? ` (${new Date(timestampToMillis(u.lastPasswordChangedAt)!).toLocaleDateString()})`
+                                : ''}
                             </span>
+                          ) : (
+                            <span>PW unchanged</span>
                           )}
                         </div>
-                      ) : (
-                        <div className="text-[10px] text-slate-400">No in-app change</div>
+                      </div>
+                    </div>
+
+                    {/* Plan & Daily AI Scan Quota */}
+                    <div className="md:col-span-3 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                        <span className="font-extrabold text-slate-900 inline-flex items-center gap-1">
+                          <Crown className="w-3.5 h-3.5 text-amber-500" />
+                          {effPlan.name}
+                        </span>
+                        {isCustom && !isRoot && (
+                          <span className="text-[10px] font-extrabold text-purple-700">
+                            · Custom Limit
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] font-mono-num font-bold text-slate-700">
+                        {isRoot ? 'Unlimited AI Scans' : `${usedToday} / ${effLimit} pages today`}
+                      </p>
+                      {!isRoot && (
+                        <div className="w-full max-w-[180px] h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${
+                              scanPct >= 100
+                                ? 'bg-red-500'
+                                : scanPct >= 80
+                                  ? 'bg-amber-500'
+                                  : 'bg-emerald-500'
+                            }`}
+                            style={{ width: `${scanPct}%` }}
+                          />
+                        </div>
                       )}
-                    </td>
-                    <td className="py-3 px-3 text-[11px] space-y-1">
-                      {(() => {
-                        const effPlan = getEffectivePlan(u);
-                        const effLimit = getEffectiveDailyScanLimit(u);
-                        const usedToday = getScansUsedToday(u);
-                        const isCustom = hasCustomScanOverride(u);
-                        return (
-                          <>
-                            <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-extrabold ${effPlan.badgeClass}`}
-                            >
-                              <Crown className="w-3 h-3" />
-                              {effPlan.name}
-                            </span>
-                            <div className="font-mono-num text-[11px] font-bold text-slate-800">
-                              {isRoot ? 'Unlimited scans' : `${usedToday} / ${effLimit} pages today`}
-                            </div>
-                            {isCustom && !isRoot && (
-                              <span className="inline-block px-1.5 py-0.5 rounded bg-purple-100 border border-purple-200 text-purple-800 text-[9px] font-extrabold">
-                                Custom Limit
-                              </span>
-                            )}
-                          </>
-                        );
-                      })()}
-                    </td>
-                    <td className="py-3 px-3 font-mono-num text-slate-700">
+                    </div>
+
+                    {/* Records / DB Tenant */}
+                    <div className="md:col-span-2 text-xs">
                       {isOwnerTenant ? (
                         <>
-                          <div className="font-bold text-slate-900">{studentCount} students</div>
-                          <div className="text-[10px] text-slate-500">
+                          <p className="font-extrabold text-slate-900 font-mono-num">
+                            {studentCount} students
+                          </p>
+                          <p className="text-[11px] text-slate-500 font-mono-num">
                             {classCount} class{classCount === 1 ? '' : 'es'}
-                          </div>
+                          </p>
                         </>
                       ) : (
-                        <div className="space-y-0.5">
-                          <div className="text-[10px] font-semibold text-emerald-700">
-                            Isolated Tenant
-                          </div>
-                          <div className="text-[10px] font-mono-num text-slate-500">
+                        <>
+                          <p className="font-extrabold text-emerald-700">Isolated DB</p>
+                          <p className="text-[11px] font-mono-num text-slate-500 truncate">
                             {normalizeDatabaseId(u.databaseId) === PRIMARY_DATABASE_ID
-                              ? 'Primary DB'
+                              ? 'Primary'
                               : normalizeDatabaseId(u.databaseId)}
-                          </div>
-                        </div>
+                          </p>
+                        </>
                       )}
-                    </td>
-                    <td className="py-3 px-3 font-bold">
-                      {deactivated ? (
-                        <span className="text-red-700">Deactivated</span>
-                      ) : expired ? (
-                        <span className="text-amber-700">Expired</span>
-                      ) : (
-                        <span className="text-emerald-700">Active</span>
-                      )}
-                    </td>
-                    <td className="py-3 px-3 font-mono-num">
+                    </div>
+
+                    {/* Status & Days Left */}
+                    <div className="md:col-span-2 md:text-right space-y-0.5">
+                      <p
+                        className={`text-xs font-extrabold ${
+                          deactivated
+                            ? 'text-red-700'
+                            : expired
+                              ? 'text-amber-700'
+                              : 'text-emerald-700'
+                        }`}
+                      >
+                        {deactivated ? 'Deactivated' : expired ? 'Expired' : 'Active'}
+                      </p>
                       {isRoot || remaining === null ? (
-                        <span className="text-slate-600 font-semibold">Unlimited</span>
+                        <p className="text-[11px] font-mono-num font-bold text-slate-600">
+                          Unlimited
+                        </p>
                       ) : remaining <= 0 ? (
-                        <span className="text-red-700 font-bold">0 days left</span>
+                        <p className="text-[11px] font-mono-num font-bold text-red-700">
+                          0 days left
+                        </p>
                       ) : (
-                        <div>
-                          <span className="font-bold text-slate-900">{remaining} days left</span>
+                        <>
+                          <p className="text-[11px] font-mono-num font-bold text-slate-900">
+                            {remaining} days left
+                          </p>
                           {expMs && (
-                            <div className="text-[10px] text-slate-500">
+                            <p className="text-[10px] font-mono-num text-slate-500">
                               Until {new Date(expMs).toLocaleDateString()}
-                            </div>
+                            </p>
                           )}
-                        </div>
+                        </>
                       )}
-                    </td>
-                    <td className="py-3 px-4 text-right">
-                      {isRoot || isSelf ? (
-                        <span className="text-[11px] text-slate-400">Protected</span>
-                      ) : editingDaysUid === u.uid ? (
-                        <div className="inline-flex flex-col items-end gap-1.5 bg-slate-50 border border-slate-200 rounded-xl p-2">
-                          <div className="flex items-center gap-1">
-                            <span className="text-[10px] font-bold text-slate-600">Set Days:</span>
-                            <input
-                              type="number"
-                              min={0}
-                              max={3650}
-                              value={editingDaysValue}
-                              onChange={(e) => setEditingDaysValue(e.target.value)}
-                              className="w-16 px-2 py-1 text-[11px] font-mono-num font-bold bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900"
-                              autoFocus
-                            />
+                    </div>
+                  </div>
+
+                  {/* Dedicated Colorful Action Toolbar */}
+                  <div className="bg-slate-50/90 border-t border-slate-100 px-4 sm:px-5 py-3">
+                    {isRoot || isSelf ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-500">
+                          Owner Account (Protected from deactivation or deletion)
+                        </span>
+                        <button
+                          type="button"
+                          disabled={loadingAcademyUid === u.uid}
+                          onClick={() => handleOpenAcademyBackup(u)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-extrabold text-white bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 rounded-xl shadow-sm transition-all whitespace-nowrap shrink-0"
+                        >
+                          <FileDown className="w-3.5 h-3.5" />
+                          {loadingAcademyUid === u.uid ? 'Loading...' : 'Records & PDF'}
+                        </button>
+                      </div>
+                    ) : editingDaysUid === u.uid ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-extrabold text-slate-700">
+                            Set Exact Days:
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={3650}
+                            value={editingDaysValue}
+                            onChange={(e) => setEditingDaysValue(e.target.value)}
+                            className="w-20 px-2.5 py-1.5 text-xs font-mono-num font-bold bg-white border border-orange-300 rounded-lg focus:outline-none focus:border-orange-500"
+                            autoFocus
+                          />
+                          {[5, 15, 30, 90].map((preset) => (
                             <button
+                              key={preset}
                               type="button"
-                              onClick={() => handleSetExactDays(u, Number(editingDaysValue))}
-                              className="px-2 py-1 text-[11px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg"
+                              onClick={() => setEditingDaysValue(String(preset))}
+                              className="px-2.5 py-1.5 text-[11px] font-extrabold bg-white border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-100"
                             >
-                              Save
+                              {preset}d
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingDaysUid(null)}
-                              className="px-2 py-1 text-[11px] font-bold text-slate-600 bg-slate-200 hover:bg-slate-300 rounded-lg"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                          <div className="flex items-center gap-1">
-                            {[5, 15, 30].map((preset) => (
-                              <button
-                                key={preset}
-                                type="button"
-                                onClick={() => setEditingDaysValue(String(preset))}
-                                className="px-1.5 py-0.5 text-[10px] font-bold bg-white border border-slate-200 text-slate-700 rounded hover:bg-slate-100"
-                              >
-                                {preset}d
-                              </button>
-                            ))}
-                            <button
-                              type="button"
-                              onClick={() => setEditingDaysValue('0')}
-                              className="px-1.5 py-0.5 text-[10px] font-bold bg-red-50 border border-red-200 text-red-700 rounded hover:bg-red-100"
-                            >
-                              0d (Expire)
-                            </button>
-                          </div>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => setEditingDaysValue('0')}
+                            className="px-2.5 py-1.5 text-[11px] font-extrabold bg-red-600 text-white rounded-lg hover:bg-red-700"
+                          >
+                            0d (Expire)
+                          </button>
                         </div>
-                      ) : (
-                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleSetExactDays(u, Number(editingDaysValue))}
+                            className="px-4 py-1.5 text-xs font-extrabold text-white bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 rounded-xl shadow-sm"
+                          >
+                            Save Days
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingDaysUid(null)}
+                            className="px-3 py-1.5 text-xs font-extrabold text-slate-700 bg-slate-200 hover:bg-slate-300 rounded-xl"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        {/* Primary Colorful Actions */}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={loadingAcademyUid === u.uid}
+                            onClick={() => handleOpenAcademyBackup(u)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-extrabold text-white bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 rounded-xl shadow-sm transition-all whitespace-nowrap shrink-0 disabled:opacity-60"
+                          >
+                            <FileDown className="w-3.5 h-3.5" />
+                            {loadingAcademyUid === u.uid ? 'Loading...' : 'Records & PDF'}
+                          </button>
                           <button
                             type="button"
                             onClick={() => openPlanEditor(u)}
-                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold bg-amber-50 text-amber-900 border border-amber-200 rounded-lg hover:bg-amber-100"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-extrabold text-white bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 rounded-xl shadow-sm transition-all whitespace-nowrap shrink-0"
                             title="Plan upgrade karein ya plan badle baghair AI scan limit barhayein"
                           >
-                            <SlidersHorizontal className="w-3 h-3" />
+                            <SlidersHorizontal className="w-3.5 h-3.5" />
                             Plan / Limit
                           </button>
                           <button
@@ -1888,10 +2073,9 @@ export function HiddenAdminPanel({
                               setAdminTab('activity');
                               if (activityLogs.length === 0) void loadCrossAcademyActivity();
                             }}
-                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold bg-blue-50 text-blue-700 rounded-lg hover:bg-blue-100"
-                            title="Is user ki activity dekhein"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-extrabold text-white bg-gradient-to-r from-sky-500 to-cyan-600 hover:from-sky-400 hover:to-cyan-500 rounded-xl shadow-sm transition-all whitespace-nowrap shrink-0"
                           >
-                            <Activity className="w-3 h-3" />
+                            <Activity className="w-3.5 h-3.5" />
                             Activity
                           </button>
                           <button
@@ -1900,23 +2084,26 @@ export function HiddenAdminPanel({
                               setNoticeTargetUid(u.uid);
                               setAdminTab('notices');
                             }}
-                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold bg-indigo-50 text-[#3d5af1] rounded-lg hover:bg-indigo-100"
-                            title="Is user ko notice bhejein"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-extrabold text-white bg-gradient-to-r from-violet-500 to-purple-600 hover:from-violet-400 hover:to-purple-500 rounded-xl shadow-sm transition-all whitespace-nowrap shrink-0"
                           >
-                            <Bell className="w-3 h-3" />
+                            <Bell className="w-3.5 h-3.5" />
                             Notice
                           </button>
+                        </div>
+
+                        {/* Validity & Account Controls */}
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => handleExtendDays(u, 7)}
-                            className="px-2 py-1 text-[11px] font-bold bg-indigo-50 text-[#3d5af1] rounded-lg hover:bg-indigo-100"
+                            className="px-2.5 py-1.5 text-[11px] font-extrabold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg shadow-sm transition-colors whitespace-nowrap shrink-0"
                           >
                             +7d
                           </button>
                           <button
                             type="button"
                             onClick={() => handleExtendDays(u, 30)}
-                            className="px-2 py-1 text-[11px] font-bold bg-indigo-50 text-[#3d5af1] rounded-lg hover:bg-indigo-100"
+                            className="px-2.5 py-1.5 text-[11px] font-extrabold text-white bg-teal-600 hover:bg-teal-500 rounded-lg shadow-sm transition-colors whitespace-nowrap shrink-0"
                           >
                             +30d
                           </button>
@@ -1924,7 +2111,7 @@ export function HiddenAdminPanel({
                             <button
                               type="button"
                               onClick={() => handleCutDays(u, 7)}
-                              className="px-2 py-1 text-[11px] font-bold bg-rose-50 text-rose-700 rounded-lg hover:bg-rose-100"
+                              className="px-2.5 py-1.5 text-[11px] font-extrabold text-white bg-rose-500 hover:bg-rose-400 rounded-lg shadow-sm transition-colors whitespace-nowrap shrink-0"
                               title="7 din kam karein"
                             >
                               -7d
@@ -1936,57 +2123,66 @@ export function HiddenAdminPanel({
                               setEditingDaysUid(u.uid);
                               setEditingDaysValue(remaining !== null ? String(Math.min(remaining, 5)) : '5');
                             }}
-                            className="px-2 py-1 text-[11px] font-bold bg-orange-50 text-orange-700 border border-orange-200 rounded-lg hover:bg-orange-100"
-                            title="Exact days set ya cut karein (e.g. 150 se 5)"
+                            className="px-2.5 py-1.5 text-[11px] font-extrabold text-white bg-orange-500 hover:bg-orange-400 rounded-lg shadow-sm transition-colors whitespace-nowrap shrink-0"
                           >
                             Set Days
                           </button>
                           <button
                             type="button"
                             onClick={() => handleExtendDays(u, 0)}
-                            className="px-2 py-1 text-[11px] font-bold bg-slate-100 text-slate-700 rounded-lg hover:bg-slate-200"
+                            className="px-2.5 py-1.5 text-[11px] font-extrabold text-white bg-slate-700 hover:bg-slate-600 rounded-lg shadow-sm transition-colors whitespace-nowrap shrink-0"
+                            title="Unlimited access"
                           >
                             ∞
                           </button>
                           <button
                             type="button"
                             onClick={() => handleToggleActive(u)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-lg ${
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-extrabold text-white rounded-lg shadow-sm transition-colors whitespace-nowrap shrink-0 ${
                               deactivated
-                                ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                                : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                ? 'bg-emerald-700 hover:bg-emerald-600'
+                                : 'bg-amber-600 hover:bg-amber-500'
                             }`}
                           >
                             <Power className="w-3 h-3" />
-                            {deactivated ? 'Activate' : 'Deactivate'}
+                            {deactivated ? 'Activate' : 'Pause'}
                           </button>
                           {confirmDeleteUid === u.uid ? (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteUser(u.uid, u.email)}
-                              className="px-2 py-1 text-[11px] font-bold text-white bg-red-600 rounded-lg"
-                            >
-                              Confirm
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteUser(u.uid, u.email)}
+                                className="px-2.5 py-1.5 text-[11px] font-extrabold text-white bg-red-600 hover:bg-red-700 rounded-lg shadow-sm whitespace-nowrap shrink-0"
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteUid(null)}
+                                className="px-2 py-1.5 text-[11px] font-bold text-slate-700 bg-slate-200 hover:bg-slate-300 rounded-lg whitespace-nowrap shrink-0"
+                              >
+                                Cancel
+                              </button>
+                            </>
                           ) : (
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteUid(u.uid)}
-                              className="p-1.5 text-slate-400 hover:text-red-700 rounded-lg"
+                              className="inline-flex items-center justify-center p-1.5 text-white bg-red-600 hover:bg-red-500 rounded-lg shadow-sm transition-colors shrink-0"
                               title="Delete account record"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           )}
                         </div>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
       </div>
       )}

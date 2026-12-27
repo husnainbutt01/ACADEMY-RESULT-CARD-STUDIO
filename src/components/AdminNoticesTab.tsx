@@ -242,9 +242,9 @@ export function AdminNoticesTab({
                 key={d}
                 type="button"
                 onClick={() => setDurationDays(d)}
-                className={`px-2.5 py-1 text-xs font-bold rounded-lg ${
+                className={`px-3 py-1.5 text-xs font-extrabold rounded-xl transition-all ${
                   durationDays === d
-                    ? 'bg-slate-900 text-white'
+                    ? 'bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white shadow-sm'
                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
               >
@@ -257,7 +257,7 @@ export function AdminNoticesTab({
               max={365}
               value={durationDays}
               onChange={(e) => setDurationDays(Math.max(1, Math.min(365, Number(e.target.value) || 1)))}
-              className="w-20 px-2.5 py-1 text-xs font-mono-num font-bold border border-slate-200 rounded-lg"
+              className="w-20 px-2.5 py-1.5 text-xs font-mono-num font-bold border border-slate-200 rounded-lg"
             />
           </div>
 
@@ -266,7 +266,7 @@ export function AdminNoticesTab({
               type="checkbox"
               checked={allowDismiss}
               onChange={(e) => setAllowDismiss(e.target.checked)}
-              className="accent-slate-900"
+              className="accent-violet-600"
             />
             User close/dismiss kar sake
           </label>
@@ -276,7 +276,7 @@ export function AdminNoticesTab({
           <button
             type="submit"
             disabled={sending}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold text-white grad-method1 rounded-xl shadow-sm disabled:opacity-50"
+            className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-extrabold text-white bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 rounded-xl shadow-md transition-all whitespace-nowrap shrink-0 disabled:opacity-50"
           >
             <Send className="w-3.5 h-3.5" />
             {sending

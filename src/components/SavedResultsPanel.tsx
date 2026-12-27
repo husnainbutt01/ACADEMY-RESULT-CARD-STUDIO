@@ -1,5 +1,7 @@
 import {
+  AlertTriangle,
   ArrowLeft,
+  ArrowRightLeft,
   BarChart3,
   ChevronLeft,
   ChevronRight,
@@ -11,9 +13,11 @@ import {
   Printer,
   ScrollText,
   Search,
+  Trash2,
   Trophy,
   Unlock,
   Users,
+  X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ComputedStudentResult, SchoolClass, SchoolConfig, StudentRecord } from '../types/school';
@@ -33,6 +37,15 @@ interface SavedResultsPanelProps {
   onViewAnalytics: (classId: string) => void;
   onOpenCertificate?: (classId: string, studentId: string) => void;
   onOpenChartsHub?: (classId: string, chartType?: 'bar' | 'pie' | 'line') => void;
+  isPrincipal?: boolean;
+  onDeleteAllResults?: () => Promise<void>;
+  onMoveStudents?: (payload: {
+    sourceClassId: string;
+    targetClassId: string;
+    studentIds: string[];
+    mode: 'move' | 'copy';
+    resetMarks: boolean;
+  }) => Promise<void>;
 }
 
 interface FlatResultRow {
@@ -53,6 +66,9 @@ export function SavedResultsPanel({
   onViewAnalytics,
   onOpenCertificate,
   onOpenChartsHub,
+  isPrincipal = false,
+  onDeleteAllResults,
+  onMoveStudents,
 }: SavedResultsPanelProps) {
   const [search, setSearch] = useState('');
   const [classFilter, setClassFilter] = useState<string>('all');
@@ -60,6 +76,18 @@ export function SavedResultsPanel({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
   const [downloadingClassId, setDownloadingClassId] = useState<string | null>(null);
+  const [showDeleteAllModal, setShowDeleteAllModal] = useState(false);
+  const [deleteAllConfirmed, setDeleteAllConfirmed] = useState(false);
+  const [deletingAll, setDeletingAll] = useState(false);
+  const [deleteAllError, setDeleteAllError] = useState<string | null>(null);
+  const [showMoveModal, setShowMoveModal] = useState(false);
+  const [moveSourceClassId, setMoveSourceClassId] = useState('');
+  const [moveTargetClassId, setMoveTargetClassId] = useState('');
+  const [moveMode, setMoveMode] = useState<'move' | 'copy'>('move');
+  const [moveResetMarks, setMoveResetMarks] = useState(false);
+  const [moveSelectedIds, setMoveSelectedIds] = useState<string[]>([]);
+  const [movingStudents, setMovingStudents] = useState(false);
+  const [moveError, setMoveError] = useState<string | null>(null);
   const pdfTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -157,6 +185,133 @@ export function SavedResultsPanel({
       });
   };
 
+  const canDeleteAll = Boolean(
+    isPrincipal && onDeleteAllResults && (classes.length > 0 || totalStudents > 0)
+  );
+
+  const openDeleteAllModal = () => {
+    setDeleteAllConfirmed(false);
+    setDeleteAllError(null);
+    setShowDeleteAllModal(true);
+  };
+
+  const closeDeleteAllModal = () => {
+    if (deletingAll) return;
+    setShowDeleteAllModal(false);
+    setDeleteAllConfirmed(false);
+    setDeleteAllError(null);
+  };
+
+  const handleConfirmDeleteAll = async () => {
+    if (!onDeleteAllResults || !deleteAllConfirmed || deletingAll) return;
+    setDeletingAll(true);
+    setDeleteAllError(null);
+    try {
+      await onDeleteAllResults();
+      setClassFilter('all');
+      setStatusFilter('all');
+      setSearch('');
+      setPage(1);
+      setShowDeleteAllModal(false);
+      setDeleteAllConfirmed(false);
+    } catch (err) {
+      setDeleteAllError(
+        err instanceof Error
+          ? err.message
+          : 'Tamam results delete karte waqt error aya. Dobara koshish karein.'
+      );
+    } finally {
+      setDeletingAll(false);
+    }
+  };
+
+  const canMoveResults = Boolean(isPrincipal && onMoveStudents && classes.length > 0);
+  const moveSourceStudents = useMemo(
+    () => (moveSourceClassId ? studentsByClass[moveSourceClassId] || [] : []),
+    [moveSourceClassId, studentsByClass]
+  );
+  const moveTargetOptions = useMemo(
+    () => classes.filter((c) => c.id !== moveSourceClassId),
+    [classes, moveSourceClassId]
+  );
+
+  const openMoveModal = (preferredSourceId?: string) => {
+    const initialSource =
+      preferredSourceId ||
+      (classFilter !== 'all' ? classFilter : '') ||
+      classes.find((c) => (studentsByClass[c.id]?.length || 0) > 0)?.id ||
+      classes[0]?.id ||
+      '';
+    const initialTarget = classes.find((c) => c.id !== initialSource)?.id || '';
+    const initialStudents = initialSource ? studentsByClass[initialSource] || [] : [];
+
+    setMoveSourceClassId(initialSource);
+    setMoveTargetClassId(initialTarget);
+    setMoveMode('move');
+    setMoveResetMarks(false);
+    setMoveSelectedIds(initialStudents.map((s) => s.id));
+    setMoveError(null);
+    setShowMoveModal(true);
+  };
+
+  const closeMoveModal = () => {
+    if (movingStudents) return;
+    setShowMoveModal(false);
+    setMoveError(null);
+  };
+
+  const handleChangeMoveSource = (nextSourceId: string) => {
+    setMoveSourceClassId(nextSourceId);
+    const nextStudents = nextSourceId ? studentsByClass[nextSourceId] || [] : [];
+    setMoveSelectedIds(nextStudents.map((s) => s.id));
+    if (moveTargetClassId === nextSourceId) {
+      setMoveTargetClassId(classes.find((c) => c.id !== nextSourceId)?.id || '');
+    }
+    setMoveError(null);
+  };
+
+  const toggleMoveStudent = (studentId: string) => {
+    setMoveSelectedIds((prev) =>
+      prev.includes(studentId) ? prev.filter((id) => id !== studentId) : [...prev, studentId]
+    );
+  };
+
+  const handleConfirmMoveStudents = async () => {
+    if (!onMoveStudents || movingStudents) return;
+    if (!moveSourceClassId || !moveTargetClassId || moveSourceClassId === moveTargetClassId) {
+      setMoveError('Source aur Target class alag select karein.');
+      return;
+    }
+    if (moveSelectedIds.length === 0) {
+      setMoveError('Move karne ke liye kam az kam ek student select karein.');
+      return;
+    }
+
+    setMovingStudents(true);
+    setMoveError(null);
+    try {
+      await onMoveStudents({
+        sourceClassId: moveSourceClassId,
+        targetClassId: moveTargetClassId,
+        studentIds: moveSelectedIds,
+        mode: moveMode,
+        resetMarks: moveResetMarks,
+      });
+      setShowMoveModal(false);
+      setClassFilter(moveTargetClassId);
+      setStatusFilter('all');
+      setPage(1);
+    } catch (err) {
+      setMoveError(
+        err instanceof Error
+          ? err.message
+          : 'Students move karte waqt error aya. Dobara koshish karein.'
+      );
+    } finally {
+      setMovingStudents(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Vibrant Amber-Orange Header Banner matching Dashboard Card 3 */}
@@ -181,7 +336,7 @@ export function SavedResultsPanel({
             </p>
           </div>
         </div>
-        <div className="relative z-10 flex items-center gap-4">
+        <div className="relative z-10 flex flex-wrap items-center gap-3 sm:gap-4">
           {onOpenChartsHub && (
             <button
               type="button"
@@ -190,6 +345,26 @@ export function SavedResultsPanel({
             >
               <BarChart3 className="w-4 h-4 text-[#3d5af1]" aria-hidden="true" />
               Open Charts
+            </button>
+          )}
+          {canMoveResults && (
+            <button
+              type="button"
+              onClick={() => openMoveModal()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 border border-white/25 rounded-xl shadow-sm transition-all cursor-pointer"
+            >
+              <ArrowRightLeft className="w-4 h-4" aria-hidden="true" />
+              Move on Result
+            </button>
+          )}
+          {canDeleteAll && (
+            <button
+              type="button"
+              onClick={openDeleteAllModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 border border-white/25 rounded-xl shadow-sm transition-all cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" aria-hidden="true" />
+              Delete All Results
             </button>
           )}
           <div className="text-right">
@@ -320,6 +495,17 @@ export function SavedResultsPanel({
                   )}
                   {downloadingClassId === schoolClass.id ? 'PDF...' : 'PDF'}
                 </button>
+                {canMoveResults && classes.length >= 2 && total > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => openMoveModal(schoolClass.id)}
+                    aria-label={`Move students from Class ${schoolClass.name}`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5" />
+                    Move
+                  </button>
+                )}
               </div>
             </div>
           );
@@ -540,6 +726,407 @@ export function SavedResultsPanel({
         )}
       </div>
       </ErrorBoundary>
+
+      {/* Safe Confirmation Modal for Delete All Results */}
+      {showDeleteAllModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-all-results-title"
+          onClick={closeDeleteAllModal}
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-2xl border border-red-200 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-gradient-to-r from-red-600 to-rose-600 px-5 py-4 flex items-center justify-between text-white">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center">
+                  <AlertTriangle className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <div>
+                  <h3 id="delete-all-results-title" className="text-base font-extrabold leading-tight">
+                    Delete All Results
+                  </h3>
+                  <p className="text-[11px] text-red-100">
+                    Is account ka tamam saved result data
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeDeleteAllModal}
+                disabled={deletingAll}
+                aria-label="Close confirmation dialog"
+                className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 transition-colors disabled:opacity-40 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="rounded-xl bg-red-50 border border-red-200 p-3.5 text-xs text-red-900 space-y-1.5">
+                <p className="font-bold">
+                  Aap is account ki tamam classes aur student result cards delete karne ja rahe hain:
+                </p>
+                <div className="flex items-center gap-4 pt-1 font-mono-num text-sm font-extrabold text-red-700">
+                  <span>{classes.length} Classes</span>
+                  <span>•</span>
+                  <span>{totalStudents} Result Cards</span>
+                </div>
+              </div>
+
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Online hone ki soorat mein delete hone wala data <strong>15 din</strong> ke liye{' '}
+                <strong>Recovery Vault (Trash)</strong> mein mehfooz archive kar diya jayega taake zaroorat
+                par restore ho sake.
+              </p>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={deleteAllConfirmed}
+                  disabled={deletingAll}
+                  onChange={(e) => setDeleteAllConfirmed(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 accent-red-600 rounded"
+                />
+                <span className="text-xs font-semibold text-slate-800">
+                  Haan, main is account ke tamam saved results ({classes.length} classes, {totalStudentLabel(totalStudents)}) delete karna chahta/chahti hoon.
+                </span>
+              </label>
+
+              {deleteAllError && (
+                <div className="rounded-xl bg-red-50 border border-red-300 px-3 py-2 text-xs font-semibold text-red-700">
+                  {deleteAllError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={closeDeleteAllModal}
+                  disabled={deletingAll}
+                  className="px-4 py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors disabled:opacity-40 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmDeleteAll}
+                  disabled={!deleteAllConfirmed || deletingAll}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 rounded-xl shadow-sm transition-all disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  {deletingAll ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                      Deleting...
+                    </>
+                  ) : (
+                    <>
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      Yes, Delete All
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Move on Result Modal (Move or Copy Students Between Classes) */}
+      {showMoveModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="move-on-result-title"
+          onClick={closeMoveModal}
+        >
+          <div
+            className="w-full max-w-lg max-h-[90vh] flex flex-col bg-white rounded-2xl border border-indigo-200 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-gradient-to-r from-indigo-600 to-violet-600 px-5 py-4 flex items-center justify-between text-white shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center">
+                  <ArrowRightLeft className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <div>
+                  <h3 id="move-on-result-title" className="text-base font-extrabold leading-tight">
+                    Move on Result
+                  </h3>
+                  <p className="text-[11px] text-indigo-100">
+                    Ek class ke students ko dusri class mein move ya copy karein
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeMoveModal}
+                disabled={movingStudents}
+                aria-label="Close move dialog"
+                className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 transition-colors disabled:opacity-40 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto">
+              {classes.length < 2 ? (
+                <div className="rounded-xl bg-amber-50 border border-amber-200 p-4 text-xs text-amber-900 space-y-2">
+                  <p className="font-bold">Move karne ke liye kam az kam 2 classes honi chahiye.</p>
+                  <p className="text-amber-800">
+                    Pehle Dashboard se ek nayi target class banayein, phir wapas aakar students ko us
+                    class mein move karein.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {/* From & To Class Selectors */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor="move-source-class"
+                        className="block text-[11px] font-bold text-slate-700 mb-1"
+                      >
+                        From Class (Source)
+                      </label>
+                      <select
+                        id="move-source-class"
+                        value={moveSourceClassId}
+                        disabled={movingStudents}
+                        onChange={(e) => handleChangeMoveSource(e.target.value)}
+                        className="w-full px-3 py-2 text-xs font-semibold text-slate-900 bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:border-indigo-500"
+                      >
+                        {classes.map((cls) => (
+                          <option key={cls.id} value={cls.id}>
+                            Class {cls.name}
+                            {cls.section ? ` (${cls.section})` : ''} —{' '}
+                            {studentsByClass[cls.id]?.length || 0} students
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="move-target-class"
+                        className="block text-[11px] font-bold text-slate-700 mb-1"
+                      >
+                        To Class (Target)
+                      </label>
+                      <select
+                        id="move-target-class"
+                        value={moveTargetClassId}
+                        disabled={movingStudents}
+                        onChange={(e) => {
+                          setMoveTargetClassId(e.target.value);
+                          setMoveError(null);
+                        }}
+                        className="w-full px-3 py-2 text-xs font-semibold text-slate-900 bg-indigo-50/50 border border-indigo-300 rounded-xl focus:outline-none focus:border-indigo-600"
+                      >
+                        {moveTargetOptions.map((cls) => (
+                          <option key={cls.id} value={cls.id}>
+                            Class {cls.name}
+                            {cls.section ? ` (${cls.section})` : ''} —{' '}
+                            {studentsByClass[cls.id]?.length || 0} students
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Mode Toggle: Move vs Copy */}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      disabled={movingStudents}
+                      onClick={() => setMoveMode('move')}
+                      className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                        moveMode === 'move'
+                          ? 'border-indigo-500 bg-indigo-50 ring-1 ring-indigo-500/30'
+                          : 'border-slate-200 bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <p className="text-xs font-extrabold text-slate-900">Move (Shift)</p>
+                      <p className="text-[10px] text-slate-600 mt-0.5">
+                        Purani class se hata kar nayi mein shift
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={movingStudents}
+                      onClick={() => setMoveMode('copy')}
+                      className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                        moveMode === 'copy'
+                          ? 'border-emerald-500 bg-emerald-50 ring-1 ring-emerald-500/30'
+                          : 'border-slate-200 bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <p className="text-xs font-extrabold text-slate-900">Copy</p>
+                      <p className="text-[10px] text-slate-600 mt-0.5">
+                        Purani class mein bhi rakhein aur nayi mein add
+                      </p>
+                    </button>
+                  </div>
+
+                  {/* Marks Option: Keep vs Fresh */}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      disabled={movingStudents}
+                      onClick={() => setMoveResetMarks(false)}
+                      className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                        !moveResetMarks
+                          ? 'border-indigo-500 bg-indigo-50 ring-1 ring-indigo-500/30'
+                          : 'border-slate-200 bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <p className="text-xs font-extrabold text-slate-900">Keep Marks</p>
+                      <p className="text-[10px] text-slate-600 mt-0.5">
+                        Matching subjects ke marks sath jayenge
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={movingStudents}
+                      onClick={() => setMoveResetMarks(true)}
+                      className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                        moveResetMarks
+                          ? 'border-amber-500 bg-amber-50 ring-1 ring-amber-500/30'
+                          : 'border-slate-200 bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <p className="text-xs font-extrabold text-slate-900">Fresh Session</p>
+                      <p className="text-[10px] text-slate-600 mt-0.5">
+                        Sirf students shift hon, marks reset hon
+                      </p>
+                    </button>
+                  </div>
+
+                  {/* Student Checklist */}
+                  <div className="border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          disabled={movingStudents || moveSourceStudents.length === 0}
+                          checked={
+                            moveSourceStudents.length > 0 &&
+                            moveSelectedIds.length === moveSourceStudents.length
+                          }
+                          onChange={(e) =>
+                            setMoveSelectedIds(
+                              e.target.checked ? moveSourceStudents.map((s) => s.id) : []
+                            )
+                          }
+                          className="w-4 h-4 accent-indigo-600 rounded"
+                        />
+                        Select All Students
+                      </label>
+                      <span className="font-mono-num text-[11px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md">
+                        {moveSelectedIds.length} / {moveSourceStudents.length}
+                      </span>
+                    </div>
+
+                    <div className="max-h-52 overflow-y-auto divide-y divide-slate-100">
+                      {moveSourceStudents.length === 0 ? (
+                        <p className="py-6 text-center text-xs text-slate-500">
+                          Is class mein abhi koi student nahi hai.
+                        </p>
+                      ) : (
+                        moveSourceStudents.map((stu) => {
+                          const checked = moveSelectedIds.includes(stu.id);
+                          return (
+                            <label
+                              key={stu.id}
+                              className={`flex items-center gap-2.5 px-3 py-2 text-xs cursor-pointer transition-colors ${
+                                checked ? 'bg-indigo-50/40' : 'hover:bg-slate-50'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={movingStudents}
+                                onChange={() => toggleMoveStudent(stu.id)}
+                                className="w-4 h-4 accent-indigo-600 rounded shrink-0"
+                              />
+                              <span className="font-mono-num font-bold text-slate-600 w-12 shrink-0">
+                                #{stu.rollNo}
+                              </span>
+                              <span className="font-semibold text-slate-900 truncate flex-1">
+                                {stu.name}
+                              </span>
+                              {stu.fatherName && (
+                                <span className="text-[11px] text-slate-500 truncate max-w-[120px]">
+                                  {stu.fatherName}
+                                </span>
+                              )}
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+
+                  {moveError && (
+                    <div className="rounded-xl bg-red-50 border border-red-300 px-3 py-2 text-xs font-semibold text-red-700">
+                      {moveError}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={closeMoveModal}
+                disabled={movingStudents}
+                className="px-4 py-2 text-xs font-bold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-xl transition-colors disabled:opacity-40 cursor-pointer"
+              >
+                {classes.length < 2 ? 'Close' : 'Cancel'}
+              </button>
+              {classes.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={handleConfirmMoveStudents}
+                  disabled={
+                    movingStudents ||
+                    moveSelectedIds.length === 0 ||
+                    !moveTargetClassId ||
+                    moveSourceClassId === moveTargetClassId
+                  }
+                  className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white rounded-xl shadow-sm transition-all disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer ${
+                    moveMode === 'move'
+                      ? 'bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500'
+                      : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500'
+                  }`}
+                >
+                  {movingStudents ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                      {moveMode === 'move' ? 'Moving...' : 'Copying...'}
+                    </>
+                  ) : (
+                    <>
+                      <ArrowRightLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                      {moveMode === 'move' ? 'Move' : 'Copy'} {moveSelectedIds.length} Student
+                      {moveSelectedIds.length === 1 ? '' : 's'}
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
+}
+
+function totalStudentLabel(count: number): string {
+  return `${count} result card${count === 1 ? '' : 's'}`;
 }

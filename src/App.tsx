@@ -92,6 +92,7 @@ import {
   clearSessionTenantRouting,
   createClass,
   createTeacherInvite,
+  deleteAllResultsForAccount,
   deleteClass,
   deleteStudent,
   deleteTeacherInvite,
@@ -105,6 +106,8 @@ import {
   getEffectivePrincipalId,
   isStaffAccountDeactivated,
   isStaffAccountExpired,
+  mapStudentForTargetClass,
+  moveStudentsBetweenClasses,
   provisionStaffAccountWithExpiry,
   recordAdminWarning,
   recordAuditLog,
@@ -1265,6 +1268,169 @@ export default function App() {
     }
 
     logAction('class', 'Deleted Class', `Class ${targetCls?.name || classId}`, !isOnline || offlineModeActive);
+  };
+
+  const handleDeleteAllResults = async (): Promise<void> => {
+    if (!assertPrincipalAccess('tamam saved results delete') || !staffUser) return;
+    const classesToDelete = [...classes];
+    const totalStudentCount = classesToDelete.reduce(
+      (sum, cls) => sum + (studentsByClass[cls.id]?.length || 0),
+      0
+    );
+    if (classesToDelete.length === 0 && totalStudentCount === 0) return;
+
+    const tenantPrincipalId = getEffectivePrincipalId(staffUser);
+
+    if (canUseFirestore) {
+      await deleteAllResultsForAccount(
+        classesToDelete.map((c) => ({
+          id: c.id,
+          principalId: c.principalId,
+          name: c.name,
+        })),
+        tenantPrincipalId,
+        {
+          academyName: schoolConfig.schoolName,
+          className: 'All Classes',
+        }
+      );
+      if (isOnline) markLastSyncedNow();
+    } else {
+      let lastQueueLength = 0;
+      for (const cls of classesToDelete) {
+        const q = enqueuePendingOp('deleteClass', { classId: cls.id });
+        lastQueueLength = q.length;
+      }
+      setPendingCount(lastQueueLength);
+    }
+
+    // Clear React state and local offline cache after deletion succeeds
+    for (const cls of classesToDelete) {
+      deleteCachedClass(cls.id);
+    }
+    cacheClasses([]);
+    cacheAllStudentsMap({});
+    setClasses([]);
+    setStudentsByClass({});
+    setActiveClassId('');
+    setSelectedStudentId('');
+
+    logAction(
+      'result',
+      'Deleted All Results',
+      `${classesToDelete.length} classes, ${totalStudentCount} students deleted`,
+      !isOnline || offlineModeActive
+    );
+    showToast(
+      canUseFirestore && isOnline
+        ? `Tamam results delete ho gaye (${classesToDelete.length} classes, ${totalStudentCount} students — 15-day Trash mein archive).`
+        : `Tamam results local se delete ho gaye (${classesToDelete.length} classes queue mein hain).`
+    );
+  };
+
+  const handleMoveStudentsBetweenClasses = async (payload: {
+    sourceClassId: string;
+    targetClassId: string;
+    studentIds: string[];
+    mode: 'move' | 'copy';
+    resetMarks: boolean;
+  }): Promise<void> => {
+    if (!assertPrincipalAccess('students move') || !staffUser) return;
+    const { sourceClassId, targetClassId, studentIds, mode, resetMarks } = payload;
+    if (!sourceClassId || !targetClassId || sourceClassId === targetClassId) {
+      throw new Error('Source aur Target class alag honi chahiye.');
+    }
+
+    const sourceClass = classes.find((c) => c.id === sourceClassId);
+    const targetClass = classes.find((c) => c.id === targetClassId);
+    if (!sourceClass || !targetClass) {
+      throw new Error('Selected class nahi mili.');
+    }
+
+    const sourceStudents = studentsByClass[sourceClassId] || [];
+    const selectedSet = new Set(studentIds);
+    const studentsToMove = sourceStudents.filter((s) => selectedSet.has(s.id));
+    if (studentsToMove.length === 0) {
+      throw new Error('Kam az kam ek student select karein.');
+    }
+
+    const tenantPrincipalId = targetClass.principalId || getEffectivePrincipalId(staffUser);
+    let movedStudents: StudentRecord[] = [];
+    let removedIds: string[] = [];
+
+    if (canUseFirestore) {
+      const result = await moveStudentsBetweenClasses(
+        sourceClassId,
+        targetClassId,
+        studentsToMove,
+        tenantPrincipalId,
+        {
+          mode,
+          resetMarks,
+          sourceSubjects: sourceClass.subjects,
+          targetSubjects: targetClass.subjects,
+        }
+      );
+      movedStudents = result.movedStudents;
+      removedIds = result.removedIds;
+      if (isOnline) markLastSyncedNow();
+    } else {
+      const stamp = Date.now().toString(36);
+      movedStudents = studentsToMove.map((stu, idx) => {
+        const mapped = mapStudentForTargetClass(stu, {
+          resetMarks,
+          sourceSubjects: sourceClass.subjects,
+          targetSubjects: targetClass.subjects,
+        });
+        enqueuePendingOp('addStudent', { classId: targetClassId, student: mapped });
+        if (mode === 'move') {
+          enqueuePendingOp('deleteStudent', { classId: sourceClassId, studentId: stu.id });
+        }
+        return {
+          id: `local_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+          principalId: tenantPrincipalId,
+          classId: targetClassId,
+          ...mapped,
+        };
+      });
+      removedIds = mode === 'move' ? studentsToMove.map((s) => s.id) : [];
+      setPendingCount(loadPendingOps().length);
+    }
+
+    const removedSet = new Set(removedIds);
+    setStudentsByClass((prev) => {
+      const next = { ...prev };
+      if (mode === 'move' && removedSet.size > 0) {
+        next[sourceClassId] = (prev[sourceClassId] || []).filter((s) => !removedSet.has(s.id));
+      }
+      const existingTarget = prev[targetClassId] || [];
+      const merged = [...existingTarget, ...movedStudents].sort((a, b) =>
+        a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
+      );
+      next[targetClassId] = merged;
+      cacheAllStudentsMap(next);
+      return next;
+    });
+
+    if (
+      mode === 'move' &&
+      activeClassId === sourceClassId &&
+      selectedStudentId &&
+      removedSet.has(selectedStudentId)
+    ) {
+      setSelectedStudentId('');
+    }
+
+    const actionWord = mode === 'move' ? 'move' : 'copy';
+    logAction(
+      'result',
+      mode === 'move' ? 'Moved Students to Class' : 'Copied Students to Class',
+      `${movedStudents.length} students: Class ${sourceClass.name} → Class ${targetClass.name}${resetMarks ? ' (Fresh marks)' : ''}`,
+      !isOnline || offlineModeActive
+    );
+    showToast(
+      `${movedStudents.length} student${movedStudents.length === 1 ? '' : 's'} Class ${sourceClass.name} se Class ${targetClass.name} mein ${actionWord} ho gaye!`
+    );
   };
 
   const handleAddStudent = async (
@@ -2490,6 +2656,9 @@ export default function App() {
                 setChartsLaunch({ chart: chartType || 'bar', classId: cid || 'all' });
                 setActiveTab('charts');
               }}
+              isPrincipal={isPrincipal}
+              onDeleteAllResults={handleDeleteAllResults}
+              onMoveStudents={handleMoveStudentsBetweenClasses}
             />
             </Suspense>
           </ErrorBoundary>
