@@ -10,6 +10,7 @@ import {
   getVerificationUrl,
   publishVerifiedResult,
   publishVerifiedResultsBatch,
+  resolveVerificationPrincipalId,
 } from './resultVerification';
 
 interface LoadedPdfImage {
@@ -518,7 +519,11 @@ export async function downloadSingleStudentPdf(
   autoPrint = false
 ): Promise<void> {
   const code = getVerificationCode(
-    result.student.principalId || schoolClass.principalId || schoolConfig.principalId,
+    resolveVerificationPrincipalId(
+      result.student.principalId,
+      schoolClass.principalId,
+      schoolConfig.principalId
+    ),
     schoolClass.id,
     result.student.id
   );
@@ -556,7 +561,11 @@ export async function downloadClassBulkPdf(
     Promise.all(
       results.map(async (res) => {
         const code = getVerificationCode(
-          res.student.principalId || schoolClass.principalId || schoolConfig.principalId,
+          resolveVerificationPrincipalId(
+            res.student.principalId,
+            schoolClass.principalId,
+            schoolConfig.principalId
+          ),
           schoolClass.id,
           res.student.id
         );

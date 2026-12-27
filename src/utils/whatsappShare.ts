@@ -1,6 +1,10 @@
 import type { ComputedStudentResult, SchoolClass, SchoolConfig } from '../types/school';
 import { getAutoRemark } from './calculations';
-import { getVerificationCode, getVerificationUrl } from './resultVerification';
+import {
+  getVerificationCode,
+  getVerificationUrl,
+  resolveVerificationPrincipalId,
+} from './resultVerification';
 
 const PARENT_PHONE_STORAGE_KEY = 'ar_parent_phones_v1';
 
@@ -143,7 +147,7 @@ export function buildWhatsAppResultMessage(params: {
   }
   lines.push(`💬 *Remarks:* ${remark}`);
   const verifyCode = getVerificationCode(
-    s.principalId || schoolClass.principalId || schoolConfig.principalId,
+    resolveVerificationPrincipalId(s.principalId, schoolClass.principalId, schoolConfig.principalId),
     schoolClass.id,
     s.id
   );

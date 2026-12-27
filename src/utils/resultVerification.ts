@@ -1,5 +1,5 @@
-import { doc, getDoc, serverTimestamp, setDoc, type Timestamp } from 'firebase/firestore';
-import { primaryDb } from '../firebase';
+import { doc, getDoc, serverTimestamp, setDoc, writeBatch, type Timestamp } from 'firebase/firestore';
+import { auth, primaryDb } from '../firebase';
 import type { ComputedStudentResult, SchoolClass, SchoolConfig } from '../types/school';
 import { getAutoRemark } from './calculations';
 
@@ -41,12 +41,38 @@ export interface VerifiedResultRecord {
   verifiedAt?: Timestamp | string;
 }
 
+export interface PublishVerificationOutcome {
+  code: string;
+  ok: boolean;
+  skipped?: boolean;
+  error?: string;
+}
+
+export interface BatchPublishSummary {
+  synced: number;
+  skipped: number;
+  failed: number;
+  lastError?: string;
+}
+
+function cleanText(val: unknown, maxLen: number): string {
+  return String(val ?? '')
+    .replace(/[<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function cleanId(val: unknown, fallback = 'item'): string {
+  const c = String(val ?? '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  return c || fallback;
+}
+
 /**
  * Generates a deterministic, URL-safe, hard-to-guess verification code
  * (e.g. `rs_a1b2c3d4e5f60718`) from principalId + classId + studentId.
- * Because it is deterministic per student, updating marks and re-printing
- * automatically updates the same verification record in Firestore so old
- * printed cards always resolve to the school's latest official marks.
+ * Because IDs are normalized with cleanId first, every caller (QR preview,
+ * PDF export, WhatsApp link, and Firestore write) produces the exact same code.
  */
 function mixHash(input: string, seed: number): string {
   let h1 = 0xdeadbeef ^ seed;
@@ -66,9 +92,9 @@ export function getVerificationCode(
   classId: string,
   studentId: string
 ): string {
-  const safePrincipal = String(principalId || 'school').trim();
-  const safeClass = String(classId || 'cls').trim();
-  const safeStudent = String(studentId || 'stu').trim();
+  const safePrincipal = cleanId(principalId, 'school');
+  const safeClass = cleanId(classId, 'class');
+  const safeStudent = cleanId(studentId, 'student');
   const raw = `ResultStudio::v1::${safePrincipal}::${safeClass}::${safeStudent}`;
   const partA = mixHash(raw, 0x9e3779b9);
   const partB = mixHash(`${safeStudent}:${raw}`, 0x85ebca6b);
@@ -76,9 +102,13 @@ export function getVerificationCode(
 }
 
 export function formatVerificationCodeDisplay(code: string): string {
-  const clean = String(code || '').replace(/^rs_/i, '').toUpperCase();
+  const clean = String(code || '').replace(/^rs_/i, '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
   if (!clean) return 'RS-VERIFY';
-  return `RS-${clean.slice(0, 4)}-${clean.slice(4, 8)}-${clean.slice(8, 12)}`;
+  const groups: string[] = [];
+  for (let i = 0; i < Math.min(clean.length, 16); i += 4) {
+    groups.push(clean.slice(i, i + 4));
+  }
+  return `RS-${groups.join('-')}`;
 }
 
 export function getVerificationBaseUrl(): string {
@@ -97,17 +127,19 @@ export function getVerificationUrl(code: string): string {
   return `${base}/verify?code=${encodeURIComponent(code)}`;
 }
 
-function cleanText(val: unknown, maxLen: number): string {
-  return String(val ?? '')
-    .replace(/[<>]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, maxLen);
-}
-
-function cleanId(val: unknown, fallback = 'item'): string {
-  const c = String(val ?? '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-  return c || fallback;
+export function resolveVerificationPrincipalId(
+  studentPrincipalId?: string | null,
+  classPrincipalId?: string | null,
+  configPrincipalId?: string | null
+): string {
+  const candidate = studentPrincipalId || classPrincipalId || configPrincipalId;
+  if (candidate && candidate.trim()) {
+    return cleanId(candidate, 'school');
+  }
+  if (auth.currentUser?.uid) {
+    return cleanId(auth.currentUser.uid, 'school');
+  }
+  return 'school';
 }
 
 export function buildVerifiedResultPayload(
@@ -115,9 +147,10 @@ export function buildVerifiedResultPayload(
   schoolClass: SchoolClass,
   result: ComputedStudentResult
 ): VerifiedResultRecord {
-  const principalId = cleanId(
-    result.student.principalId || schoolClass.principalId || schoolConfig.principalId,
-    'school'
+  const principalId = resolveVerificationPrincipalId(
+    result.student.principalId,
+    schoolClass.principalId,
+    schoolConfig.principalId
   );
   const classId = cleanId(schoolClass.id, 'class');
   const studentId = cleanId(result.student.id, 'student');
@@ -168,7 +201,10 @@ export function buildVerifiedResultPayload(
     statusLabel: safeStatus,
     displayStatusLabel: cleanText(result.displayStatusLabel || safeStatus, 24) || safeStatus,
     positionLabel: cleanText(result.positionLabel, 20) || '—',
-    passingPercentage: Math.min(90, Math.max(1, Number(schoolClass.passingPercentage || schoolConfig.passingPercentage) || 33)),
+    passingPercentage: Math.min(
+      90,
+      Math.max(1, Number(schoolClass.passingPercentage || schoolConfig.passingPercentage) || 33)
+    ),
     totalDays: Math.min(3660, Math.max(0, Number(result.combinedTotalDays) || 0)),
     presentDays: Math.min(3660, Math.max(0, Number(result.combinedPresentDays) || 0)),
     attendancePercentage: Math.min(100, Math.max(0, Number(result.attendancePercentage) || 0)),
@@ -177,66 +213,410 @@ export function buildVerifiedResultPayload(
   };
 }
 
-// In-memory digest cache to avoid redundant Firestore writes on unchanged cards
+// Persistent + in-memory compact digest hash cache to avoid redundant writes & main-thread lag
+const LEGACY_DIGEST_CACHE_KEY = 'rs_verified_digests_v1';
+const DIGEST_CACHE_KEY = 'rs_verified_digests_v2';
+const MAX_CACHED_DIGESTS = 5000;
+const WRITE_BATCH_SIZE = 100;
+const CONCURRENT_BATCHES = 6;
 const publishedDigestCache = new Map<string, string>();
-const inFlightPublishes = new Map<string, Promise<string>>();
+const inFlightPublishes = new Map<string, Promise<PublishVerificationOutcome>>();
+let digestCacheHydrated = false;
 
-export async function publishVerifiedResult(
+function computePayloadDigest(payload: VerifiedResultRecord): string {
+  const raw = JSON.stringify(payload);
+  return mixHash(raw, 0xc2b2ae35).slice(0, 16);
+}
+
+function hydrateDigestCache(): void {
+  if (digestCacheHydrated) return;
+  digestCacheHydrated = true;
+  if (typeof window === 'undefined') return;
+  try {
+    // Clean up older bloated full-JSON cache key if present
+    window.localStorage.removeItem(LEGACY_DIGEST_CACHE_KEY);
+    const raw = window.localStorage.getItem(DIGEST_CACHE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, string>;
+    if (parsed && typeof parsed === 'object') {
+      Object.entries(parsed).forEach(([k, v]) => {
+        if (typeof k === 'string' && typeof v === 'string') {
+          publishedDigestCache.set(k, v);
+        }
+      });
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+}
+
+function trimDigestCache(): void {
+  while (publishedDigestCache.size > MAX_CACHED_DIGESTS) {
+    const oldestKey = publishedDigestCache.keys().next().value;
+    if (!oldestKey) break;
+    publishedDigestCache.delete(oldestKey);
+  }
+}
+
+function flushDigestCache(): void {
+  if (typeof window === 'undefined') return;
+  trimDigestCache();
+  try {
+    const obj: Record<string, string> = {};
+    publishedDigestCache.forEach((v, k) => {
+      obj[k] = v;
+    });
+    window.localStorage.setItem(DIGEST_CACHE_KEY, JSON.stringify(obj));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function saveDigestCache(code: string, digest: string): void {
+  hydrateDigestCache();
+  publishedDigestCache.set(code, digest);
+  flushDigestCache();
+}
+
+function getErrorCode(err: unknown): string {
+  return (err as { code?: string } | null)?.code || '';
+}
+
+function isFatalBatchError(err: unknown): boolean {
+  const code = getErrorCode(err);
+  return code === 'unauthenticated' || code === 'unavailable' || code === 'resource-exhausted';
+}
+
+function formatSyncError(err: unknown): string {
+  const code = getErrorCode(err);
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (code === 'permission-denied' || /permission/i.test(msg)) {
+    return 'Permission denied while syncing QR record.';
+  }
+  if (code === 'unauthenticated') {
+    return 'Sign in required to sync QR verification record.';
+  }
+  if (code === 'unavailable' || /offline/i.test(msg)) {
+    return 'Network unavailable — please check internet connection.';
+  }
+  if (code === 'resource-exhausted' || /quota/i.test(msg)) {
+    return 'Daily Firestore write quota reached.';
+  }
+  return msg.slice(0, 120) || 'Failed to sync QR verification record.';
+}
+
+export async function publishVerifiedResultWithStatus(
   schoolConfig: SchoolConfig,
   schoolClass: SchoolClass,
-  result: ComputedStudentResult
-): Promise<string> {
+  result: ComputedStudentResult,
+  options?: { force?: boolean }
+): Promise<PublishVerificationOutcome> {
   const payload = buildVerifiedResultPayload(schoolConfig, schoolClass, result);
   const code = payload.verificationCode;
 
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    return code;
+    return { code, ok: false, error: 'Offline — connect to internet to sync QR link.' };
   }
 
-  const digest = JSON.stringify(payload);
-  if (publishedDigestCache.get(code) === digest) {
-    return code;
+  if (!auth.currentUser) {
+    return { code, ok: false, error: 'Sign in required to sync QR verification record.' };
+  }
+
+  hydrateDigestCache();
+  const digest = computePayloadDigest(payload);
+  if (!options?.force && publishedDigestCache.get(code) === digest) {
+    return { code, ok: true, skipped: true };
   }
 
   const existing = inFlightPublishes.get(code);
-  if (existing) {
+  if (existing && !options?.force) {
     return existing;
   }
 
-  const task = (async () => {
+  const task = (async (): Promise<PublishVerificationOutcome> => {
     try {
       const ref = doc(primaryDb, 'verifiedResults', code);
       await setDoc(ref, {
         ...payload,
         verifiedAt: serverTimestamp(),
       });
-      publishedDigestCache.set(code, digest);
+      saveDigestCache(code, digest);
+      return { code, ok: true };
     } catch (err) {
-      // Never block PDF/print/share if user is offline or unauthenticated
-      console.warn('QR verification sync skipped:', err);
+      const errorMsg = formatSyncError(err);
+      console.warn('QR verification sync failed:', {
+        code,
+        principalId: payload.principalId,
+        classId: payload.classId,
+        studentId: payload.studentId,
+        authUid: auth.currentUser?.uid,
+        authEmail: auth.currentUser?.email,
+        emailVerified: auth.currentUser?.emailVerified,
+        error: err,
+      });
+      return { code, ok: false, error: errorMsg };
     } finally {
       inFlightPublishes.delete(code);
     }
-    return code;
   })();
 
   inFlightPublishes.set(code, task);
   return task;
 }
 
+export async function publishVerifiedResult(
+  schoolConfig: SchoolConfig,
+  schoolClass: SchoolClass,
+  result: ComputedStudentResult,
+  options?: { force?: boolean }
+): Promise<string> {
+  const outcome = await publishVerifiedResultWithStatus(schoolConfig, schoolClass, result, options);
+  return outcome.code;
+}
+
+interface PreparedVerificationItem {
+  code: string;
+  digest: string;
+  payload: VerifiedResultRecord;
+}
+
+async function commitBatchItems(items: PreparedVerificationItem[]): Promise<void> {
+  const batch = writeBatch(primaryDb);
+  const ts = serverTimestamp();
+  for (const item of items) {
+    const ref = doc(primaryDb, 'verifiedResults', item.code);
+    batch.set(ref, {
+      ...item.payload,
+      verifiedAt: ts,
+    });
+  }
+  await batch.commit();
+}
+
+async function commitWithFallback(
+  items: PreparedVerificationItem[],
+  summary: BatchPublishSummary,
+  onItemsProcessed: (count: number) => void
+): Promise<void> {
+  try {
+    await commitBatchItems(items);
+    for (const item of items) {
+      publishedDigestCache.set(item.code, item.digest);
+    }
+    summary.synced += items.length;
+    onItemsProcessed(items.length);
+  } catch (err) {
+    if (isFatalBatchError(err)) {
+      summary.failed += items.length;
+      summary.lastError = formatSyncError(err);
+      onItemsProcessed(items.length);
+      return;
+    }
+
+    const errCode = getErrorCode(err);
+    if (errCode === 'permission-denied' && items.length > 1) {
+      const first = items[0];
+      const allSameScope = items.every(
+        (it) =>
+          it.payload.principalId === first.payload.principalId &&
+          it.payload.classId === first.payload.classId
+      );
+      if (allSameScope) {
+        // Test one record first: if that record is also denied, the entire class/account scope lacks permission
+        try {
+          await commitBatchItems([first]);
+          publishedDigestCache.set(first.code, first.digest);
+          summary.synced += 1;
+          onItemsProcessed(1);
+          // Single record succeeded, so isolate remaining items normally
+          await commitWithFallback(items.slice(1), summary, onItemsProcessed);
+          return;
+        } catch (probeErr) {
+          if (getErrorCode(probeErr) === 'permission-denied') {
+            summary.failed += items.length;
+            summary.lastError = formatSyncError(probeErr);
+            console.warn('QR batch permission denied for scope:', {
+              principalId: first.payload.principalId,
+              classId: first.payload.classId,
+              count: items.length,
+              authUid: auth.currentUser?.uid,
+              authEmail: auth.currentUser?.email,
+              emailVerified: auth.currentUser?.emailVerified,
+              error: probeErr,
+            });
+            onItemsProcessed(items.length);
+            return;
+          }
+        }
+      }
+    }
+
+    // Isolate failing record(s) without discarding the valid entries in this batch
+    if (items.length <= 1) {
+      const bad = items[0];
+      summary.failed += 1;
+      summary.lastError = formatSyncError(err);
+      if (bad) {
+        console.warn('QR verification sync failed:', {
+          code: bad.code,
+          principalId: bad.payload.principalId,
+          classId: bad.payload.classId,
+          studentId: bad.payload.studentId,
+          authUid: auth.currentUser?.uid,
+          authEmail: auth.currentUser?.email,
+          emailVerified: auth.currentUser?.emailVerified,
+          error: err,
+        });
+      }
+      onItemsProcessed(1);
+      return;
+    }
+
+    // Binary split isolates bad items in O(log N) round trips while committing valid halves in bulk
+    const mid = Math.ceil(items.length / 2);
+    await Promise.all([
+      commitWithFallback(items.slice(0, mid), summary, onItemsProcessed),
+      commitWithFallback(items.slice(mid), summary, onItemsProcessed),
+    ]);
+  }
+}
+
+export interface ClassResultEntry {
+  schoolClass: SchoolClass;
+  result: ComputedStudentResult;
+}
+
+/**
+ * Counts how many entries already match the verified digest cache vs still need syncing.
+ * Runs purely in memory in a few milliseconds for thousands of students.
+ */
+export function countPendingVerificationEntries(
+  schoolConfig: SchoolConfig,
+  entries: ClassResultEntry[]
+): { total: number; alreadyVerified: number; pending: number } {
+  hydrateDigestCache();
+  const seenCodes = new Set<string>();
+  let alreadyVerified = 0;
+  let pending = 0;
+  for (const entry of entries) {
+    const payload = buildVerifiedResultPayload(schoolConfig, entry.schoolClass, entry.result);
+    const code = payload.verificationCode;
+    if (seenCodes.has(code)) {
+      alreadyVerified += 1;
+      continue;
+    }
+    seenCodes.add(code);
+    const digest = computePayloadDigest(payload);
+    if (publishedDigestCache.get(code) === digest) {
+      alreadyVerified += 1;
+    } else {
+      pending += 1;
+    }
+  }
+  return { total: entries.length, alreadyVerified, pending };
+}
+
+/**
+ * Verifies thousands of student results across all classes in seconds using
+ * parallel Firestore writeBatch commits (up to 100 docs/batch, 6 concurrent batches)
+ * and a single localStorage cache flush at completion.
+ */
+export async function publishVerifiedResultsAllClasses(
+  schoolConfig: SchoolConfig,
+  entries: ClassResultEntry[],
+  options?: { force?: boolean; onProgress?: (done: number, total: number) => void }
+): Promise<BatchPublishSummary> {
+  const summary: BatchPublishSummary = { synced: 0, skipped: 0, failed: 0 };
+  const totalInput = entries.length;
+  if (totalInput === 0) return summary;
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return {
+      synced: 0,
+      skipped: 0,
+      failed: totalInput,
+      lastError: 'Offline — connect to internet to verify QR results.',
+    };
+  }
+
+  if (!auth.currentUser) {
+    return {
+      synced: 0,
+      skipped: 0,
+      failed: totalInput,
+      lastError: 'Sign in required to verify QR results.',
+    };
+  }
+
+  hydrateDigestCache();
+
+  const seenCodes = new Set<string>();
+  const toWrite: PreparedVerificationItem[] = [];
+  for (const entry of entries) {
+    const payload = buildVerifiedResultPayload(schoolConfig, entry.schoolClass, entry.result);
+    const code = payload.verificationCode;
+    if (seenCodes.has(code)) {
+      summary.skipped += 1;
+      continue;
+    }
+    seenCodes.add(code);
+    const digest = computePayloadDigest(payload);
+    if (!options?.force && publishedDigestCache.get(code) === digest) {
+      summary.skipped += 1;
+      continue;
+    }
+    toWrite.push({ code, digest, payload });
+  }
+
+  const totalToTrack = toWrite.length + summary.skipped;
+  let done = summary.skipped;
+  if (done > 0) {
+    options?.onProgress?.(done, totalToTrack);
+  }
+
+  if (toWrite.length === 0) {
+    return summary;
+  }
+
+  const batches: PreparedVerificationItem[][] = [];
+  for (let i = 0; i < toWrite.length; i += WRITE_BATCH_SIZE) {
+    batches.push(toWrite.slice(i, i + WRITE_BATCH_SIZE));
+  }
+
+  let nextBatchIdx = 0;
+  const workerCount = Math.min(CONCURRENT_BATCHES, batches.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (nextBatchIdx < batches.length) {
+      const idx = nextBatchIdx;
+      nextBatchIdx += 1;
+      const chunk = batches[idx];
+      await commitWithFallback(chunk, summary, (processed) => {
+        done += processed;
+        options?.onProgress?.(Math.min(done, totalToTrack), totalToTrack);
+      });
+    }
+  });
+
+  await Promise.all(workers);
+
+  if (summary.synced > 0) {
+    flushDigestCache();
+  }
+
+  return summary;
+}
+
 export async function publishVerifiedResultsBatch(
   schoolConfig: SchoolConfig,
   schoolClass: SchoolClass,
-  results: ComputedStudentResult[]
-): Promise<void> {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-  const list = results.slice(0, 200);
-  // Publish sequentially in small chunks to avoid overloading browser/network
-  const chunkSize = 6;
-  for (let i = 0; i < list.length; i += chunkSize) {
-    const chunk = list.slice(i, i + chunkSize);
-    await Promise.all(chunk.map((r) => publishVerifiedResult(schoolConfig, schoolClass, r)));
-  }
+  results: ComputedStudentResult[],
+  options?: { force?: boolean; onProgress?: (done: number, total: number) => void }
+): Promise<BatchPublishSummary> {
+  return publishVerifiedResultsAllClasses(
+    schoolConfig,
+    results.map((result) => ({ schoolClass, result })),
+    options
+  );
 }
 
 export async function fetchVerifiedResultByCode(

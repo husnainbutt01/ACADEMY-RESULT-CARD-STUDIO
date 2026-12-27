@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Loader2,
   Printer,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   XCircle,
@@ -43,6 +44,7 @@ export function ResultVerifyPage({ code, onGoHome }: ResultVerifyPageProps) {
   const [loading, setLoading] = useState(true);
   const [record, setRecord] = useState<VerifiedResultRecord | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -61,13 +63,14 @@ export function ResultVerifyPage({ code, onGoHome }: ResultVerifyPageProps) {
         if (cancelled) return;
         if (!res) {
           setErrorMsg(
-            'Yeh verification code Result Studio ke official records mein nahi mila. Mumkin hai report card purana ho ya tampered ho.'
+            'Yeh verification code Result Studio ke official records mein nahi mila. Mumkin hai school ne abhi is result ka QR record sync na kiya ho, ya report card purana/tampered ho.'
           );
         } else {
           setRecord(res);
         }
       })
-      .catch(() => {
+      .catch((err) => {
+        console.error('Result verification lookup failed:', err);
         if (cancelled) return;
         setErrorMsg(
           'Internet connection check karein ya thori dair baad QR code dobara scan karein.'
@@ -80,7 +83,7 @@ export function ResultVerifyPage({ code, onGoHome }: ResultVerifyPageProps) {
     return () => {
       cancelled = true;
     };
-  }, [code]);
+  }, [code, retryTick]);
 
   const statusTone =
     record?.statusLabel === 'PASS'
@@ -170,6 +173,14 @@ export function ResultVerifyPage({ code, onGoHome }: ResultVerifyPageProps) {
                   card talab karein.
                 </p>
               </div>
+              <button
+                type="button"
+                onClick={() => setRetryTick((t) => t + 1)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Check Again
+              </button>
             </div>
           </div>
         )}

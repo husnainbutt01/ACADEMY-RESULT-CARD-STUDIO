@@ -1,6 +1,18 @@
-import { Check, Copy, ExternalLink, MessageCircle, Phone, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  ExternalLink,
+  Loader2,
+  MessageCircle,
+  Phone,
+  RefreshCw,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
 import type { ComputedStudentResult, SchoolClass, SchoolConfig } from '../types/school';
+import { publishVerifiedResultWithStatus } from '../utils/resultVerification';
 import {
   buildWhatsAppResultMessage,
   buildWhatsAppShareUrl,
@@ -30,11 +42,45 @@ export function WhatsAppShareModal({
     buildWhatsAppResultMessage({ schoolConfig, schoolClass, result })
   );
   const [copied, setCopied] = useState(false);
+  const [syncState, setSyncState] = useState<'syncing' | 'synced' | 'error'>('syncing');
+  const [syncError, setSyncError] = useState<string>('');
+
+  const syncVerificationRecord = useCallback(
+    async (force = false) => {
+      setSyncState('syncing');
+      setSyncError('');
+      const outcome = await publishVerifiedResultWithStatus(schoolConfig, schoolClass, result, {
+        force,
+      });
+      if (outcome.ok) {
+        setSyncState('synced');
+      } else {
+        setSyncState('error');
+        setSyncError(outcome.error || 'Could not sync QR verification link.');
+      }
+    },
+    [schoolConfig, schoolClass, result]
+  );
 
   useEffect(() => {
     setPhone(getSavedParentPhone(schoolClass.id, s.id, s.rollNo));
     setMessage(buildWhatsAppResultMessage({ schoolConfig, schoolClass, result }));
     setCopied(false);
+    let active = true;
+    setSyncState('syncing');
+    setSyncError('');
+    publishVerifiedResultWithStatus(schoolConfig, schoolClass, result).then((outcome) => {
+      if (!active) return;
+      if (outcome.ok) {
+        setSyncState('synced');
+      } else {
+        setSyncState('error');
+        setSyncError(outcome.error || 'Could not sync QR verification link.');
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [schoolConfig, schoolClass, result, s.id, s.rollNo]);
 
   const handlePhoneChange = (nextVal: string) => {
@@ -92,6 +138,35 @@ export function WhatsAppShareModal({
         </div>
 
         <div className="p-5 space-y-4 overflow-y-auto">
+          {syncState === 'syncing' && (
+            <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-600">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600 shrink-0" />
+              <span>Syncing official QR verification link to database...</span>
+            </div>
+          )}
+          {syncState === 'synced' && (
+            <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800">
+              <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>QR verification link is live &amp; ready for parents to scan.</span>
+            </div>
+          )}
+          {syncState === 'error' && (
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span className="truncate font-semibold">{syncError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void syncVerificationRecord(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Retry
+              </button>
+            </div>
+          )}
+
           <div>
             <label
               htmlFor="wa-parent-phone"

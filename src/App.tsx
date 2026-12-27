@@ -98,6 +98,7 @@ import type {
 } from './types/school';
 import { AdminNoticesBanner } from './components/AdminNoticesBanner';
 import { computeClassResults } from './utils/calculations';
+import { publishVerifiedResult, publishVerifiedResultsBatch } from './utils/resultVerification';
 import {
   appendActivity,
   cacheAllStudentsMap,
@@ -1541,7 +1542,24 @@ export default function App() {
 
     if (canUseFirestore) {
       void saveStudentsBatch(activeClassId, changedSubset);
-      if (isOnline) markLastSyncedNow();
+      if (isOnline && activeClass) {
+        markLastSyncedNow();
+        const nextList = (studentsByClass[activeClassId] || [])
+          .map((s) => updatedMap.get(s.id) || s);
+        const computed = computeClassResults(
+          activeClass,
+          nextList,
+          schoolConfig.passingPercentage,
+          undefined,
+          gradingRules
+        );
+        const changedIds = new Set(changedSubset.map((s) => s.id));
+        void publishVerifiedResultsBatch(
+          schoolConfig,
+          activeClass,
+          computed.filter((r) => changedIds.has(r.student.id))
+        );
+      }
     } else {
       const q = enqueuePendingOp('saveStudents', {
         classId: activeClassId,
@@ -1689,7 +1707,29 @@ export default function App() {
         cacheStudentsForClass(classId, merged);
         return { ...prev, [classId]: merged };
       });
-      if (isOnline) markLastSyncedNow();
+      if (isOnline) {
+        markLastSyncedNow();
+        if (targetCls) {
+          const existingList = studentsByClass[classId] || [];
+          const byId = new Map(existingList.map((s) => [s.id, s]));
+          for (const row of saved) {
+            byId.set(row.id, row);
+          }
+          const computed = computeClassResults(
+            targetCls,
+            Array.from(byId.values()),
+            schoolConfig.passingPercentage,
+            undefined,
+            gradingRules
+          );
+          const savedIds = new Set(saved.map((r) => r.id));
+          void publishVerifiedResultsBatch(
+            schoolConfig,
+            targetCls,
+            computed.filter((r) => savedIds.has(r.student.id))
+          );
+        }
+      }
     } else {
       const stamp = Date.now().toString(36);
       const localRows: StudentRecord[] = items.map((entry, idx) => ({
@@ -1780,7 +1820,23 @@ export default function App() {
         cacheStudentsForClass(payload.classId, merged);
         return { ...prev, [payload.classId]: merged };
       });
-      if (isOnline) markLastSyncedNow();
+      if (isOnline) {
+        markLastSyncedNow();
+        const existingList = studentsByClass[payload.classId] || [];
+        const byId = new Map(existingList.map((s) => [s.id, s]));
+        byId.set(savedStudent.id, savedStudent);
+        const computed = computeClassResults(
+          updatedClass,
+          Array.from(byId.values()),
+          schoolConfig.passingPercentage,
+          undefined,
+          gradingRules
+        );
+        const targetRes = computed.find((r) => r.student.id === savedStudent.id);
+        if (targetRes) {
+          void publishVerifiedResult(schoolConfig, updatedClass, targetRes);
+        }
+      }
     } else {
       const stamp = Date.now().toString(36);
       savedStudent = {

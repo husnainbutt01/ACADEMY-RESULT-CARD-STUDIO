@@ -29,6 +29,7 @@ import {
   getVerificationCode,
   getVerificationUrl,
   publishVerifiedResult,
+  resolveVerificationPrincipalId,
 } from '../utils/resultVerification';
 import { buildUrduVoiceInputFromComputed } from '../utils/urduVoiceSummary';
 import { UrduVoiceButton } from './UrduVoiceButton';
@@ -123,7 +124,7 @@ export function SingleResultCardSheet({
   const classDisplay = `${schoolClass.name}${schoolClass.section ? ` (${schoolClass.section})` : ''}`;
   const att = report.attendanceLine;
   const verifyCode = getVerificationCode(
-    s.principalId || schoolClass.principalId || schoolConfig.principalId,
+    resolveVerificationPrincipalId(s.principalId, schoolClass.principalId, schoolConfig.principalId),
     schoolClass.id,
     s.id
   );
@@ -145,7 +146,7 @@ export function SingleResultCardSheet({
       .catch(() => {
         if (active) setQrDataUrl('');
       });
-    // Auto-sync authentic snapshot so scanning the printed card immediately verifies
+    // Quietly keep the printed card's QR record up to date in Firestore
     void publishVerifiedResult(schoolConfig, schoolClass, result);
     return () => {
       active = false;
