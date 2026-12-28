@@ -20,6 +20,10 @@ const STORAGE_KEYS = {
   pendingOps: 'ar_offline_pending_ops_v1',
   lastSyncedAt: 'ar_offline_last_synced_v1',
   ownerUid: 'ar_offline_owner_uid_v1',
+  unsyncedStudentIds: 'ar_offline_unsynced_students_v1',
+  unsyncedClassIds: 'ar_offline_unsynced_classes_v1',
+  activeClassId: 'ar_offline_active_class_id_v1',
+  selectedStudentId: 'ar_offline_selected_student_id_v1',
 };
 
 export const SCHOOL_CONFIG_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
@@ -372,6 +376,90 @@ export function clearOfflineCacheIfOwnerChanged(nextUid: string): boolean {
   }
   cacheOwnerUid(nextUid);
   return false;
+}
+
+export function loadLocalUnsyncedStudentIds(): Set<string> {
+  const arr = readJson<string[]>(STORAGE_KEYS.unsyncedStudentIds, []);
+  return new Set(Array.isArray(arr) ? arr.filter((id) => typeof id === 'string' && id) : []);
+}
+
+export function markLocalUnsyncedStudents(ids: string[]): void {
+  if (!ids || ids.length === 0) return;
+  const set = loadLocalUnsyncedStudentIds();
+  let changed = false;
+  for (const id of ids) {
+    if (id && !set.has(id)) {
+      set.add(id);
+      changed = true;
+    }
+  }
+  if (changed) writeJson(STORAGE_KEYS.unsyncedStudentIds, Array.from(set));
+}
+
+export function clearLocalUnsyncedStudents(ids: string[]): void {
+  if (!ids || ids.length === 0) return;
+  const set = loadLocalUnsyncedStudentIds();
+  let changed = false;
+  for (const id of ids) {
+    if (set.delete(id)) changed = true;
+  }
+  if (changed) writeJson(STORAGE_KEYS.unsyncedStudentIds, Array.from(set));
+}
+
+export function loadLocalUnsyncedClassIds(): Set<string> {
+  const arr = readJson<string[]>(STORAGE_KEYS.unsyncedClassIds, []);
+  return new Set(Array.isArray(arr) ? arr.filter((id) => typeof id === 'string' && id) : []);
+}
+
+export function markLocalUnsyncedClass(id: string): void {
+  if (!id) return;
+  const set = loadLocalUnsyncedClassIds();
+  if (!set.has(id)) {
+    set.add(id);
+    writeJson(STORAGE_KEYS.unsyncedClassIds, Array.from(set));
+  }
+}
+
+export function clearLocalUnsyncedClass(id: string): void {
+  if (!id) return;
+  const set = loadLocalUnsyncedClassIds();
+  if (set.delete(id)) {
+    writeJson(STORAGE_KEYS.unsyncedClassIds, Array.from(set));
+  }
+}
+
+export function saveActiveClassIdCache(classId: string): void {
+  try {
+    if (classId) localStorage.setItem(STORAGE_KEYS.activeClassId, classId);
+    else localStorage.removeItem(STORAGE_KEYS.activeClassId);
+  } catch {
+    // ignore
+  }
+}
+
+export function loadActiveClassIdCache(): string {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.activeClassId) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveSelectedStudentIdCache(studentId: string | null): void {
+  try {
+    if (studentId) localStorage.setItem(STORAGE_KEYS.selectedStudentId, studentId);
+    else localStorage.removeItem(STORAGE_KEYS.selectedStudentId);
+  } catch {
+    // ignore
+  }
+}
+
+export function loadSelectedStudentIdCache(): string | null {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.selectedStudentId) || null;
+  } catch {
+    return null;
+  }
 }
 
 export function clearOfflineCache(): void {

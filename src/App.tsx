@@ -116,10 +116,13 @@ import {
   cacheStudentsForClass,
   cacheTeacherInvites,
   clearActivities,
+  clearLocalUnsyncedClass,
+  clearLocalUnsyncedStudents,
   clearOfflineCache,
   clearOfflineCacheIfOwnerChanged,
   deleteCachedClass,
   enqueuePendingOp,
+  loadActiveClassIdCache,
   loadActivities,
   loadAllCachedStudentsMap,
   loadCachedClasses,
@@ -130,9 +133,16 @@ import {
   loadCachedTeacherInvites,
   loadLastSignedInUser,
   loadLastSyncedAt,
+  loadLocalUnsyncedClassIds,
+  loadLocalUnsyncedStudentIds,
   loadPendingOps,
+  loadSelectedStudentIdCache,
   markLastSyncedNow,
+  markLocalUnsyncedClass,
+  markLocalUnsyncedStudents,
+  saveActiveClassIdCache,
   savePendingOps,
+  saveSelectedStudentIdCache,
 } from './utils/offlineStore';
 
 import { sanitizeLogoUrl } from './utils/sanitize';
@@ -265,7 +275,7 @@ export default function App() {
   }));
   const [classes, setClasses] = useState<SchoolClass[]>([]);
   const [studentsByClass, setStudentsByClass] = useState<Record<string, StudentRecord[]>>({});
-  const [activeClassId, setActiveClassId] = useState<string>('');
+  const [activeClassId, setActiveClassId] = useState<string>(() => loadActiveClassIdCache());
   const [teacherInvites, setTeacherInvites] = useState<TeacherInvite[]>([]);
   const [staffUsers, setStaffUsers] = useState<StaffUser[]>([]);
   const [activities, setActivities] = useState<ActivityItem[]>([]);
@@ -298,7 +308,9 @@ export default function App() {
   const [principalInitialTab, setPrincipalInitialTab] = useState<'branding' | 'classes' | 'teachers'>(
     'teachers'
   );
-  const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
+  const [selectedStudentId, setSelectedStudentId] = useState<string | null>(() =>
+    loadSelectedStudentIdCache()
+  );
   const [exportingBulk, setExportingBulk] = useState(false);
   const [printState, setPrintState] = useState<{
     classId: string;
@@ -319,6 +331,15 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const printTimerRef = useRef<number | null>(null);
   const lastLoadedUidRef = useRef<string | null>(null);
+  const marksheetFlushRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    saveActiveClassIdCache(activeClassId);
+  }, [activeClassId]);
+
+  useEffect(() => {
+    saveSelectedStudentIdCache(selectedStudentId);
+  }, [selectedStudentId]);
 
   useEffect(() => {
     return () => {
@@ -561,29 +582,97 @@ export default function App() {
           }),
           fetchClassesForUser(user),
         ]);
-        const sortedClasses = sortSchoolClasses(clsList);
+        const cachedBefore = loadCachedClasses();
+        const unsyncedClassIds = loadLocalUnsyncedClassIds();
+        const serverClassIds = new Set(clsList.map((c) => c.id));
+        const mergedClasses = [...clsList];
+        for (const cachedCls of cachedBefore) {
+          if (
+            !serverClassIds.has(cachedCls.id) &&
+            (cachedCls.id.startsWith('class_local_') || unsyncedClassIds.has(cachedCls.id))
+          ) {
+            mergedClasses.push(cachedCls);
+          }
+        }
+        const sortedClasses = sortSchoolClasses(mergedClasses);
         setSchoolConfig(cfg);
         cacheSchoolConfig(cfg);
         setClasses(sortedClasses);
         cacheClasses(sortedClasses);
 
+        const cachedActiveId = loadActiveClassIdCache();
         const firstId = sortedClasses[0]?.id || '';
-        setActiveClassId((prev) => (sortedClasses.some((c) => c.id === prev) ? prev : firstId));
+        setActiveClassId((prev) => {
+          if (sortedClasses.some((c) => c.id === prev)) return prev;
+          if (cachedActiveId && sortedClasses.some((c) => c.id === cachedActiveId)) {
+            return cachedActiveId;
+          }
+          return firstId;
+        });
+
+        const unsyncedStudentIds = loadLocalUnsyncedStudentIds();
+        const pendingOps = loadPendingOps();
+        const pendingStudentsByClass = new Map<string, Map<string, StudentRecord>>();
+        for (const op of pendingOps) {
+          if (op.type === 'saveStudents') {
+            const p = op.payload as { classId: string; students: StudentRecord[] };
+            if (p.classId && Array.isArray(p.students)) {
+              const subMap = pendingStudentsByClass.get(p.classId) || new Map<string, StudentRecord>();
+              for (const ps of p.students) subMap.set(ps.id, ps);
+              pendingStudentsByClass.set(p.classId, subMap);
+            }
+          }
+        }
 
         // Pre-fetch students strictly scoped by principalId for each accessible class
         const studentEntries = await Promise.all(
           sortedClasses.map(async (cls) => {
+            const cachedList = loadCachedStudentsForClass(cls.id);
+            const cachedMap = new Map(cachedList.map((s) => [s.id, s]));
+            const pendingMap = pendingStudentsByClass.get(cls.id) || new Map<string, StudentRecord>();
             try {
               const list = await fetchStudents(cls.id, cls.principalId || tenantPrincipalId);
-              return [cls.id, list] as const;
+              const srvIds = new Set(list.map((s) => s.id));
+              const merged = list.map((srv) => {
+                if (pendingMap.has(srv.id)) return pendingMap.get(srv.id)!;
+                if (unsyncedStudentIds.has(srv.id) && cachedMap.has(srv.id)) return cachedMap.get(srv.id)!;
+                return srv;
+              });
+              for (const localStu of cachedList) {
+                if (
+                  !srvIds.has(localStu.id) &&
+                  (localStu.id.startsWith('stu_local_') ||
+                    localStu.id.startsWith('local_') ||
+                    pendingMap.has(localStu.id) ||
+                    unsyncedStudentIds.has(localStu.id))
+                ) {
+                  merged.push(localStu);
+                }
+              }
+              merged.sort((a, b) => a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true }));
+              return [cls.id, merged] as const;
             } catch {
-              return [cls.id, loadCachedStudentsForClass(cls.id)] as const;
+              return [cls.id, cachedList] as const;
             }
           })
         );
+        const cachedAllMap = loadAllCachedStudentsMap();
         const map: Record<string, StudentRecord[]> = {};
         for (const [cid, list] of studentEntries) {
           map[cid] = list;
+        }
+        // Preserve any unsynced cached students in classes not yet in sortedClasses
+        for (const [cid, list] of Object.entries(cachedAllMap)) {
+          if (!map[cid] && Array.isArray(list) && list.length > 0) {
+            const keep = list.filter(
+              (s) =>
+                s.id.startsWith('stu_local_') ||
+                s.id.startsWith('local_') ||
+                unsyncedStudentIds.has(s.id) ||
+                Boolean(pendingStudentsByClass.get(cid)?.has(s.id))
+            );
+            if (keep.length > 0) map[cid] = keep;
+          }
         }
         setStudentsByClass(map);
         cacheAllStudentsMap(map);
@@ -857,12 +946,34 @@ export default function App() {
     const unsubClasses = subscribeClassesForUser(
       staffUser,
       (clsList) => {
-        const sorted = sortSchoolClasses(clsList);
-        setClasses(sorted);
-        cacheClasses(sorted);
-        setActiveClassId((prev) =>
-          sorted.some((c) => c.id === prev) ? prev : sorted[0]?.id || ''
-        );
+        const unsyncedClassIds = loadLocalUnsyncedClassIds();
+        const serverClassIds = new Set(clsList.map((c) => c.id));
+        const cachedClasses = loadCachedClasses();
+        setClasses((prev) => {
+          const mergedMap = new Map<string, SchoolClass>();
+          for (const cls of clsList) {
+            mergedMap.set(cls.id, cls);
+          }
+          for (const localCls of [...prev, ...cachedClasses]) {
+            if (
+              !serverClassIds.has(localCls.id) &&
+              (localCls.id.startsWith('class_local_') || unsyncedClassIds.has(localCls.id))
+            ) {
+              mergedMap.set(localCls.id, localCls);
+            }
+          }
+          const sorted = sortSchoolClasses(Array.from(mergedMap.values()));
+          cacheClasses(sorted);
+          const cachedActiveId = loadActiveClassIdCache();
+          setActiveClassId((prevId) => {
+            if (sorted.some((c) => c.id === prevId)) return prevId;
+            if (cachedActiveId && sorted.some((c) => c.id === cachedActiveId)) {
+              return cachedActiveId;
+            }
+            return sorted[0]?.id || '';
+          });
+          return sorted;
+        });
       }
     );
 
@@ -927,13 +1038,26 @@ export default function App() {
               }
             }
           }
-          const serverIds = new Set(list.map((s) => s.id));
-          const merged = list.map((srv) => pendingStudentsById.get(srv.id) || srv);
+          const unsyncedIds = loadLocalUnsyncedStudentIds();
           const prevList = prev[classId] || [];
-          for (const localStu of prevList) {
+          const cachedList = loadCachedStudentsForClass(classId);
+          const localById = new Map<string, StudentRecord>();
+          for (const item of cachedList) localById.set(item.id, item);
+          for (const item of prevList) localById.set(item.id, item);
+
+          const serverIds = new Set(list.map((s) => s.id));
+          const merged = list.map((srv) => {
+            if (pendingStudentsById.has(srv.id)) return pendingStudentsById.get(srv.id)!;
+            if (unsyncedIds.has(srv.id) && localById.has(srv.id)) return localById.get(srv.id)!;
+            return srv;
+          });
+          for (const localStu of localById.values()) {
             if (
               !serverIds.has(localStu.id) &&
-              (localStu.id.startsWith('stu_local_') || pendingStudentsById.has(localStu.id))
+              (localStu.id.startsWith('stu_local_') ||
+                localStu.id.startsWith('local_') ||
+                pendingStudentsById.has(localStu.id) ||
+                unsyncedIds.has(localStu.id))
             ) {
               merged.push(localStu);
             }
@@ -957,14 +1081,19 @@ export default function App() {
     subscribedClassesKey,
   ]);
 
-  // Ensure selected student stays valid when active class changes
+  // Ensure selected student stays valid when active class or student list changes
   useEffect(() => {
     if (!activeClassId) {
       setSelectedStudentId(null);
       return;
     }
     const list = studentsByClass[activeClassId] || [];
-    setSelectedStudentId((prev) => (list.some((s) => s.id === prev) ? prev : list[0]?.id || null));
+    const cachedSelected = loadSelectedStudentIdCache();
+    setSelectedStudentId((prev) => {
+      if (prev && list.some((s) => s.id === prev)) return prev;
+      if (cachedSelected && list.some((s) => s.id === cachedSelected)) return cachedSelected;
+      return list[0]?.id || null;
+    });
   }, [activeClassId, studentsByClass]);
 
   const activeClass = useMemo(
@@ -1156,15 +1285,17 @@ export default function App() {
     }
     if (canUseFirestore) {
       const created = await createClass(cls, staffUser.uid);
+      markLocalUnsyncedClass(created.id);
       const next = sortSchoolClasses([...classes, created]);
       setClasses(next);
       cacheClasses(next);
       setStudentsByClass((prev) => {
-        const updated = { ...prev, [created.id]: [] };
+        const updated = { ...prev, [created.id]: prev[created.id] || [] };
         cacheAllStudentsMap(updated);
         return updated;
       });
       setActiveClassId(created.id);
+      saveActiveClassIdCache(created.id);
       if (isOnline) markLastSyncedNow();
       logAction(
         'class',
@@ -1181,6 +1312,7 @@ export default function App() {
         id: localId,
         classKey: localId,
       };
+      markLocalUnsyncedClass(localId);
       const next = sortSchoolClasses([...classes, localClass]);
       setClasses(next);
       cacheClasses(next);
@@ -1190,6 +1322,7 @@ export default function App() {
         return updated;
       });
       setActiveClassId(localId);
+      saveActiveClassIdCache(localId);
       logAction(
         'class',
         'Created Class Offline',
@@ -1273,6 +1406,7 @@ export default function App() {
     if (!assertPrincipalAccess('class delete') || !staffUser) return;
     const targetCls = classes.find((c) => c.id === classId);
     const remaining = classes.filter((c) => c.id !== classId);
+    clearLocalUnsyncedClass(classId);
     setClasses(remaining);
     deleteCachedClass(classId);
     setStudentsByClass((prev) => {
@@ -1479,6 +1613,9 @@ export default function App() {
       classId: activeClassId,
     };
 
+    markLocalUnsyncedStudents([localStu.id]);
+    setSelectedStudentId(localStu.id);
+    saveSelectedStudentIdCache(localStu.id);
     setStudentsByClass((prev) => {
       const existing = prev[activeClassId] || [];
       const byId = new Map(existing.map((s) => [s.id, s]));
@@ -1497,12 +1634,13 @@ export default function App() {
           [{ preassignedId: localStu.id, student: studentData }],
           tenantPrincipalId
         );
+        clearLocalUnsyncedStudents([localStu.id]);
         if (isOnline) markLastSyncedNow();
       } catch (err) {
         console.warn('[AddStudent] Cloud sync pending:', err);
         const q = enqueuePendingOp('saveStudents', { classId: activeClassId, students: [localStu] });
         setPendingCount(q.length);
-        showToast('Saved locally; Cloud QR sync pending');
+        showToast('Saved locally; Cloud sync pending');
       }
     } else {
       const q = enqueuePendingOp('addStudent', { classId: activeClassId, student: studentData });
@@ -1592,6 +1730,8 @@ export default function App() {
 
     if (changedSubset.length === 0) return;
 
+    const changedIds = changedSubset.map((s) => s.id);
+    markLocalUnsyncedStudents(changedIds);
     const updatedMap = new Map(changedSubset.map((s) => [s.id, s]));
     setStudentsByClass((prev) => {
       const nextList = (prev[activeClassId] || [])
@@ -1600,15 +1740,30 @@ export default function App() {
       cacheStudentsForClass(activeClassId, nextList);
       return { ...prev, [activeClassId]: nextList };
     });
+    setSelectedStudentId((prevSel) =>
+      prevSel && updatedMap.has(prevSel) ? prevSel : prevSel || changedSubset[0]?.id || null
+    );
 
+    const targetClassForSave = activeClassId;
     if (canUseFirestore) {
-      void saveStudentsBatch(activeClassId, changedSubset);
-      if (isOnline && activeClass) {
-        markLastSyncedNow();
-      }
+      void saveStudentsBatch(targetClassForSave, changedSubset)
+        .then(() => {
+          clearLocalUnsyncedStudents(changedIds);
+          if (isOnline && activeClass) {
+            markLastSyncedNow();
+          }
+        })
+        .catch((err) => {
+          console.warn('[SaveStudents] Cloud sync failed; queued offline:', err);
+          enqueuePendingOp('saveStudents', {
+            classId: targetClassForSave,
+            students: changedSubset,
+          });
+          setPendingCount(loadPendingOps().length);
+        });
     } else {
       enqueuePendingOp('saveStudents', {
-        classId: activeClassId,
+        classId: targetClassForSave,
         students: changedSubset,
       });
       setPendingCount(loadPendingOps().length);
@@ -1756,6 +1911,7 @@ export default function App() {
     const mergedList = Array.from(mergedById.values()).sort((a, b) =>
       a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
     );
+    markLocalUnsyncedStudents(localRows.map((r) => r.id));
     cacheStudentsForClass(classId, mergedList);
     setStudentsByClass((prev) => {
       const current = prev[classId] || [];
@@ -1782,6 +1938,7 @@ export default function App() {
           })),
           tenantPrincipalId
         );
+        clearLocalUnsyncedStudents(localRows.map((r) => r.id));
         if (isOnline && targetCls) {
           markLastSyncedNow();
         }
@@ -1853,6 +2010,7 @@ export default function App() {
       classId: payload.classId,
     };
 
+    markLocalUnsyncedStudents([savedStudent.id]);
     const existingListSnapshot = studentsByClass[payload.classId] || [];
     const mergedMap = new Map(existingListSnapshot.map((s) => [s.id, s]));
     mergedMap.set(savedStudent.id, savedStudent);
@@ -1889,6 +2047,7 @@ export default function App() {
           ],
           tenantPrincipalId
         );
+        clearLocalUnsyncedStudents([savedStudent.id]);
         if (isOnline) {
           markLastSyncedNow();
         }
@@ -2003,6 +2162,7 @@ export default function App() {
   const handleDeleteStudent = async (studentId: string) => {
     if (!activeClassId || !assertCanMutateClass(activeClassId)) return;
     const stu = (studentsByClass[activeClassId] || []).find((s) => s.id === studentId);
+    clearLocalUnsyncedStudents([studentId]);
     setStudentsByClass((prev) => {
       const nextList = (prev[activeClassId] || []).filter((s) => s.id !== studentId);
       cacheStudentsForClass(activeClassId, nextList);
@@ -2670,7 +2830,10 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveTab('cards')}
+                  onClick={() => {
+                    marksheetFlushRef.current?.();
+                    setActiveTab('cards');
+                  }}
                   className={`px-3.5 py-1.5 rounded-lg transition-all ${
                     activeTab === 'cards'
                       ? 'bg-white text-[#3d5af1] shadow-sm'
@@ -2681,7 +2844,10 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveTab('analytics')}
+                  onClick={() => {
+                    marksheetFlushRef.current?.();
+                    setActiveTab('analytics');
+                  }}
                   className={`px-3.5 py-1.5 rounded-lg transition-all ${
                     activeTab === 'analytics'
                       ? 'bg-white text-[#3d5af1] shadow-sm'
@@ -3057,6 +3223,9 @@ export default function App() {
                   onOpenCertificate={(sid) =>
                     setCertificateTarget({ classId: activeClass.id, studentId: sid })
                   }
+                  onRegisterFlush={(fn) => {
+                    marksheetFlushRef.current = fn;
+                  }}
                 />
               </ErrorBoundary>
             )}
@@ -3065,14 +3234,17 @@ export default function App() {
               <ErrorBoundary
                 variant="section"
                 sectionTitle="Result Card Preview"
-                resetKeys={[activeTab, activeClass.id, selectedStudentId]}
+                resetKeys={[activeTab, activeClass.id]}
               >
                 <ResultCardPreview
                   schoolConfig={schoolConfig}
                   schoolClass={activeClass}
                   students={students}
                   selectedStudentId={selectedStudentId}
-                  onSelectStudentId={setSelectedStudentId}
+                  onSelectStudentId={(sid) => {
+                    setSelectedStudentId(sid);
+                    saveSelectedStudentIdCache(sid);
+                  }}
                   isPrincipal={isPrincipal}
                   onSaveSchoolConfig={handleSaveSchoolConfig}
                   onOpenCertificate={(sid) =>

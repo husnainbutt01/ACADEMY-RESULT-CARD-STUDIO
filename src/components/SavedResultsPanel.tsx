@@ -25,8 +25,10 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { DEFAULT_ACADEMY_SUBJECTS } from '../firebase';
 import type { ComputedStudentResult, SchoolClass, SchoolConfig, StudentRecord } from '../types/school';
 import { computeClassResults, getFailStatusLabel } from '../utils/calculations';
+import { loadCachedClasses } from '../utils/offlineStore';
 import {
   countPendingVerificationEntries,
   publishVerifiedResultsAllClasses,
@@ -125,8 +127,37 @@ export function SavedResultsPanel({
   const failStatusText = getFailStatusLabel(schoolConfig.failStatusLabel);
   const failTitleLabel = `${failStatusText.charAt(0)}${failStatusText.slice(1).toLowerCase()}`;
 
+  const effectiveClasses = useMemo(() => {
+    const byId = new Map<string, SchoolClass>();
+    for (const cls of classes) {
+      byId.set(cls.id, cls);
+    }
+    const cachedById = new Map(loadCachedClasses().map((c) => [c.id, c]));
+    for (const [cid, list] of Object.entries(studentsByClass)) {
+      if (!Array.isArray(list) || list.length === 0 || byId.has(cid)) continue;
+      const cachedMatch = cachedById.get(cid);
+      if (cachedMatch) {
+        byId.set(cid, cachedMatch);
+      } else {
+        const sampleStu = list[0];
+        byId.set(cid, {
+          id: cid,
+          principalId: sampleStu?.principalId || schoolConfig.principalId,
+          classKey: cid,
+          name: 'Saved Class',
+          section: '',
+          examTitle: 'Result',
+          passingPercentage: schoolConfig.passingPercentage || 33,
+          resultsLocked: false,
+          subjects: DEFAULT_ACADEMY_SUBJECTS.map((s) => ({ ...s })),
+        });
+      }
+    }
+    return Array.from(byId.values());
+  }, [classes, studentsByClass, schoolConfig.principalId, schoolConfig.passingPercentage]);
+
   const classSummaries = useMemo(() => {
-    return classes.map((cls) => {
+    return effectiveClasses.map((cls) => {
       const list = studentsByClass[cls.id] || [];
       const computed = computeClassResults(cls, list, schoolConfig.passingPercentage, undefined, {
         failStatusLabel: schoolConfig.failStatusLabel,
@@ -146,7 +177,7 @@ export function SavedResultsPanel({
       };
     });
   }, [
-    classes,
+    effectiveClasses,
     studentsByClass,
     schoolConfig.passingPercentage,
     schoolConfig.failStatusLabel,
@@ -292,7 +323,7 @@ export function SavedResultsPanel({
   };
 
   const canDeleteAll = Boolean(
-    isPrincipal && onDeleteAllResults && (classes.length > 0 || totalStudents > 0)
+    isPrincipal && onDeleteAllResults && (effectiveClasses.length > 0 || totalStudents > 0)
   );
 
   const openDeleteAllModal = () => {
@@ -331,24 +362,24 @@ export function SavedResultsPanel({
     }
   };
 
-  const canMoveResults = Boolean(isPrincipal && onMoveStudents && classes.length > 0);
+  const canMoveResults = Boolean(isPrincipal && onMoveStudents && effectiveClasses.length > 0);
   const moveSourceStudents = useMemo(
     () => (moveSourceClassId ? studentsByClass[moveSourceClassId] || [] : []),
     [moveSourceClassId, studentsByClass]
   );
   const moveTargetOptions = useMemo(
-    () => classes.filter((c) => c.id !== moveSourceClassId),
-    [classes, moveSourceClassId]
+    () => effectiveClasses.filter((c) => c.id !== moveSourceClassId),
+    [effectiveClasses, moveSourceClassId]
   );
 
   const openMoveModal = (preferredSourceId?: string) => {
     const initialSource =
       preferredSourceId ||
       (classFilter !== 'all' ? classFilter : '') ||
-      classes.find((c) => (studentsByClass[c.id]?.length || 0) > 0)?.id ||
-      classes[0]?.id ||
+      effectiveClasses.find((c) => (studentsByClass[c.id]?.length || 0) > 0)?.id ||
+      effectiveClasses[0]?.id ||
       '';
-    const initialTarget = classes.find((c) => c.id !== initialSource)?.id || '';
+    const initialTarget = effectiveClasses.find((c) => c.id !== initialSource)?.id || '';
     const initialStudents = initialSource ? studentsByClass[initialSource] || [] : [];
 
     setMoveSourceClassId(initialSource);
@@ -371,7 +402,7 @@ export function SavedResultsPanel({
     const nextStudents = nextSourceId ? studentsByClass[nextSourceId] || [] : [];
     setMoveSelectedIds(nextStudents.map((s) => s.id));
     if (moveTargetClassId === nextSourceId) {
-      setMoveTargetClassId(classes.find((c) => c.id !== nextSourceId)?.id || '');
+      setMoveTargetClassId(effectiveClasses.find((c) => c.id !== nextSourceId)?.id || '');
     }
     setMoveError(null);
   };
@@ -684,7 +715,7 @@ export function SavedResultsPanel({
           );
         })}
 
-        {classes.length === 0 && (
+        {effectiveClasses.length === 0 && (
           <div className="md:col-span-2 lg:col-span-3 bg-white border border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-500">
             Abhi koi class ya result saved nahi hai.
           </div>
@@ -724,7 +755,7 @@ export function SavedResultsPanel({
               className="px-3 py-2 text-xs font-medium text-slate-900 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:border-[#3d5af1]"
             >
               <option value="all">All Classes</option>
-              {classes.map((cls) => (
+              {effectiveClasses.map((cls) => (
                 <option key={cls.id} value={cls.id}>
                   Class {cls.name} {cls.section ? `(${cls.section})` : ''}
                 </option>

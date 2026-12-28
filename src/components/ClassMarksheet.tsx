@@ -72,6 +72,7 @@ interface ClassMarksheetProps {
   onInstantPrintStudent: (studentId: string) => void;
   onInstantPrintAll: () => void;
   onOpenCertificate?: (studentId: string) => void;
+  onRegisterFlush?: (flushFn: (() => void) | null) => void;
 }
 
 const REMARK_PRESETS = [
@@ -101,6 +102,7 @@ export function ClassMarksheet({
   onInstantPrintStudent,
   onInstantPrintAll,
   onOpenCertificate,
+  onRegisterFlush,
 }: ClassMarksheetProps) {
   const [draftStudents, setDraftStudents] = useState<StudentRecord[]>(students);
   const [draftSubjects, setDraftSubjects] = useState<SubjectConfig[]>(schoolClass.subjects);
@@ -154,39 +156,100 @@ export function ClassMarksheet({
   const [adding, setAdding] = useState(false);
 
   const debounceTimerRef = useRef<number | null>(null);
+  const draftPersistTimerRef = useRef<number | null>(null);
+  const saveMessageTimerRef = useRef<number | null>(null);
   const draftStorageKey = `rc_draft_${schoolClass.id}`;
+  const prevDraftKeyRef = useRef<string>(draftStorageKey);
+
+  const draftStudentsRef = useRef<StudentRecord[]>(draftStudents);
+  const dirtyIdsRef = useRef<Set<string>>(dirtyIds);
+  const draftSubjectsRef = useRef<SubjectConfig[]>(draftSubjects);
+  const subjectsDirtyRef = useRef<boolean>(subjectsDirty);
+  const draftRoundsRef = useRef<RoundConfig[]>(draftRounds);
+  const roundsDirtyRef = useRef<boolean>(roundsDirty);
+  const isLockedRef = useRef<boolean>(isLocked);
+  isLockedRef.current = isLocked;
+
+  const setDirtyIdsSynced = useCallback((nextSet: Set<string>) => {
+    dirtyIdsRef.current = nextSet;
+    setDirtyIds(nextSet);
+  }, []);
 
   useEffect(() => {
+    draftSubjectsRef.current = schoolClass.subjects;
     setDraftSubjects(schoolClass.subjects);
     const nextRounds = getClassRounds(schoolClass);
+    draftRoundsRef.current = nextRounds;
     setDraftRounds(nextRounds);
     setActiveRoundId((prev) =>
       nextRounds.some((r) => r.id === prev) ? prev : nextRounds[0].id
     );
+    subjectsDirtyRef.current = false;
     setSubjectsDirty(false);
+    roundsDirtyRef.current = false;
     setRoundsDirty(false);
   }, [schoolClass.id, schoolClass.subjects, schoolClass.rounds]);
 
-  // Sync incoming Firestore students + restore any unsaved local draft
+  // Sync incoming Firestore students while preserving active in-memory/local dirty edits
   useEffect(() => {
+    const classChanged = prevDraftKeyRef.current !== draftStorageKey;
+    prevDraftKeyRef.current = draftStorageKey;
+
+    let parsedStorage: Record<string, StudentRecord> = {};
     try {
       const savedRaw = localStorage.getItem(draftStorageKey);
       if (savedRaw) {
-        const parsed = JSON.parse(savedRaw) as Record<string, StudentRecord>;
-        const merged = students.map((s) => (parsed[s.id] ? { ...s, ...parsed[s.id] } : s));
-        const restoredIds = new Set(
-          Object.keys(parsed).filter((id) => students.some((s) => s.id === id))
-        );
-        setDraftStudents(merged);
-        setDirtyIds(restoredIds);
-        return;
+        parsedStorage = JSON.parse(savedRaw) as Record<string, StudentRecord>;
       }
     } catch {
-      // Ignore malformed localStorage draft
+      parsedStorage = {};
     }
-    setDraftStudents(students);
-    setDirtyIds(new Set());
-  }, [students, draftStorageKey]);
+
+    if (classChanged) {
+      const restoredIds = new Set(
+        Object.keys(parsedStorage).filter((id) => students.some((s) => s.id === id))
+      );
+      const merged = students.map((s) =>
+        parsedStorage[s.id] ? { ...s, ...parsedStorage[s.id] } : s
+      );
+      draftStudentsRef.current = merged;
+      setDraftStudents(merged);
+      setDirtyIdsSynced(restoredIds);
+      return;
+    }
+
+    const activeDirty = dirtyIdsRef.current;
+    const currentDraftMap = new Map(draftStudentsRef.current.map((s) => [s.id, s]));
+    const nextDirty = new Set<string>();
+    const merged = students.map((s) => {
+      if (activeDirty.has(s.id) && currentDraftMap.has(s.id)) {
+        nextDirty.add(s.id);
+        return currentDraftMap.get(s.id)!;
+      }
+      if (parsedStorage[s.id]) {
+        nextDirty.add(s.id);
+        return { ...s, ...parsedStorage[s.id] };
+      }
+      return s;
+    });
+
+    const isSameLength = merged.length === draftStudentsRef.current.length;
+    const isSameContent =
+      isSameLength &&
+      merged.every((item, idx) => item === draftStudentsRef.current[idx] || JSON.stringify(item) === JSON.stringify(draftStudentsRef.current[idx]));
+
+    if (!isSameContent) {
+      draftStudentsRef.current = merged;
+      setDraftStudents(merged);
+    }
+
+    const dirtyChanged =
+      nextDirty.size !== activeDirty.size ||
+      Array.from(nextDirty).some((id) => !activeDirty.has(id));
+    if (dirtyChanged) {
+      setDirtyIdsSynced(nextDirty);
+    }
+  }, [students, draftStorageKey, setDirtyIdsSynced]);
 
   const effectiveClass: SchoolClass = useMemo(
     () => ({ ...schoolClass, subjects: draftSubjects, rounds: draftRounds }),
@@ -336,82 +399,182 @@ export function ClassMarksheet({
     return override !== undefined ? override : sub.maxMarks;
   };
 
-  const persistLocalDraft = (updatedList: StudentRecord[], nextDirty: Set<string>) => {
-    try {
-      if (nextDirty.size === 0) {
-        localStorage.removeItem(draftStorageKey);
+  const persistLocalDraft = useCallback(
+    (updatedList: StudentRecord[], nextDirty: Set<string>, storageKey = draftStorageKey) => {
+      try {
+        if (nextDirty.size === 0) {
+          localStorage.removeItem(storageKey);
+          return;
+        }
+        const map: Record<string, StudentRecord> = {};
+        updatedList.forEach((s) => {
+          if (nextDirty.has(s.id)) map[s.id] = s;
+        });
+        localStorage.setItem(storageKey, JSON.stringify(map));
+      } catch {
+        // Ignore storage quota errors
+      }
+    },
+    [draftStorageKey]
+  );
+
+  const scheduleDraftPersist = useCallback(
+    (updatedList: StudentRecord[], nextDirty: Set<string>) => {
+      if (draftPersistTimerRef.current) {
+        window.clearTimeout(draftPersistTimerRef.current);
+      }
+      draftPersistTimerRef.current = window.setTimeout(() => {
+        draftPersistTimerRef.current = null;
+        persistLocalDraft(updatedList, nextDirty);
+      }, 500);
+    },
+    [persistLocalDraft]
+  );
+
+  const commitDirtyChanges = useCallback(
+    async (
+      targetList: StudentRecord[] = draftStudentsRef.current,
+      targetDirty: Set<string> = dirtyIdsRef.current,
+      targetSubjects: SubjectConfig[] = draftSubjectsRef.current,
+      isSubsDirty: boolean = subjectsDirtyRef.current,
+      targetRounds: RoundConfig[] = draftRoundsRef.current,
+      isRoundsDirty: boolean = roundsDirtyRef.current
+    ) => {
+      if (isLockedRef.current || (targetDirty.size === 0 && !isSubsDirty && !isRoundsDirty)) {
         return;
       }
-      const map: Record<string, StudentRecord> = {};
-      updatedList.forEach((s) => {
-        if (nextDirty.has(s.id)) map[s.id] = s;
-      });
-      localStorage.setItem(draftStorageKey, JSON.stringify(map));
-    } catch {
-      // Ignore storage quota errors
-    }
-  };
+      if (debounceTimerRef.current) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      if (draftPersistTimerRef.current) {
+        window.clearTimeout(draftPersistTimerRef.current);
+        draftPersistTimerRef.current = null;
+      }
 
-  const commitDirtyChanges = async (
-    targetList: StudentRecord[] = draftStudents,
-    targetDirty: Set<string> = dirtyIds,
-    targetSubjects: SubjectConfig[] = draftSubjects,
-    isSubsDirty: boolean = subjectsDirty,
-    targetRounds: RoundConfig[] = draftRounds,
-    isRoundsDirty: boolean = roundsDirty
-  ) => {
-    if (isLocked || (targetDirty.size === 0 && !isSubsDirty && !isRoundsDirty)) return;
-    setSaving(true);
-    try {
-      if (isSubsDirty) {
-        await onUpdateSubjects(targetSubjects);
-        setSubjectsDirty(false);
-      }
-      if (isRoundsDirty) {
-        await onUpdateRounds(targetRounds);
-        setRoundsDirty(false);
-      }
-      const toSave = targetList.filter((s) => targetDirty.has(s.id));
-      if (toSave.length > 0) {
-        await onSaveStudents(toSave);
-        setDirtyIds(new Set());
-        localStorage.removeItem(draftStorageKey);
-      }
-      setSaveMessage('All changes saved');
-      setTimeout(() => setSaveMessage(null), 2500);
-    } finally {
-      setSaving(false);
-    }
-  };
+      setSaving(true);
+      try {
+        if (isSubsDirty) {
+          await onUpdateSubjects(targetSubjects);
+          subjectsDirtyRef.current = false;
+          setSubjectsDirty(false);
+        }
+        if (isRoundsDirty) {
+          await onUpdateRounds(targetRounds);
+          roundsDirtyRef.current = false;
+          setRoundsDirty(false);
+        }
+        const toSave = targetList.filter((s) => targetDirty.has(s.id));
+        if (toSave.length > 0) {
+          const savedVersions = new Map(toSave.map((s) => [s.id, s]));
+          await onSaveStudents(toSave);
 
-  const scheduleAutoSave = (
-    updatedList: StudentRecord[],
-    nextDirty: Set<string>,
-    nextSubjects: SubjectConfig[] = draftSubjects,
-    nextSubsDirty: boolean = subjectsDirty,
-    nextRounds: RoundConfig[] = draftRounds,
-    nextRoundsDirty: boolean = roundsDirty
-  ) => {
+          // Keep any student ID whose draft ref changed again while the async save ran
+          const currentMap = new Map(draftStudentsRef.current.map((s) => [s.id, s]));
+          const remainingDirty = new Set<string>();
+          for (const id of dirtyIdsRef.current) {
+            if (!savedVersions.has(id) || currentMap.get(id) !== savedVersions.get(id)) {
+              remainingDirty.add(id);
+            }
+          }
+          setDirtyIdsSynced(remainingDirty);
+          persistLocalDraft(draftStudentsRef.current, remainingDirty);
+        }
+        setSaveMessage('Saved ✓');
+        if (saveMessageTimerRef.current) window.clearTimeout(saveMessageTimerRef.current);
+        saveMessageTimerRef.current = window.setTimeout(() => {
+          setSaveMessage(null);
+          saveMessageTimerRef.current = null;
+        }, 2000);
+      } finally {
+        setSaving(false);
+      }
+    },
+    [onSaveStudents, onUpdateRounds, onUpdateSubjects, persistLocalDraft, setDirtyIdsSynced]
+  );
+
+  const scheduleAutoSave = useCallback(
+    (
+      updatedList: StudentRecord[],
+      nextDirty: Set<string>,
+      nextSubjects: SubjectConfig[] = draftSubjectsRef.current,
+      nextSubsDirty: boolean = subjectsDirtyRef.current,
+      nextRounds: RoundConfig[] = draftRoundsRef.current,
+      nextRoundsDirty: boolean = roundsDirtyRef.current
+    ) => {
+      if (debounceTimerRef.current) {
+        window.clearTimeout(debounceTimerRef.current);
+      }
+      debounceTimerRef.current = window.setTimeout(() => {
+        debounceTimerRef.current = null;
+        void commitDirtyChanges(
+          updatedList,
+          nextDirty,
+          nextSubjects,
+          nextSubsDirty,
+          nextRounds,
+          nextRoundsDirty
+        );
+      }, 1500);
+    },
+    [commitDirtyChanges]
+  );
+
+  const flushLatestDirtySync = useCallback(() => {
+    if (isLockedRef.current) return;
+    const latestList = draftStudentsRef.current;
+    const latestDirty = dirtyIdsRef.current;
+    const latestSubjects = draftSubjectsRef.current;
+    const latestSubsDirty = subjectsDirtyRef.current;
+    const latestRounds = draftRoundsRef.current;
+    const latestRoundsDirty = roundsDirtyRef.current;
+
+    if (latestDirty.size === 0 && !latestSubsDirty && !latestRoundsDirty) return;
+
     if (debounceTimerRef.current) {
       window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
     }
-    debounceTimerRef.current = window.setTimeout(() => {
-      commitDirtyChanges(
-        updatedList,
-        nextDirty,
-        nextSubjects,
-        nextSubsDirty,
-        nextRounds,
-        nextRoundsDirty
-      );
-    }, 1500);
-  };
+    if (draftPersistTimerRef.current) {
+      window.clearTimeout(draftPersistTimerRef.current);
+      draftPersistTimerRef.current = null;
+    }
+
+    if (latestSubsDirty) {
+      subjectsDirtyRef.current = false;
+      void onUpdateSubjects(latestSubjects);
+    }
+    if (latestRoundsDirty) {
+      roundsDirtyRef.current = false;
+      void onUpdateRounds(latestRounds);
+    }
+    const toSave = latestList.filter((s) => latestDirty.has(s.id));
+    if (toSave.length > 0) {
+      dirtyIdsRef.current = new Set();
+      try {
+        localStorage.removeItem(draftStorageKey);
+      } catch {
+        // ignore
+      }
+      void onSaveStudents(toSave);
+    }
+  }, [draftStorageKey, onSaveStudents, onUpdateRounds, onUpdateSubjects]);
+
+  useEffect(() => {
+    onRegisterFlush?.(flushLatestDirtySync);
+    return () => {
+      onRegisterFlush?.(null);
+    };
+  }, [flushLatestDirtySync, onRegisterFlush]);
 
   useEffect(() => {
     return () => {
       if (debounceTimerRef.current) window.clearTimeout(debounceTimerRef.current);
+      if (draftPersistTimerRef.current) window.clearTimeout(draftPersistTimerRef.current);
+      if (saveMessageTimerRef.current) window.clearTimeout(saveMessageTimerRef.current);
+      flushLatestDirtySync();
     };
-  }, []);
+  }, [flushLatestDirtySync]);
 
   const handleSubjectMaxMarksChange = (subjectId: string, rawVal: string) => {
     if (isLocked) return;
@@ -430,21 +593,25 @@ export function ClassMarksheet({
         },
       };
     });
+    draftRoundsRef.current = nextRounds;
     setDraftRounds(nextRounds);
+    roundsDirtyRef.current = true;
     setRoundsDirty(true);
 
-    let nextSubjects = draftSubjects;
-    let nextSubsDirty = subjectsDirty;
+    let nextSubjects = draftSubjectsRef.current;
+    let nextSubsDirty = subjectsDirtyRef.current;
     if (activeRound.id === firstRoundId) {
-      nextSubjects = draftSubjects.map((sub) =>
+      nextSubjects = draftSubjectsRef.current.map((sub) =>
         sub.id === subjectId ? { ...sub, maxMarks, passMarks: nextPass } : sub
       );
+      draftSubjectsRef.current = nextSubjects;
       setDraftSubjects(nextSubjects);
+      subjectsDirtyRef.current = true;
       setSubjectsDirty(true);
       nextSubsDirty = true;
     }
 
-    scheduleAutoSave(draftStudents, dirtyIds, nextSubjects, nextSubsDirty, nextRounds, true);
+    scheduleAutoSave(draftStudentsRef.current, dirtyIdsRef.current, nextSubjects, nextSubsDirty, nextRounds, true);
   };
 
   const handleAddRoundSubmit = async () => {
@@ -458,8 +625,10 @@ export function ClassMarksheet({
         month: newRoundMonth.trim() || 'August',
       };
       const nextRounds = [...draftRounds, newRound];
+      draftRoundsRef.current = nextRounds;
       setDraftRounds(nextRounds);
       await onUpdateRounds(nextRounds);
+      roundsDirtyRef.current = false;
       setRoundsDirty(false);
       setActiveRoundId(newRound.id);
       setNewRoundLabel('');
@@ -472,12 +641,14 @@ export function ClassMarksheet({
 
   const handleChangeActiveRoundMonth = async (month: string) => {
     if (isLocked) return;
-    const nextRounds = draftRounds.map((r) =>
+    const nextRounds = draftRoundsRef.current.map((r) =>
       r.id === activeRound.id ? { ...r, month } : r
     );
+    draftRoundsRef.current = nextRounds;
     setDraftRounds(nextRounds);
+    roundsDirtyRef.current = true;
     setRoundsDirty(true);
-    scheduleAutoSave(draftStudents, dirtyIds, draftSubjects, subjectsDirty, nextRounds, true);
+    scheduleAutoSave(draftStudentsRef.current, dirtyIdsRef.current, draftSubjectsRef.current, subjectsDirtyRef.current, nextRounds, true);
   };
 
   const handleRemoveRound = async (roundId: string) => {
@@ -520,20 +691,36 @@ export function ClassMarksheet({
     setSubjectsDirty(false);
   };
 
+  const applyStudentEdits = useCallback(
+    (next: StudentRecord[], touchedIds: string[]) => {
+      draftStudentsRef.current = next;
+      setDraftStudents(next);
+
+      const nextDirty = new Set(dirtyIdsRef.current);
+      let dirtyAdded = false;
+      for (const id of touchedIds) {
+        if (!nextDirty.has(id)) {
+          nextDirty.add(id);
+          dirtyAdded = true;
+        }
+      }
+      if (dirtyAdded) {
+        setDirtyIdsSynced(nextDirty);
+      }
+
+      scheduleDraftPersist(next, nextDirty);
+      scheduleAutoSave(next, nextDirty);
+    },
+    [scheduleAutoSave, scheduleDraftPersist, setDirtyIdsSynced]
+  );
+
   const updateStudentBioField = (
     studentId: string,
     updater: (prev: StudentRecord) => StudentRecord
   ) => {
     if (isLocked) return;
-    setDraftStudents((prev) => {
-      const next = prev.map((s) => (s.id === studentId ? updater(s) : s));
-      const nextDirty = new Set(dirtyIds);
-      nextDirty.add(studentId);
-      setDirtyIds(nextDirty);
-      persistLocalDraft(next, nextDirty);
-      scheduleAutoSave(next, nextDirty);
-      return next;
-    });
+    const next = draftStudentsRef.current.map((s) => (s.id === studentId ? updater(s) : s));
+    applyStudentEdits(next, [studentId]);
   };
 
   const updateStudentRoundData = (
@@ -541,41 +728,34 @@ export function ClassMarksheet({
     updater: (prevEntry: StudentRoundData) => StudentRoundData
   ) => {
     if (isLocked) return;
-    setDraftStudents((prev) => {
-      const next = prev.map((s) => {
-        if (s.id !== studentId) return s;
-        const currentEntry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
-        const updatedEntry = updater(currentEntry);
-        const nextRoundData: Record<string, StudentRoundData> = {
-          ...(s.roundData || {}),
-          [activeRound.id]: updatedEntry,
-        };
-        // Ensure first round stays synced with top-level fields for backward compatibility
-        if (activeRound.id === firstRoundId) {
-          return {
-            ...s,
-            marks: updatedEntry.marks,
-            absentSubjects: updatedEntry.absentSubjects,
-            isOverallAbsent: updatedEntry.isOverallAbsent,
-            totalDays: updatedEntry.totalDays,
-            presentDays: updatedEntry.presentDays,
-            lateDays: updatedEntry.lateDays,
-            remarks: updatedEntry.remarks,
-            roundData: nextRoundData,
-          };
-        }
+    const next = draftStudentsRef.current.map((s) => {
+      if (s.id !== studentId) return s;
+      const currentEntry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
+      const updatedEntry = updater(currentEntry);
+      const nextRoundData: Record<string, StudentRoundData> = {
+        ...(s.roundData || {}),
+        [activeRound.id]: updatedEntry,
+      };
+      // Ensure first round stays synced with top-level fields for backward compatibility
+      if (activeRound.id === firstRoundId) {
         return {
           ...s,
+          marks: updatedEntry.marks,
+          absentSubjects: updatedEntry.absentSubjects,
+          isOverallAbsent: updatedEntry.isOverallAbsent,
+          totalDays: updatedEntry.totalDays,
+          presentDays: updatedEntry.presentDays,
+          lateDays: updatedEntry.lateDays,
+          remarks: updatedEntry.remarks,
           roundData: nextRoundData,
         };
-      });
-      const nextDirty = new Set(dirtyIds);
-      nextDirty.add(studentId);
-      setDirtyIds(nextDirty);
-      persistLocalDraft(next, nextDirty);
-      scheduleAutoSave(next, nextDirty);
-      return next;
+      }
+      return {
+        ...s,
+        roundData: nextRoundData,
+      };
     });
+    applyStudentEdits(next, [studentId]);
   };
 
   const handleMarkChange = (
@@ -705,16 +885,21 @@ export function ClassMarksheet({
     setUndoStack((prev) => {
       if (prev.length === 0) return prev;
       const last = prev[prev.length - 1];
+      draftStudentsRef.current = last;
       setDraftStudents(last);
       const nextDirty = new Set(last.map((s) => s.id));
-      setDirtyIds(nextDirty);
-      persistLocalDraft(last, nextDirty);
+      setDirtyIdsSynced(nextDirty);
+      scheduleDraftPersist(last, nextDirty);
       scheduleAutoSave(last, nextDirty);
-      setSaveMessage('Last edit undone');
-      window.setTimeout(() => setSaveMessage(null), 1800);
+      setSaveMessage('Undone');
+      if (saveMessageTimerRef.current) window.clearTimeout(saveMessageTimerRef.current);
+      saveMessageTimerRef.current = window.setTimeout(() => {
+        setSaveMessage(null);
+        saveMessageTimerRef.current = null;
+      }, 1800);
       return prev.slice(0, -1);
     });
-  }, [isLocked]);
+  }, [isLocked, scheduleAutoSave, scheduleDraftPersist, setDirtyIdsSynced]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -766,61 +951,49 @@ export function ClassMarksheet({
   };
 
   const handleApplyGraceMarks = (targetSubjectId: string | 'all', delta: number) => {
-    if (isLocked || draftStudents.length === 0 || delta === 0) return;
-    pushUndoSnapshot(draftStudents);
+    if (isLocked || draftStudentsRef.current.length === 0 || delta === 0) return;
+    pushUndoSnapshot(draftStudentsRef.current);
     const subjectIds =
       targetSubjectId === 'all' ? draftSubjects.map((s) => s.id) : [targetSubjectId];
 
-    setDraftStudents((prev) => {
-      const next = prev.map((s) => {
-        const entry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
-        if (entry.isOverallAbsent) return s;
-        const nextMarks = { ...entry.marks };
-        subjectIds.forEach((sid) => {
-          if (entry.absentSubjects.includes(sid)) return;
-          const sub = draftSubjects.find((item) => item.id === sid);
-          if (!sub) return;
-          const max = getRoundSubjectMax(sub);
-          const cur = Number(nextMarks[sid]) || 0;
-          nextMarks[sid] = Math.min(max, Math.max(0, cur + delta));
-        });
-        const updated: StudentRoundData = { ...entry, marks: nextMarks };
-        const nextRoundData = { ...(s.roundData || {}), [activeRound.id]: updated };
-        return activeRound.id === firstRoundId
-          ? { ...s, marks: nextMarks, roundData: nextRoundData }
-          : { ...s, roundData: nextRoundData };
+    const next = draftStudentsRef.current.map((s) => {
+      const entry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
+      if (entry.isOverallAbsent) return s;
+      const nextMarks = { ...entry.marks };
+      subjectIds.forEach((sid) => {
+        if (entry.absentSubjects.includes(sid)) return;
+        const sub = draftSubjects.find((item) => item.id === sid);
+        if (!sub) return;
+        const max = getRoundSubjectMax(sub);
+        const cur = Number(nextMarks[sid]) || 0;
+        nextMarks[sid] = Math.min(max, Math.max(0, cur + delta));
       });
-      const nextDirty = new Set(next.map((s) => s.id));
-      setDirtyIds(nextDirty);
-      persistLocalDraft(next, nextDirty);
-      scheduleAutoSave(next, nextDirty);
-      return next;
+      const updated: StudentRoundData = { ...entry, marks: nextMarks };
+      const nextRoundData = { ...(s.roundData || {}), [activeRound.id]: updated };
+      return activeRound.id === firstRoundId
+        ? { ...s, marks: nextMarks, roundData: nextRoundData }
+        : { ...s, roundData: nextRoundData };
     });
+    applyStudentEdits(next, next.map((s) => s.id));
   };
 
   const handleAutoFillRemarks = (style: 'english' | 'urdu') => {
     if (isLocked || activeRoundResults.length === 0) return;
-    pushUndoSnapshot(draftStudents);
+    pushUndoSnapshot(draftStudentsRef.current);
     const resultMap = new Map(activeRoundResults.map((r) => [r.student.id, r]));
 
-    setDraftStudents((prev) => {
-      const next = prev.map((s) => {
-        const res = resultMap.get(s.id);
-        if (!res) return s;
-        const remark = getAutoRemark(res, style);
-        const entry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
-        const updated: StudentRoundData = { ...entry, remarks: remark };
-        const nextRoundData = { ...(s.roundData || {}), [activeRound.id]: updated };
-        return activeRound.id === firstRoundId
-          ? { ...s, remarks: remark, roundData: nextRoundData }
-          : { ...s, roundData: nextRoundData };
-      });
-      const nextDirty = new Set(next.map((s) => s.id));
-      setDirtyIds(nextDirty);
-      persistLocalDraft(next, nextDirty);
-      scheduleAutoSave(next, nextDirty);
-      return next;
+    const next = draftStudentsRef.current.map((s) => {
+      const res = resultMap.get(s.id);
+      if (!res) return s;
+      const remark = getAutoRemark(res, style);
+      const entry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
+      const updated: StudentRoundData = { ...entry, remarks: remark };
+      const nextRoundData = { ...(s.roundData || {}), [activeRound.id]: updated };
+      return activeRound.id === firstRoundId
+        ? { ...s, remarks: remark, roundData: nextRoundData }
+        : { ...s, roundData: nextRoundData };
     });
+    applyStudentEdits(next, next.map((s) => s.id));
   };
 
   const handleApplyBulkAttendance = (
@@ -828,141 +1001,114 @@ export function ClassMarksheet({
     presentDays?: number,
     lateDays?: number
   ) => {
-    if (isLocked || draftStudents.length === 0) return;
-    pushUndoSnapshot(draftStudents);
-    setDraftStudents((prev) => {
-      const next = prev.map((s) => {
-        const entry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
-        const updated: StudentRoundData = {
-          ...entry,
-          totalDays: Math.min(366, Math.max(0, totalDays)),
-          presentDays:
-            presentDays !== undefined
-              ? Math.min(366, Math.max(0, presentDays))
-              : entry.presentDays,
-          lateDays:
-            lateDays !== undefined ? Math.min(366, Math.max(0, lateDays)) : entry.lateDays,
-        };
-        const nextRoundData = { ...(s.roundData || {}), [activeRound.id]: updated };
-        return activeRound.id === firstRoundId
-          ? {
-              ...s,
-              totalDays: updated.totalDays,
-              presentDays: updated.presentDays,
-              lateDays: updated.lateDays,
-              roundData: nextRoundData,
-            }
-          : { ...s, roundData: nextRoundData };
-      });
-      const nextDirty = new Set(next.map((s) => s.id));
-      setDirtyIds(nextDirty);
-      persistLocalDraft(next, nextDirty);
-      scheduleAutoSave(next, nextDirty);
-      return next;
+    if (isLocked || draftStudentsRef.current.length === 0) return;
+    pushUndoSnapshot(draftStudentsRef.current);
+    const next = draftStudentsRef.current.map((s) => {
+      const entry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
+      const updated: StudentRoundData = {
+        ...entry,
+        totalDays: Math.min(366, Math.max(0, totalDays)),
+        presentDays:
+          presentDays !== undefined
+            ? Math.min(366, Math.max(0, presentDays))
+            : entry.presentDays,
+        lateDays:
+          lateDays !== undefined ? Math.min(366, Math.max(0, lateDays)) : entry.lateDays,
+      };
+      const nextRoundData = { ...(s.roundData || {}), [activeRound.id]: updated };
+      return activeRound.id === firstRoundId
+        ? {
+            ...s,
+            totalDays: updated.totalDays,
+            presentDays: updated.presentDays,
+            lateDays: updated.lateDays,
+            roundData: nextRoundData,
+          }
+        : { ...s, roundData: nextRoundData };
     });
+    applyStudentEdits(next, next.map((s) => s.id));
   };
 
   const handleCopyAttendanceFromRound = (sourceRoundId: string) => {
-    if (isLocked || draftStudents.length === 0 || !sourceRoundId) return;
-    pushUndoSnapshot(draftStudents);
-    setDraftStudents((prev) => {
-      const next = prev.map((s) => {
-        const src = getStudentRoundEntry(s, sourceRoundId, firstRoundId);
-        const entry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
-        const updated: StudentRoundData = {
-          ...entry,
-          totalDays: src.totalDays,
-          presentDays: src.presentDays,
-          lateDays: src.lateDays,
-        };
-        const nextRoundData = { ...(s.roundData || {}), [activeRound.id]: updated };
-        return activeRound.id === firstRoundId
-          ? {
-              ...s,
-              totalDays: updated.totalDays,
-              presentDays: updated.presentDays,
-              lateDays: updated.lateDays,
-              roundData: nextRoundData,
-            }
-          : { ...s, roundData: nextRoundData };
-      });
-      const nextDirty = new Set(next.map((s) => s.id));
-      setDirtyIds(nextDirty);
-      persistLocalDraft(next, nextDirty);
-      scheduleAutoSave(next, nextDirty);
-      return next;
+    if (isLocked || draftStudentsRef.current.length === 0 || !sourceRoundId) return;
+    pushUndoSnapshot(draftStudentsRef.current);
+    const next = draftStudentsRef.current.map((s) => {
+      const src = getStudentRoundEntry(s, sourceRoundId, firstRoundId);
+      const entry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
+      const updated: StudentRoundData = {
+        ...entry,
+        totalDays: src.totalDays,
+        presentDays: src.presentDays,
+        lateDays: src.lateDays,
+      };
+      const nextRoundData = { ...(s.roundData || {}), [activeRound.id]: updated };
+      return activeRound.id === firstRoundId
+        ? {
+            ...s,
+            totalDays: updated.totalDays,
+            presentDays: updated.presentDays,
+            lateDays: updated.lateDays,
+            roundData: nextRoundData,
+          }
+        : { ...s, roundData: nextRoundData };
     });
+    applyStudentEdits(next, next.map((s) => s.id));
   };
 
   const handleClearSubjectMarks = (subjectId: string) => {
-    if (isLocked || draftStudents.length === 0) return;
-    pushUndoSnapshot(draftStudents);
-    setDraftStudents((prev) => {
-      const next = prev.map((s) => {
-        const entry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
-        const nextMarks = { ...entry.marks, [subjectId]: 0 };
-        const nextAbs = entry.absentSubjects.filter((id) => id !== subjectId);
-        const updated: StudentRoundData = { ...entry, marks: nextMarks, absentSubjects: nextAbs };
-        const nextRoundData = { ...(s.roundData || {}), [activeRound.id]: updated };
-        return activeRound.id === firstRoundId
-          ? { ...s, marks: nextMarks, absentSubjects: nextAbs, roundData: nextRoundData }
-          : { ...s, roundData: nextRoundData };
-      });
-      const nextDirty = new Set(next.map((s) => s.id));
-      setDirtyIds(nextDirty);
-      persistLocalDraft(next, nextDirty);
-      scheduleAutoSave(next, nextDirty);
-      return next;
+    if (isLocked || draftStudentsRef.current.length === 0) return;
+    pushUndoSnapshot(draftStudentsRef.current);
+    const next = draftStudentsRef.current.map((s) => {
+      const entry = getStudentRoundEntry(s, activeRound.id, firstRoundId);
+      const nextMarks = { ...entry.marks, [subjectId]: 0 };
+      const nextAbs = entry.absentSubjects.filter((id) => id !== subjectId);
+      const updated: StudentRoundData = { ...entry, marks: nextMarks, absentSubjects: nextAbs };
+      const nextRoundData = { ...(s.roundData || {}), [activeRound.id]: updated };
+      return activeRound.id === firstRoundId
+        ? { ...s, marks: nextMarks, absentSubjects: nextAbs, roundData: nextRoundData }
+        : { ...s, roundData: nextRoundData };
     });
+    applyStudentEdits(next, next.map((s) => s.id));
   };
 
   const handleRenameSubject = (subjectId: string, newName: string) => {
     if (isLocked) return;
-    const nextSubjects = draftSubjects.map((sub) =>
+    const nextSubjects = draftSubjectsRef.current.map((sub) =>
       sub.id === subjectId ? { ...sub, name: newName.slice(0, 40) } : sub
     );
+    draftSubjectsRef.current = nextSubjects;
     setDraftSubjects(nextSubjects);
+    subjectsDirtyRef.current = true;
     setSubjectsDirty(true);
-    scheduleAutoSave(draftStudents, dirtyIds, nextSubjects, true, draftRounds, roundsDirty);
+    scheduleAutoSave(draftStudentsRef.current, dirtyIdsRef.current, nextSubjects, true, draftRoundsRef.current, roundsDirtyRef.current);
   };
 
   const handleUpdateSubjectPass = (subjectId: string, passMarks: number) => {
     if (isLocked) return;
-    const nextSubjects = draftSubjects.map((sub) =>
+    const nextSubjects = draftSubjectsRef.current.map((sub) =>
       sub.id === subjectId
         ? { ...sub, passMarks: Math.min(sub.maxMarks, Math.max(0, passMarks)) }
         : sub
     );
+    draftSubjectsRef.current = nextSubjects;
     setDraftSubjects(nextSubjects);
+    subjectsDirtyRef.current = true;
     setSubjectsDirty(true);
-    scheduleAutoSave(draftStudents, dirtyIds, nextSubjects, true, draftRounds, roundsDirty);
+    scheduleAutoSave(draftStudentsRef.current, dirtyIdsRef.current, nextSubjects, true, draftRoundsRef.current, roundsDirtyRef.current);
   };
 
   const flushAutoSaveOnBlur = useCallback(() => {
-    if (isLocked) return;
-    if (dirtyIds.size === 0 && !subjectsDirty && !roundsDirty) return;
-    if (debounceTimerRef.current) {
-      window.clearTimeout(debounceTimerRef.current);
-      debounceTimerRef.current = null;
-    }
+    if (isLockedRef.current) return;
+    if (dirtyIdsRef.current.size === 0 && !subjectsDirtyRef.current && !roundsDirtyRef.current) return;
     void commitDirtyChanges(
-      draftStudents,
-      dirtyIds,
-      draftSubjects,
-      subjectsDirty,
-      draftRounds,
-      roundsDirty
+      draftStudentsRef.current,
+      dirtyIdsRef.current,
+      draftSubjectsRef.current,
+      subjectsDirtyRef.current,
+      draftRoundsRef.current,
+      roundsDirtyRef.current
     );
-  }, [
-    commitDirtyChanges,
-    dirtyIds,
-    draftRounds,
-    draftStudents,
-    draftSubjects,
-    isLocked,
-    roundsDirty,
-    subjectsDirty,
-  ]);
+  }, [commitDirtyChanges]);
 
   const handleGridKeyDown = (
     e: React.KeyboardEvent<HTMLInputElement>,
@@ -1297,7 +1443,10 @@ export function ClassMarksheet({
                 </button>
                 <button
                   type="button"
-                  onClick={onInstantPrintAll}
+                  onClick={() => {
+                    flushLatestDirtySync();
+                    onInstantPrintAll();
+                  }}
                   className="grad-saved inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white rounded-xl shadow-sm hover:opacity-95 transition-opacity whitespace-nowrap shrink-0"
                 >
                   <Printer className="w-4 h-4" />
@@ -1337,7 +1486,7 @@ export function ClassMarksheet({
                   type="button"
                   onClick={() => commitDirtyChanges()}
                   disabled={saving || !hasUnsaved}
-                  className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl transition-all whitespace-nowrap shrink-0 ${
+                  className={`inline-flex items-center justify-center gap-1.5 min-w-[136px] px-4 py-2 text-xs font-bold rounded-xl transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                     hasUnsaved
                       ? 'grad-method1 text-white shadow-md hover:opacity-95'
                       : 'bg-slate-100 text-slate-500'
@@ -1796,15 +1945,23 @@ export function ClassMarksheet({
               </span>
             </div>
           )}
-          <div className="px-4 py-2 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
-            <span className="font-semibold">
-              Fast Entry: <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-300 font-mono-num text-[10px]">↑ ↓ ← →</kbd> Arrow keys &amp; <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-300 font-mono-num text-[10px]">Enter</kbd> se agle box par jump karein · Auto-Save on Blur active
+          <div className="min-h-[38px] px-4 py-2 bg-slate-50/80 border-b border-slate-200 flex items-center justify-between gap-3 text-[11px] text-slate-600">
+            <span className="font-semibold truncate">
+              Fast Entry: <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-300 font-mono-num text-[10px]">↑ ↓ ← →</kbd> Arrow keys &amp; <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-300 font-mono-num text-[10px]">Enter</kbd> se agle box par jump karein · Auto-Save active
             </span>
-            {dirtyIds.size > 0 && (
-              <span className="font-bold text-amber-700">
-                {dirtyIds.size} unsaved change{dirtyIds.size > 1 ? 's' : ''} — saving on blur...
-              </span>
-            )}
+            <span className="h-5 min-w-[190px] shrink-0 flex items-center justify-end whitespace-nowrap font-bold tabular-nums">
+              {saving ? (
+                <span className="text-[#3d5af1]">Saving changes...</span>
+              ) : dirtyIds.size > 0 ? (
+                <span className="text-amber-700">
+                  {dirtyIds.size} unsaved change{dirtyIds.size > 1 ? 's' : ''} — saving on blur
+                </span>
+              ) : saveMessage ? (
+                <span className="text-emerald-700">{saveMessage}</span>
+              ) : (
+                <span className="text-slate-400 font-medium">Local &amp; sheet synced</span>
+              )}
+            </span>
           </div>
           {filteredResults.length === 0 ? (
             <div className="p-12 text-center">
@@ -2213,7 +2370,10 @@ export function ClassMarksheet({
                             <button
                               type="button"
                               aria-label={`Print result card for ${s.name}`}
-                              onClick={() => onInstantPrintStudent(s.id)}
+                              onClick={() => {
+                                flushLatestDirtySync();
+                                onInstantPrintStudent(s.id);
+                              }}
                               className="grad-method1 inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-white rounded-lg shadow-sm hover:opacity-95 transition-opacity"
                               title="Print Result Card Immediately"
                             >
@@ -2223,7 +2383,10 @@ export function ClassMarksheet({
                             <button
                               type="button"
                               aria-label={`Open result card for ${s.name}`}
-                              onClick={() => onOpenStudentCard(s.id)}
+                              onClick={() => {
+                                flushLatestDirtySync();
+                                onOpenStudentCard(s.id);
+                              }}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
                               title="Preview / Download PDF"
                             >
