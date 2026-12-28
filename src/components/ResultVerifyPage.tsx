@@ -200,7 +200,14 @@ export function ResultVerifyPage({ code, onGoHome }: ResultVerifyPageProps) {
         {/* Loading State */}
         {loading && (
           <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center shadow-sm space-y-3">
-            <Loader2 className="w-8 h-8 text-emerald-600 animate-spin mx-auto" />
+            <img
+              src="/assets/aistudio/resultstudio_2718dd6f.png"
+              alt="Result Studio"
+              width={48}
+              height={48}
+              className="w-12 h-12 rounded-[12px] object-cover mx-auto shadow-xs"
+            />
+            <Loader2 className="w-6 h-6 text-emerald-600 animate-spin mx-auto" />
             <h1 className="text-base font-extrabold text-slate-900">
               Verifying Official Result...
             </h1>

@@ -329,11 +329,11 @@ export function AuthGate({
           {/* Top Brand Lockup */}
           <div className="relative z-10 flex items-center gap-3 min-h-[40px]">
             <img
-              src="/assets/aistudio/image_56f19a07.png"
+              src="/assets/aistudio/resultstudio_2718dd6f.png"
               alt="Result Studio logo"
               width={40}
               height={40}
-              className="w-10 h-10 rounded-xl object-cover shrink-0 shadow-sm"
+              className="w-10 h-10 rounded-[12px] object-cover shrink-0 shadow-sm"
             />
             <h1 className="text-[1.4rem] leading-8 font-extrabold tracking-tight text-white">
               Result Studio
@@ -342,6 +342,9 @@ export function AuthGate({
 
           {/* Center Value Proposition */}
           <div className="relative z-10 my-10">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-violet-200/90 mb-2">
+              Online Result Maker Studio · Result Card Management Portal
+            </p>
             <h2 className="text-[1.75rem] sm:text-[1.95rem] font-extrabold tracking-tight leading-[1.2] text-white mb-7 min-h-[76px] [text-wrap:balance]">
               Smart Result Management for Schools &amp; Academies
             </h2>
@@ -684,7 +687,8 @@ export function AuthGate({
           About Result Studio
         </h2>
         <p className="text-sm text-slate-600 leading-relaxed mb-4">
-          <strong>Result Studio</strong> is a professional, subscription-based academic result card and marksheet platform built for schools, academies, and teachers. Enter class marks manually or scan handwritten register pages to instantly generate structured <strong>Monthly Student Personal Report</strong> sheets, calculate percentages, grades, and class positions automatically, and print crisp A4 PDF report cards with no watermarks or browser headers. Paid plans start from <strong>Rs. 3,000/month</strong> (with a 3-day free trial available).
+          <strong>Result Studio</strong> is Pakistan&apos;s official <strong>Online Result Maker Studio</strong> and{' '}
+          <strong>Result Card Management Portal</strong> built for schools, academies, and teachers. Enter class marks manually or scan handwritten register pages to instantly generate structured <strong>Monthly Student Personal Report</strong> sheets, calculate percentages, grades, and class positions automatically, and print crisp A4 PDF report cards with no watermarks or browser headers. Paid plans start from <strong>Rs. 3,000/month</strong> (with a 3-day free trial available).
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
           <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4">

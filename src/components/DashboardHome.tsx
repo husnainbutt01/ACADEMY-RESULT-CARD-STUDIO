@@ -409,7 +409,9 @@ export function DashboardHome({
           About Result Studio
         </h2>
         <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
-          <strong className="text-black">Result Studio</strong> helps schools, academies, and teachers create academic result cards and class marksheets fast. Manage subjects and monthly test rounds, scan handwritten registers directly into marksheets, calculate automatic grades and class positions, and print clean A4 landscape Monthly Student Personal Report cards or PDFs anytime.
+          <strong className="text-black">Result Studio</strong> is an{' '}
+          <strong className="text-black">Online Result Maker Studio</strong> and{' '}
+          <strong className="text-black">Result Card Management Portal</strong> helping schools, academies, and teachers create academic result cards and class marksheets fast. Manage subjects and monthly test rounds, scan handwritten registers directly into marksheets, calculate automatic grades and class positions, and print clean A4 landscape Monthly Student Personal Report cards or PDFs anytime.
         </p>
       </section>
     </div>

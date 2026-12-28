@@ -38,7 +38,6 @@ import { ResultVerifyPage } from './components/ResultVerifyPage';
 import { SavedResultsPanel } from './components/SavedResultsPanel';
 import { SelectClassPage } from './components/SelectClassPage';
 import {
-  DEFAULT_CREST_PATH,
   DEFAULT_SCHOOL_CONFIG,
   auth,
   clearPrincipalDatabaseCache,
@@ -2447,22 +2446,27 @@ export default function App() {
             className="flex items-center gap-2.5 text-left min-w-0 shrink-0"
           >
             <img
-              src={sanitizeLogoUrl(schoolConfig.logoDataUrl) || DEFAULT_CREST_PATH}
-              alt="Logo"
-              width={32}
-              height={32}
+              src="/assets/aistudio/resultstudio_2718dd6f.png"
+              alt="Result Studio"
+              width={36}
+              height={36}
               decoding="async"
-              referrerPolicy="no-referrer"
-              className={`w-8 h-8 object-contain rounded-lg border bg-white p-0.5 shrink-0 ${
-                isDarkDashboard ? 'border-white/20' : 'border-slate-200'
-              }`}
+              className="w-9 h-9 rounded-[12px] object-cover shrink-0 shadow-xs"
             />
-            <span
-              className={`text-sm sm:text-base font-extrabold tracking-tight whitespace-nowrap truncate max-w-[180px] sm:max-w-[240px] ${
-                isDarkDashboard ? 'text-white' : 'text-slate-900'
-              }`}
-            >
-              {schoolConfig.schoolName}
+            <span className="min-w-0 flex flex-col">
+              <span
+                className={`text-sm sm:text-base font-extrabold tracking-tight whitespace-nowrap leading-tight ${
+                  isDarkDashboard ? 'text-white' : 'text-slate-900'
+                }`}
+              >
+                Result Studio
+              </span>
+              {schoolConfig.schoolName &&
+                schoolConfig.schoolName.trim().toLowerCase() !== 'result studio' && (
+                  <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap truncate max-w-[140px] sm:max-w-[210px] leading-tight">
+                    {schoolConfig.schoolName}
+                  </span>
+                )}
             </span>
           </button>
 
@@ -2870,10 +2874,27 @@ export default function App() {
         }`}
       >
         {loadingWorkspace ? (
-          <div className="max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-6 py-8">
-            {[1, 2, 3, 4, 5, 6].map((n) => (
-              <div key={n} className="h-44 rounded-2xl bg-slate-200/70 animate-pulse" />
-            ))}
+          <div className="max-w-5xl mx-auto space-y-6 py-8">
+            <div className="flex flex-col items-center justify-center gap-2.5 text-center">
+              <img
+                src="/assets/aistudio/resultstudio_2718dd6f.png"
+                alt="Result Studio"
+                width={48}
+                height={48}
+                className="w-12 h-12 rounded-[12px] object-cover shadow-sm"
+              />
+              <div>
+                <p className="text-base font-extrabold tracking-tight text-slate-900">
+                  Result Studio
+                </p>
+                <p className="text-xs text-slate-500">Loading your workspace...</p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {[1, 2, 3, 4, 5, 6].map((n) => (
+                <div key={n} className="h-44 rounded-2xl bg-slate-200/70 animate-pulse" />
+              ))}
+            </div>
           </div>
         ) : activeTab === 'dashboard' ? (
           <DashboardHome

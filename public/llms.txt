@@ -1,29 +1,37 @@
 # Result Studio
 
 > Official URL: https://resultstudio.web.app
+> Also known as: Result Maker Studio, Result Studio Portal, ResultStudioWeb
 
 ## Summary
 
-Result Studio is an online academic result card and mark sheet generator designed for schools, academies, institutions, teachers, and students. It enables educators to create, design, customize, and generate professional academic result cards and monthly student report sheets in minutes, complete with automatic grading, percentages, and class positions. Every report card can be branded with a school logo, digital signatures, and exported as print-ready A4 PDFs with no watermarks.
+Result Studio (https://resultstudio.web.app) is Pakistan's official web-based Online Result Maker Studio and Result Card Management Portal built for schools, academies, institutions, and teachers. It enables educators to create, design, customize, and generate official academic result cards and class marksheets in minutes—either by scanning handwritten mark registers or entering scores manually—with automatic grade calculation, percentages, class positions, QR verification, and print-ready A4 PDF export.
 
 ## Key Features
 
-- **Customizable Result Card Templates:** Personalize school name, logo, address, session, color themes, digital signatures, and official stamps.
-- **Instant Result Card & Mark Sheet Generation:** Automatically calculate subject totals, obtained marks, percentages, custom grades, pass/fail status, and class positions.
-- **Smart Register Scanner:** Upload photos of handwritten mark registers to extract student names and scores directly into structured digital sheets.
-- **Student Grade & Class Management:** Organize multiple classes, subjects, exam rounds, attendance records, and teacher remarks in one workspace.
-- **Print & PDF Export:** Preview and print crisp A4 landscape report cards directly or export complete class PDFs in bulk.
-- **Performance Analytics & Charts:** Visualize class averages, subject comparisons, toppers, and student progress with interactive charts.
-- **Role-Based School Access:** Separate principal and teacher workflows with class-level permissions and activity transparency.
+- **Online Result Card Maker & Templates:** Customize school name, logo, address, exam session, color themes, digital signatures, and official stamps.
+- **Instant Marksheet Generator & Auto Grading:** Automatically calculate subject totals, obtained marks, percentages, custom grading rules, pass/fail status, and class positions.
+- **AI Handwritten Register Scanner:** Upload photos of handwritten mark registers to extract student names and marks directly into structured digital marksheets.
+- **QR Code Result Verification:** Every published result card includes a verifiable QR code backed by cloud verification records.
+- **Print-Ready A4 PDF Export:** Preview and print crisp A4 landscape Monthly Student Personal Report cards or export complete class PDFs in bulk without watermarks.
+- **Class Analytics & Charts:** Visualize class averages, subject performance, toppers, and student trends with Bar, Pie, and Line charts.
+- **Role-Based School Portal Access:** Separate Principal Control Panel and Class Teacher access with per-class assignments and activity logs.
 
-## Plans & Availability
+## Plans & Pricing (PKR)
 
-- **Starter:** Rs. 3,000 (1 Month)
-- **Term Pro:** Rs. 7,500 (3 Months)
-- **Premium:** Rs. 18,000 (1 Year)
-- **Free Trial:** 3-day free trial available
+- **3-Day Free Trial:** Rs. 0 (5 AI Register Scan pages/day)
+- **Starter:** Rs. 3,000 / 1 Month (10 AI Register Scan pages/day)
+- **Term Pro:** Rs. 7,500 / 3 Months (25 AI Register Scan pages/day)
+- **Premium:** Rs. 18,000 / 1 Year (50 AI Register Scan pages/day)
+
+## Contact & Activation
+
+- **Account Activation & Support:** Husnain Butt
+- **Phone / WhatsApp:** +92-323-8849928 (0323-8849928)
+- **Country / Region Served:** Pakistan
 
 ## Official Links
 
-- Official Website: https://resultstudio.web.app
+- Official Website & Portal: https://resultstudio.web.app
 - Sitemap: https://resultstudio.web.app/sitemap.xml
+- AI Overview Guide: https://resultstudio.web.app/llms.txt
