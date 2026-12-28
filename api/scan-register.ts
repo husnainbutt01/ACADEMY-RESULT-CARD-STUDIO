@@ -343,25 +343,32 @@ function getClientIp(req: VercelRequest): string {
 type InteractionCreateArg = Parameters<GoogleGenAI['interactions']['create']>[0];
 type NonStreamInteraction = { output_text?: string };
 
+const SCAN_MODEL_PRIORITY = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-helium',
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3-flash',
+  'gemini-2.5-flash-lite',
+  'gemma-4-31b-it',
+  'gemma-4-26b-it',
+] as const;
+
 async function createInteractionWithRetry(
   ai: GoogleGenAI,
   params: Omit<InteractionCreateArg, 'model'>,
   primaryModel: string,
   scanStartMs: number
-): Promise<{ interaction: NonStreamInteraction; modelUsed: string }> {
+): Promise<{ interaction: NonStreamInteraction; modelUsed: string; skippedModels: string[] }> {
   const candidateModels = Array.from(
-    new Set(
-      [
-        primaryModel,
-        'gemini-3.5-flash-lite',
-        'gemini-2.5-flash-lite',
-        'gemini-2.5-flash',
-      ].filter(Boolean)
-    )
+    new Set([primaryModel, ...SCAN_MODEL_PRIORITY].filter(Boolean))
   );
 
   // Stop retrying before Vercel's 60s function timeout so we always return valid JSON
   const TIME_BUDGET_MS = 45_000;
+  const skippedSet = new Set<string>();
   let lastError: unknown;
 
   for (let mIdx = 0; mIdx < candidateModels.length; mIdx += 1) {
@@ -370,7 +377,13 @@ async function createInteractionWithRetry(
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (Date.now() - scanStartMs > TIME_BUDGET_MS) {
-        throw lastError || new Error('Scan timed out while waiting for AI response.');
+        const timeoutErr = (lastError instanceof Error
+          ? lastError
+          : new Error('Scan timed out while waiting for AI response.')) as Error & {
+          skippedModels?: string[];
+        };
+        timeoutErr.skippedModels = Array.from(skippedSet);
+        throw timeoutErr;
       }
 
       try {
@@ -379,7 +392,11 @@ async function createInteractionWithRetry(
           model,
           stream: false,
         } as InteractionCreateArg);
-        return { interaction: res as NonStreamInteraction, modelUsed: model };
+        return {
+          interaction: res as NonStreamInteraction,
+          modelUsed: model,
+          skippedModels: Array.from(skippedSet),
+        };
       } catch (err) {
         lastError = err;
         const msg = err instanceof Error ? err.message : String(err);
@@ -400,12 +417,17 @@ async function createInteractionWithRetry(
         const isRateLimit = /\b429\b|RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(msg);
         if (isRateLimit) {
           if (attempt === 0 && Date.now() - scanStartMs < TIME_BUDGET_MS - 12_000) {
-            const backoffMs = 1200 + Math.floor(Math.random() * 500);
+            const backoffMs = 900 + Math.floor(Math.random() * 400);
             await new Promise((r) => setTimeout(r, backoffMs));
             continue;
           }
+          skippedSet.add(model);
           if (hasNextModel) break;
-          throw err;
+          const rateErr = (err instanceof Error ? err : new Error(msg)) as Error & {
+            skippedModels?: string[];
+          };
+          rateErr.skippedModels = Array.from(skippedSet);
+          throw rateErr;
         }
 
         // Transient server/network glitch -> brief retry, then fall back
@@ -423,6 +445,9 @@ async function createInteractionWithRetry(
         throw err;
       }
     }
+  }
+  if (lastError && typeof lastError === 'object') {
+    (lastError as Error & { skippedModels?: string[] }).skippedModels = Array.from(skippedSet);
   }
   throw lastError;
 }
@@ -865,7 +890,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
     const primaryModel = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
 
-    const { interaction, modelUsed } = await createInteractionWithRetry(
+    const { interaction, modelUsed, skippedModels } = await createInteractionWithRetry(
       ai,
       {
         store: false,
@@ -942,6 +967,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           matchedRowTotals: 0,
           modelUsed,
         },
+        modelUsed,
+        skippedModels,
       });
       return;
     }
@@ -1178,13 +1205,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         matchedRowTotals,
         modelUsed,
       },
+      modelUsed,
+      skippedModels,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : '';
+    const skippedModels = Array.isArray((err as { skippedModels?: unknown } | null)?.skippedModels)
+      ? ((err as { skippedModels: string[] }).skippedModels)
+      : [];
     if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
       sendJson(res, 502, {
         error:
           'Invalid Gemini API key or permission denied. Check GEMINI_API_KEY in Vercel Environment Variables and redeploy.',
+        ...(skippedModels.length > 0 ? { skippedModels } : {}),
       });
       return;
     }
@@ -1192,12 +1225,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       sendJson(res, 429, {
         error:
           'Free-tier AI rate limit reached temporarily across fallback models. Please wait 30–60 seconds and try again.',
+        ...(skippedModels.length > 0 ? { skippedModels } : {}),
       });
       return;
     }
     if (/timed out/i.test(msg)) {
       sendJson(res, 504, {
         error: 'Scan took too long on the server. Please crop the photo and try again.',
+        ...(skippedModels.length > 0 ? { skippedModels } : {}),
       });
       return;
     }

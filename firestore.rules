@@ -474,6 +474,18 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidAiQuotaStats(data, dateKey) {
+      return data.keys().hasAll(['dateKey', 'totalUsed', 'models', 'updatedAt']) &&
+        data.keys().hasOnly(['dateKey', 'totalUsed', 'lastActiveModel', 'models', 'updatedAt']) &&
+        data.dateKey == dateKey &&
+        dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.totalUsed is int && data.totalUsed >= 0 && data.totalUsed <= 1000000 &&
+        (!('lastActiveModel' in data) ||
+          (data.lastActiveModel is string && data.lastActiveModel.size() >= 1 && data.lastActiveModel.size() <= 80)) &&
+        data.models is map && data.models.keys().size() <= 25 &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // 1. School Config (strictly keyed per Principal: schoolConfig/{principalId})
@@ -974,6 +986,39 @@ service cloud.firestore {
           isWebsiteOwner() ||
           (isTeacher() && existing().principalId == getUserData().principalId)
         );
+    }
+
+    // 11. AI Scanner Daily Quota & Model Health Monitor (1:00 PM PKT / 08:00 UTC reset cycle)
+    match /ai_quota_stats/{dateKey} {
+      allow get: if isValidId(dateKey) &&
+        dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        isWebsiteOwner();
+      allow list: if isWebsiteOwner();
+
+      allow create: if isValidId(dateKey) &&
+        isSignedIn() &&
+        isValidAiQuotaStats(incoming(), dateKey) &&
+        incoming().totalUsed <= 1 &&
+        incoming().updatedAt == request.time &&
+        (isWebsiteOwner() || isPrincipal() || isTeacher());
+
+      allow update: if isValidId(dateKey) &&
+        isSignedIn() &&
+        isValidAiQuotaStats(incoming(), dateKey) &&
+        incoming().dateKey == existing().dateKey &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'dateKey', 'totalUsed', 'lastActiveModel', 'models', 'updatedAt'
+        ]) && (
+          isWebsiteOwner() ||
+          (
+            incoming().totalUsed >= existing().totalUsed &&
+            incoming().totalUsed <= existing().totalUsed + 1
+          )
+        ) &&
+        (isWebsiteOwner() || isPrincipal() || isTeacher());
+
+      allow delete: if false;
     }
   }
 }

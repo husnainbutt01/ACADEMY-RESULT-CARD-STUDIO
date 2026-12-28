@@ -749,6 +749,19 @@
         "subjects",
         "verifiedAt"
       ]
+    },
+    "AiQuotaStats": {
+      "title": "AiQuotaStats",
+      "description": "Daily AI Register Scanner quota & model health counter keyed by 1:00 PM PKT (08:00 UTC) date key.",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "totalUsed": { "type": "number" },
+        "lastActiveModel": { "type": "string", "maxLength": 80 },
+        "models": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dateKey", "totalUsed", "models", "updatedAt"]
     }
   },
   "firestore": {
@@ -803,6 +816,10 @@
     "/verifiedResults/{code}": {
       "schema": { "$ref": "#/entities/VerifiedResult" },
       "description": "Public get-only (no list) QR verification snapshots published by schools."
+    },
+    "/ai_quota_stats/{dateKey}": {
+      "schema": { "$ref": "#/entities/AiQuotaStats" },
+      "description": "Daily AI Register Scanner quota & 429 model health counters resetting daily at 1:00 PM PKT (08:00 UTC)."
     }
   }
 }

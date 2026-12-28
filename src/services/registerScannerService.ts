@@ -1,4 +1,5 @@
 import { sanitizeText, validateScanApiResponse, type ValidatedScanApiResponse } from '../utils/sanitize';
+import { recordAiScanOutcome } from '../utils/aiQuotaMonitor';
 
 export interface ScanRegisterSubjectInput {
   id: string;
@@ -421,6 +422,7 @@ export async function scanRegisterWithGemini(
 
   let rawText = '{}';
   let modelUsed = 'proxy';
+  let skippedModels: string[] = [];
   const controller = new AbortController();
   const timeoutId = globalThis.setTimeout(() => controller.abort(), SCAN_REQUEST_TIMEOUT_MS);
 
@@ -441,12 +443,20 @@ export async function scanRegisterWithGemini(
     });
 
     const responseText = await response.text();
-    let jsonBody: { outputText?: unknown; modelUsed?: unknown; error?: unknown } | null = null;
+    let jsonBody: {
+      outputText?: unknown;
+      modelUsed?: unknown;
+      skippedModels?: unknown;
+      meta?: { modelUsed?: unknown };
+      error?: unknown;
+    } | null = null;
     if (responseText) {
       try {
         jsonBody = JSON.parse(responseText) as {
           outputText?: unknown;
           modelUsed?: unknown;
+          skippedModels?: unknown;
+          meta?: { modelUsed?: unknown };
           error?: unknown;
         };
       } catch {
@@ -454,7 +464,17 @@ export async function scanRegisterWithGemini(
       }
     }
 
+    const extractSkipped = (raw: unknown): string[] =>
+      Array.isArray(raw)
+        ? Array.from(new Set(raw.map((m) => sanitizeText(m, 80)).filter(Boolean))).slice(0, 25)
+        : [];
+
+    skippedModels = extractSkipped(jsonBody?.skippedModels);
+
     if (!response.ok) {
+      if (skippedModels.length > 0) {
+        void recordAiScanOutcome({ skippedModels });
+      }
       const serverError =
         jsonBody && typeof jsonBody.error === 'string' && jsonBody.error.trim()
           ? jsonBody.error.trim()
@@ -473,15 +493,28 @@ export async function scanRegisterWithGemini(
     }
 
     if (!jsonBody || typeof jsonBody.outputText !== 'string' || !jsonBody.outputText.trim()) {
+      if (skippedModels.length > 0) {
+        void recordAiScanOutcome({ skippedModels });
+      }
       throw new Error(
         'The scan service returned an empty response. Please retry with a clearer photo.'
       );
     }
 
     rawText = jsonBody.outputText.trim();
-    if (typeof jsonBody.modelUsed === 'string' && jsonBody.modelUsed.trim()) {
-      modelUsed = sanitizeText(jsonBody.modelUsed, 80);
+    const rawModelUsed =
+      typeof jsonBody.modelUsed === 'string' && jsonBody.modelUsed.trim()
+        ? jsonBody.modelUsed
+        : typeof jsonBody.meta?.modelUsed === 'string' && jsonBody.meta.modelUsed.trim()
+          ? jsonBody.meta.modelUsed
+          : '';
+    if (rawModelUsed) {
+      modelUsed = sanitizeText(rawModelUsed, 80);
     }
+    void recordAiScanOutcome({
+      ...(rawModelUsed ? { modelUsed } : {}),
+      ...(skippedModels.length > 0 ? { skippedModels } : {}),
+    });
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       throw new Error('Scan took too long. Please crop the photo and try again.');
@@ -546,8 +579,9 @@ export async function scanRegisterWithGemini(
         durationMs: Date.now() - scanStartMs,
         checkedRowTotals: 0,
         matchedRowTotals: 0,
-        modelUsed,
       },
+      modelUsed,
+      skippedModels,
     };
     const validated = validateScanApiResponse(invalidPayload);
     if (!validated) {
@@ -814,8 +848,9 @@ export async function scanRegisterWithGemini(
       durationMs,
       checkedRowTotals,
       matchedRowTotals,
-      modelUsed,
     },
+    modelUsed,
+    skippedModels,
   };
 
   const validated = validateScanApiResponse(finalPayload);

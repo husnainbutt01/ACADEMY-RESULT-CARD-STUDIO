@@ -257,22 +257,29 @@ function getClientIp(req: Request): string {
 type InteractionCreateArg = Parameters<typeof ai.interactions.create>[0];
 type NonStreamInteraction = { output_text?: string };
 
+const SCAN_MODEL_PRIORITY = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-helium',
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3-flash',
+  'gemini-2.5-flash-lite',
+  'gemma-4-31b-it',
+  'gemma-4-26b-it',
+] as const;
+
 async function createInteractionWithRetry(
   params: Omit<InteractionCreateArg, 'model'>,
   primaryModel: string,
   scanStartMs: number
-): Promise<NonStreamInteraction> {
+): Promise<{ interaction: NonStreamInteraction; modelUsed: string; skippedModels: string[] }> {
   const candidateModels = Array.from(
-    new Set(
-      [
-        primaryModel,
-        'gemini-3.5-flash-lite',
-        'gemini-2.5-flash-lite',
-        'gemini-2.5-flash',
-      ].filter(Boolean)
-    )
+    new Set([primaryModel, ...SCAN_MODEL_PRIORITY].filter(Boolean))
   );
   const TIME_BUDGET_MS = 45_000;
+  const skippedSet = new Set<string>();
   let lastError: unknown;
 
   for (let mIdx = 0; mIdx < candidateModels.length; mIdx += 1) {
@@ -281,7 +288,13 @@ async function createInteractionWithRetry(
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (Date.now() - scanStartMs > TIME_BUDGET_MS) {
-        throw lastError || new Error('Scan timed out while waiting for AI response.');
+        const timeoutErr = (lastError instanceof Error
+          ? lastError
+          : new Error('Scan timed out while waiting for AI response.')) as Error & {
+          skippedModels?: string[];
+        };
+        timeoutErr.skippedModels = Array.from(skippedSet);
+        throw timeoutErr;
       }
       try {
         const res = await ai.interactions.create({
@@ -289,7 +302,11 @@ async function createInteractionWithRetry(
           model,
           stream: false,
         } as InteractionCreateArg);
-        return res as NonStreamInteraction;
+        return {
+          interaction: res as NonStreamInteraction,
+          modelUsed: model,
+          skippedModels: Array.from(skippedSet),
+        };
       } catch (err) {
         lastError = err;
         const msg = err instanceof Error ? err.message : String(err);
@@ -302,11 +319,16 @@ async function createInteractionWithRetry(
         }
         if (/\b429\b|RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(msg)) {
           if (attempt === 0 && Date.now() - scanStartMs < TIME_BUDGET_MS - 12_000) {
-            await new Promise((r) => setTimeout(r, 1200 + Math.floor(Math.random() * 500)));
+            await new Promise((r) => setTimeout(r, 900 + Math.floor(Math.random() * 400)));
             continue;
           }
+          skippedSet.add(model);
           if (hasNextModel) break;
-          throw err;
+          const rateErr = (err instanceof Error ? err : new Error(msg)) as Error & {
+            skippedModels?: string[];
+          };
+          rateErr.skippedModels = Array.from(skippedSet);
+          throw rateErr;
         }
         const isTransient =
           /\b(503|500|502|504)\b|UNAVAILABLE|INTERNAL|DEADLINE_EXCEEDED|fetch failed/i.test(msg);
@@ -321,6 +343,9 @@ async function createInteractionWithRetry(
         throw err;
       }
     }
+  }
+  if (lastError && typeof lastError === 'object') {
+    (lastError as Error & { skippedModels?: string[] }).skippedModels = Array.from(skippedSet);
   }
   throw lastError;
 }
@@ -407,7 +432,7 @@ async function startServer() {
   app.use(securityHeadersMiddleware);
   app.use(express.json({ limit: '8mb' }));
 
-  app.post('/api/scan-register', async (req, res) => {
+  app.post(['/api/scan-register', '/api/scan'], async (req, res) => {
     try {
       // 1. Verify caller is authenticated via Firebase ID token
       const authHeader = String(req.headers.authorization || '');
@@ -737,7 +762,7 @@ async function startServer() {
       ].join('\n');
 
       const primaryModel = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
-      const interaction = await createInteractionWithRetry(
+      const { interaction, modelUsed, skippedModels } = await createInteractionWithRetry(
         {
           store: false,
           system_instruction:
@@ -811,7 +836,10 @@ async function startServer() {
             durationMs: Date.now() - scanStartMs,
             checkedRowTotals: 0,
             matchedRowTotals: 0,
+            modelUsed,
           },
+          modelUsed,
+          skippedModels,
         });
       }
 
@@ -1043,24 +1071,33 @@ async function startServer() {
           durationMs,
           checkedRowTotals,
           matchedRowTotals,
+          modelUsed,
         },
+        modelUsed,
+        skippedModels,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
+      const skippedModels = Array.isArray((err as { skippedModels?: unknown } | null)?.skippedModels)
+        ? ((err as { skippedModels: string[] }).skippedModels)
+        : [];
       if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
         return res.status(502).json({
           error: 'Invalid Gemini API key or permission denied. Check GEMINI_API_KEY configuration.',
+          ...(skippedModels.length > 0 ? { skippedModels } : {}),
         });
       }
       if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429') || /quota|rate.?limit/i.test(msg)) {
         return res.status(429).json({
           error:
             'Free-tier AI rate limit reached temporarily across fallback models. Please wait 30–60 seconds and try again.',
+          ...(skippedModels.length > 0 ? { skippedModels } : {}),
         });
       }
       if (/timed out/i.test(msg)) {
         return res.status(504).json({
           error: 'Scan took too long on the server. Please crop the photo and try again.',
+          ...(skippedModels.length > 0 ? { skippedModels } : {}),
         });
       }
       if (msg.includes('invalid JSON')) {

@@ -267,6 +267,7 @@ export interface ValidatedScanApiResponse {
     matchedRowTotals: number;
   };
   modelUsed?: string;
+  skippedModels?: string[];
   detectedRoundLabel?: string;
   unmatchedSubjects?: string[];
   detectedSubjects: Array<{ name: string; maxMarks: number }>;
@@ -441,6 +442,9 @@ export function validateScanApiResponse(raw: unknown): ValidatedScanApiResponse 
       : {}),
     ...(validatedMeta ? { meta: validatedMeta } : {}),
     ...(typeof obj.modelUsed === 'string' ? { modelUsed: sanitizeText(obj.modelUsed, 80) } : {}),
+    ...(Array.isArray(obj.skippedModels)
+      ? { skippedModels: sanitizeNameArray(obj.skippedModels, 25) }
+      : {}),
     ...(typeof obj.detectedRoundLabel === 'string'
       ? { detectedRoundLabel: sanitizeText(obj.detectedRoundLabel, 60) }
       : {}),

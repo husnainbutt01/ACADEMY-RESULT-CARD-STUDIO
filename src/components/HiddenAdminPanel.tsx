@@ -97,6 +97,7 @@ import { AdminActivityTab } from './AdminActivityTab';
 import { AdminNoticesTab } from './AdminNoticesTab';
 import { AdminRecoveryVault } from './AdminRecoveryVault';
 import { AdminWarningsTab } from './AdminWarningsTab';
+import { AiApiLiveMonitorCard } from './AiApiLiveMonitorCard';
 
 interface HiddenAdminPanelProps {
   currentUser: StaffUser;
@@ -1177,6 +1178,9 @@ export function HiddenAdminPanel({
           );
         })}
       </div>
+
+      {/* Live AI Scanner Quota & Model Health Monitor (1:00 PM PKT / 08:00 UTC Daily Cycle) */}
+      <AiApiLiveMonitorCard defaultExpanded />
 
       {/* Optional Change Admin Panel Password Form (visible inside System or via header shortcut) */}
       {showChangePw && (
