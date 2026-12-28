@@ -99,10 +99,9 @@ import type {
 import { AdminNoticesBanner } from './components/AdminNoticesBanner';
 import { computeClassResults } from './utils/calculations';
 import {
+  isStudentResultQrSynced,
   publishDirectVerifiedPayload,
   publishVerifiedResultWithStatus,
-  publishVerifiedResultsAllClasses,
-  publishVerifiedResultsBatch,
   setActiveVerificationPrincipalId,
   type VerifiedResultRecord,
 } from './utils/resultVerification';
@@ -916,8 +915,32 @@ export default function App() {
     const unsubs = pairs.map(({ classId, principalId }) =>
       subscribeStudents(classId, principalId, (list) => {
         setStudentsByClass((prev) => {
-          cacheStudentsForClass(classId, list);
-          return { ...prev, [classId]: list };
+          const pendingOps = loadPendingOps();
+          const pendingStudentsById = new Map<string, StudentRecord>();
+          for (const op of pendingOps) {
+            if (op.type === 'saveStudents') {
+              const p = op.payload as { classId: string; students: StudentRecord[] };
+              if (p.classId === classId && Array.isArray(p.students)) {
+                for (const ps of p.students) {
+                  pendingStudentsById.set(ps.id, ps);
+                }
+              }
+            }
+          }
+          const serverIds = new Set(list.map((s) => s.id));
+          const merged = list.map((srv) => pendingStudentsById.get(srv.id) || srv);
+          const prevList = prev[classId] || [];
+          for (const localStu of prevList) {
+            if (
+              !serverIds.has(localStu.id) &&
+              (localStu.id.startsWith('stu_local_') || pendingStudentsById.has(localStu.id))
+            ) {
+              merged.push(localStu);
+            }
+          }
+          merged.sort((a, b) => a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true }));
+          cacheStudentsForClass(classId, merged);
+          return { ...prev, [classId]: merged };
         });
       })
     );
@@ -1082,60 +1105,7 @@ export default function App() {
     return true;
   };
 
-  // Automatic zero-click QR verification for all saved & existing results whenever QR is enabled
-  useEffect(() => {
-    if (
-      !canUseFirestore ||
-      !isOnline ||
-      !staffUser ||
-      schoolConfig.showQrCode === false ||
-      classes.length === 0
-    ) {
-      return;
-    }
-
-    const totalStudentRecords = classes.reduce(
-      (sum, cls) => sum + (studentsByClass[cls.id]?.length || 0),
-      0
-    );
-    if (totalStudentRecords === 0) return;
-
-    const timer = window.setTimeout(() => {
-      const gradingRules = {
-        failStatusLabel: schoolConfig.failStatusLabel,
-        failGradeLabel: schoolConfig.failGradeLabel,
-        gradingScale: schoolConfig.gradingScale,
-      };
-      const allEntries = classes.flatMap((cls) => {
-        const list = studentsByClass[cls.id] || [];
-        if (list.length === 0) return [];
-        const computed = computeClassResults(
-          cls,
-          list,
-          schoolConfig.passingPercentage,
-          undefined,
-          gradingRules
-        );
-        return computed.map((result) => ({ schoolClass: cls, result }));
-      });
-      if (allEntries.length === 0) return;
-      void publishVerifiedResultsAllClasses(schoolConfig, allEntries, {
-        force: false,
-        queueIfOffline: true,
-      }).then((summary) => {
-        if (summary.queuedOffline) {
-          setPendingCount(loadPendingOps().length);
-        } else if (summary.failed > 0 && summary.lastError) {
-          console.error('[QR Verify] Background auto-sync error:', summary);
-          showToast(`QR Cloud Sync Error: ${summary.lastError}`);
-        }
-      });
-    }, 600);
-
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [canUseFirestore, isOnline, staffUser, schoolConfig, classes, studentsByClass, showToast]);
+  // QR verification syncing is strictly manual ("Save & Sync QR" / "Sync All QR Codes") — zero auto background writes.
 
   // Handlers with offline-first persistence + role/lock/tenant enforcement
   const handleSaveSchoolConfig = async (cfg: Omit<SchoolConfig, 'updatedAt'>) => {
@@ -1498,33 +1468,43 @@ export default function App() {
     const clsName = activeClass?.name || activeClassId;
     const tenantPrincipalId = activeClass?.principalId || getEffectivePrincipalId(staffUser);
 
+    // Local-first: create & persist student to React state + localStorage BEFORE Firestore sync
+    const localId = `${canUseFirestore ? 'stu' : 'stu_local'}_${Date.now().toString(36)}_${Math.random()
+      .toString(36)
+      .slice(2, 6)}`;
+    const localStu: StudentRecord = {
+      ...studentData,
+      principalId: tenantPrincipalId,
+      id: localId,
+      classId: activeClassId,
+    };
+
+    setStudentsByClass((prev) => {
+      const existing = prev[activeClassId] || [];
+      const byId = new Map(existing.map((s) => [s.id, s]));
+      byId.set(localStu.id, localStu);
+      const nextList = Array.from(byId.values()).sort((a, b) =>
+        a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
+      );
+      cacheStudentsForClass(activeClassId, nextList);
+      return { ...prev, [activeClassId]: nextList };
+    });
+
     if (canUseFirestore) {
-      const created = await addStudent(activeClassId, studentData, tenantPrincipalId);
-      setStudentsByClass((prev) => {
-        const existing = prev[activeClassId] || [];
-        const byId = new Map(existing.map((s) => [s.id, s]));
-        byId.set(created.id, created);
-        const nextList = Array.from(byId.values()).sort((a, b) =>
-          a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
+      try {
+        await upsertStudentsForScanBatch(
+          activeClassId,
+          [{ preassignedId: localStu.id, student: studentData }],
+          tenantPrincipalId
         );
-        cacheStudentsForClass(activeClassId, nextList);
-        return { ...prev, [activeClassId]: nextList };
-      });
-      if (isOnline) markLastSyncedNow();
+        if (isOnline) markLastSyncedNow();
+      } catch (err) {
+        console.warn('[AddStudent] Cloud sync pending:', err);
+        const q = enqueuePendingOp('saveStudents', { classId: activeClassId, students: [localStu] });
+        setPendingCount(q.length);
+        showToast('Saved locally; Cloud QR sync pending');
+      }
     } else {
-      const localStu: StudentRecord = {
-        ...studentData,
-        principalId: tenantPrincipalId,
-        id: `stu_local_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-        classId: activeClassId,
-      };
-      setStudentsByClass((prev) => {
-        const nextList = [...(prev[activeClassId] || []), localStu].sort((a, b) =>
-          a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
-        );
-        cacheStudentsForClass(activeClassId, nextList);
-        return { ...prev, [activeClassId]: nextList };
-      });
       const q = enqueuePendingOp('addStudent', { classId: activeClassId, student: studentData });
       setPendingCount(q.length);
     }
@@ -1623,31 +1603,7 @@ export default function App() {
 
     if (canUseFirestore) {
       void saveStudentsBatch(activeClassId, changedSubset);
-      if (isOnline && activeClass && schoolConfig.showQrCode !== false) {
-        markLastSyncedNow();
-        const nextList = (studentsByClass[activeClassId] || [])
-          .map((s) => updatedMap.get(s.id) || s);
-        const computed = computeClassResults(
-          activeClass,
-          nextList,
-          schoolConfig.passingPercentage,
-          undefined,
-          gradingRules
-        );
-        const changedIds = new Set(changedSubset.map((s) => s.id));
-        void publishVerifiedResultsBatch(
-          schoolConfig,
-          activeClass,
-          computed.filter((r) => changedIds.has(r.student.id)),
-          { force: true, queueIfOffline: true }
-        ).then((summary) => {
-          if (summary.queuedOffline) {
-            setPendingCount(loadPendingOps().length);
-          } else if (summary.failed > 0 && summary.lastError) {
-            showToast(`QR Sync Error: ${summary.lastError}`);
-          }
-        });
-      } else if (isOnline && activeClass) {
+      if (isOnline && activeClass) {
         markLastSyncedNow();
       }
     } else {
@@ -1655,27 +1611,6 @@ export default function App() {
         classId: activeClassId,
         students: changedSubset,
       });
-      if (activeClass && schoolConfig.showQrCode !== false) {
-        const nextList = (studentsByClass[activeClassId] || []).map(
-          (s) => updatedMap.get(s.id) || s
-        );
-        const computed = computeClassResults(
-          activeClass,
-          nextList,
-          schoolConfig.passingPercentage,
-          undefined,
-          gradingRules
-        );
-        const changedIds = new Set(changedSubset.map((s) => s.id));
-        void publishVerifiedResultsBatch(
-          schoolConfig,
-          activeClass,
-          computed.filter((r) => changedIds.has(r.student.id)),
-          { force: true, queueIfOffline: true }
-        ).then(() => {
-          setPendingCount(loadPendingOps().length);
-        });
-      }
       setPendingCount(loadPendingOps().length);
     }
 
@@ -1804,72 +1739,59 @@ export default function App() {
     const clsName = targetCls?.name || classId;
     const tenantPrincipalId = targetCls?.principalId || getEffectivePrincipalId(staffUser);
 
+    const stamp = Date.now().toString(36);
+    const localRows: StudentRecord[] = items.map((entry, idx) => ({
+      ...entry.student,
+      principalId: tenantPrincipalId,
+      id: entry.existingId || `${canUseFirestore ? 'stu' : 'stu_local'}_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+      classId,
+    }));
+
+    // Local-first: save immediately to React state + localStorage BEFORE attempting cloud sync
+    const existingListSnapshot = studentsByClass[classId] || [];
+    const mergedById = new Map(existingListSnapshot.map((s) => [s.id, s]));
+    for (const row of localRows) {
+      mergedById.set(row.id, row);
+    }
+    const mergedList = Array.from(mergedById.values()).sort((a, b) =>
+      a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
+    );
+    cacheStudentsForClass(classId, mergedList);
+    setStudentsByClass((prev) => {
+      const current = prev[classId] || [];
+      const byId = new Map(current.map((s) => [s.id, s]));
+      for (const row of localRows) {
+        byId.set(row.id, row);
+      }
+      const nextMerged = Array.from(byId.values()).sort((a, b) =>
+        a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
+      );
+      cacheStudentsForClass(classId, nextMerged);
+      return { ...prev, [classId]: nextMerged };
+    });
+
+    let scanCloudPending = false;
     if (canUseFirestore) {
-      const saved = await upsertStudentsForScanBatch(classId, items, tenantPrincipalId);
-      setStudentsByClass((prev) => {
-        const existingList = prev[classId] || [];
-        const byId = new Map(existingList.map((s) => [s.id, s]));
-        for (const row of saved) {
-          byId.set(row.id, row);
-        }
-        const merged = Array.from(byId.values()).sort((a, b) =>
-          a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
+      try {
+        await upsertStudentsForScanBatch(
+          classId,
+          items.map((entry, idx) => ({
+            existingId: entry.existingId,
+            preassignedId: localRows[idx].id,
+            student: entry.student,
+          })),
+          tenantPrincipalId
         );
-        cacheStudentsForClass(classId, merged);
-        return { ...prev, [classId]: merged };
-      });
-      if (isOnline) {
-        markLastSyncedNow();
-        if (targetCls) {
-          const existingList = studentsByClass[classId] || [];
-          const byId = new Map(existingList.map((s) => [s.id, s]));
-          for (const row of saved) {
-            byId.set(row.id, row);
-          }
-          const computed = computeClassResults(
-            targetCls,
-            Array.from(byId.values()),
-            schoolConfig.passingPercentage,
-            undefined,
-            gradingRules
-          );
-          const savedIds = new Set(saved.map((r) => r.id));
-          if (schoolConfig.showQrCode !== false) {
-            void publishVerifiedResultsBatch(
-              schoolConfig,
-              targetCls,
-              computed.filter((r) => savedIds.has(r.student.id)),
-              { force: true, queueIfOffline: true }
-            ).then((summary) => {
-              if (summary.queuedOffline) {
-                setPendingCount(loadPendingOps().length);
-              } else if (summary.failed > 0 && summary.lastError) {
-                showToast(`QR Sync Error: ${summary.lastError}`);
-              }
-            });
-          }
+        if (isOnline && targetCls) {
+          markLastSyncedNow();
         }
+      } catch (err) {
+        scanCloudPending = true;
+        console.warn('[ScanBatch] Saved locally; cloud sync pending:', err);
+        enqueuePendingOp('saveStudents', { classId, students: localRows });
+        setPendingCount(loadPendingOps().length);
       }
     } else {
-      const stamp = Date.now().toString(36);
-      const localRows: StudentRecord[] = items.map((entry, idx) => ({
-        ...entry.student,
-        principalId: tenantPrincipalId,
-        id: entry.existingId || `stu_local_${stamp}_${idx}`,
-        classId,
-      }));
-      setStudentsByClass((prev) => {
-        const existingList = prev[classId] || [];
-        const byId = new Map(existingList.map((s) => [s.id, s]));
-        for (const row of localRows) {
-          byId.set(row.id, row);
-        }
-        const merged = Array.from(byId.values()).sort((a, b) =>
-          a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
-        );
-        cacheStudentsForClass(classId, merged);
-        return { ...prev, [classId]: merged };
-      });
       const existingToSave = localRows.filter((r) => items.some((i) => i.existingId === r.id));
       const newToAdd = items.filter((i) => !i.existingId);
       if (existingToSave.length > 0) {
@@ -1885,9 +1807,13 @@ export default function App() {
       'marks',
       'AI Register Scan Saved',
       `${items.length} students saved to Class ${clsName} (${roundLabel})`,
-      !isOnline || offlineModeActive
+      !isOnline || offlineModeActive || scanCloudPending
     );
-    showToast(`${items.length} students saved to Class ${clsName} (${roundLabel})!`);
+    showToast(
+      scanCloudPending
+        ? 'Saved locally; Cloud QR sync pending'
+        : `${items.length} students saved to Class ${clsName} (${roundLabel})!`
+    );
   };
 
   const handleSaveMethod3Result = async (
@@ -1914,76 +1840,67 @@ export default function App() {
       ...metaUpdates,
     };
 
-    let savedStudent: StudentRecord;
-    if (canUseFirestore) {
-      const savedRows = await upsertStudentsForScanBatch(
-        payload.classId,
-        [
-          {
-            existingId: payload.existingStudentId,
-            student: payload.student,
-          },
-        ],
-        tenantPrincipalId
+    // 1. Local-first: assign ID and immediately persist to React state + localStorage BEFORE Firestore sync
+    const stamp = Date.now().toString(36);
+    const deterministicId =
+      payload.existingStudentId ||
+      `${canUseFirestore ? 'stu' : 'stu_local'}_${stamp}_${Math.random().toString(36).slice(2, 6)}`;
+
+    const savedStudent: StudentRecord = {
+      ...payload.student,
+      principalId: tenantPrincipalId,
+      id: deterministicId,
+      classId: payload.classId,
+    };
+
+    const existingListSnapshot = studentsByClass[payload.classId] || [];
+    const mergedMap = new Map(existingListSnapshot.map((s) => [s.id, s]));
+    mergedMap.set(savedStudent.id, savedStudent);
+    const mergedList = Array.from(mergedMap.values()).sort((a, b) =>
+      a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
+    );
+    cacheStudentsForClass(payload.classId, mergedList);
+
+    setStudentsByClass((prev) => {
+      const existingList = prev[payload.classId] || [];
+      const byId = new Map(existingList.map((s) => [s.id, s]));
+      byId.set(savedStudent.id, savedStudent);
+      const nextMerged = Array.from(byId.values()).sort((a, b) =>
+        a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
       );
-      if (!savedRows[0]) {
-        throw new Error('Failed to save student result.');
-      }
-      savedStudent = savedRows[0];
-      setStudentsByClass((prev) => {
-        const existingList = prev[payload.classId] || [];
-        const byId = new Map(existingList.map((s) => [s.id, s]));
-        byId.set(savedStudent.id, savedStudent);
-        const merged = Array.from(byId.values()).sort((a, b) =>
-          a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
+      cacheStudentsForClass(payload.classId, nextMerged);
+      return { ...prev, [payload.classId]: nextMerged };
+    });
+
+    let studentSyncPending = false;
+    let studentSyncError: string | undefined;
+
+    // 2. Save class student record (never auto-writes verifiedResults QR doc; QR sync is manual-only)
+    if (canUseFirestore) {
+      try {
+        await upsertStudentsForScanBatch(
+          payload.classId,
+          [
+            {
+              existingId: payload.existingStudentId,
+              preassignedId: savedStudent.id,
+              student: payload.student,
+            },
+          ],
+          tenantPrincipalId
         );
-        cacheStudentsForClass(payload.classId, merged);
-        return { ...prev, [payload.classId]: merged };
-      });
-      if (isOnline) {
-        markLastSyncedNow();
-        const existingList = studentsByClass[payload.classId] || [];
-        const byId = new Map(existingList.map((s) => [s.id, s]));
-        byId.set(savedStudent.id, savedStudent);
-        const computed = computeClassResults(
-          updatedClass,
-          Array.from(byId.values()),
-          schoolConfig.passingPercentage,
-          undefined,
-          gradingRules
-        );
-        const targetRes = computed.find((r) => r.student.id === savedStudent.id);
-        if (targetRes && schoolConfig.showQrCode !== false) {
-          void publishVerifiedResultWithStatus(schoolConfig, updatedClass, targetRes, {
-            force: true,
-            queueIfOffline: true,
-          }).then((outcome) => {
-            if (outcome.queuedOffline) {
-              setPendingCount(loadPendingOps().length);
-            } else if (!outcome.ok && outcome.error) {
-              showToast(`QR Sync Error: ${outcome.error}`);
-            }
-          });
+        if (isOnline) {
+          markLastSyncedNow();
         }
+      } catch (stuSyncErr) {
+        studentSyncPending = true;
+        studentSyncError = stuSyncErr instanceof Error ? stuSyncErr.message : 'Cloud sync pending';
+        console.warn('[Method 3] Student cloud sync failed; preserved in localStorage:', stuSyncErr);
+        enqueuePendingOp('saveStudents', { classId: payload.classId, students: [savedStudent] });
+        setPendingCount(loadPendingOps().length);
       }
     } else {
-      const stamp = Date.now().toString(36);
-      savedStudent = {
-        ...payload.student,
-        principalId: tenantPrincipalId,
-        id: payload.existingStudentId || `stu_local_${stamp}`,
-        classId: payload.classId,
-      };
-      setStudentsByClass((prev) => {
-        const existingList = prev[payload.classId] || [];
-        const byId = new Map(existingList.map((s) => [s.id, s]));
-        byId.set(savedStudent.id, savedStudent);
-        const merged = Array.from(byId.values()).sort((a, b) =>
-          a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
-        );
-        cacheStudentsForClass(payload.classId, merged);
-        return { ...prev, [payload.classId]: merged };
-      });
+      studentSyncPending = true;
       if (payload.existingStudentId) {
         enqueuePendingOp('saveStudents', { classId: payload.classId, students: [savedStudent] });
       } else {
@@ -1992,21 +1909,95 @@ export default function App() {
       setPendingCount(loadPendingOps().length);
     }
 
+    const computed = computeClassResults(
+      updatedClass,
+      mergedList,
+      schoolConfig.passingPercentage,
+      undefined,
+      gradingRules
+    );
+    const targetRes = computed.find((r) => r.student.id === savedStudent.id);
+    const qrSynced = targetRes
+      ? isStudentResultQrSynced(schoolConfig, updatedClass, targetRes)
+      : false;
+
     logAction(
       'marks',
       payload.existingStudentId
         ? 'Updated Result Card (Method 3)'
         : 'Created Result Card (Method 3)',
       `${savedStudent.name} (Roll ${savedStudent.rollNo}) in Class ${updatedClass.name}`,
-      !isOnline || offlineModeActive
-    );
-    showToast(
-      isOnline && !offlineModeActive
-        ? 'Result saved successfully!'
-        : 'Result saved locally — will sync automatically!'
+      !isOnline || offlineModeActive || studentSyncPending
     );
 
-    return { savedStudent, updatedClass };
+    showToast(
+      studentSyncPending
+        ? 'Saved locally; click Save & Sync QR when online'
+        : 'Result saved locally! Click Save & Sync QR to publish QR.'
+    );
+
+    return {
+      savedStudent,
+      updatedClass,
+      qrSyncPending: !qrSynced,
+      qrSyncError: studentSyncError,
+    };
+  };
+
+  const handleRetryMethod3CloudSync = async (
+    classId: string,
+    studentId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const targetCls = classes.find((c) => c.id === classId);
+    const list = studentsByClass[classId] || [];
+    const targetStu = list.find((s) => s.id === studentId);
+    if (!targetCls || !targetStu) {
+      return { ok: false, error: 'Student or class record not found locally.' };
+    }
+    if (!isOnline || !auth.currentUser) {
+      showToast('Saved locally; connect to internet and click Retry Sync.');
+      return { ok: false, error: 'Connect to internet and sign in to sync QR.' };
+    }
+    try {
+      const tenantPrincipalId = targetCls.principalId || getEffectivePrincipalId(staffUser);
+      await upsertStudentsForScanBatch(
+        classId,
+        [
+          {
+            existingId: targetStu.id.startsWith('stu_local_') ? undefined : targetStu.id,
+            preassignedId: targetStu.id,
+            student: targetStu,
+          },
+        ],
+        tenantPrincipalId
+      );
+      const computed = computeClassResults(
+        targetCls,
+        list,
+        schoolConfig.passingPercentage,
+        undefined,
+        gradingRules
+      );
+      const targetRes = computed.find((r) => r.student.id === studentId);
+      if (!targetRes) {
+        return { ok: false, error: 'Unable to compute student verification record.' };
+      }
+      const outcome = await publishVerifiedResultWithStatus(schoolConfig, targetCls, targetRes, {
+        force: true,
+        queueIfOffline: false,
+      });
+      if (outcome.ok) {
+        markLastSyncedNow();
+        showToast('QR Synced ✓');
+        return { ok: true };
+      }
+      showToast('Saved locally; QR sync failed');
+      return { ok: false, error: outcome.error || 'QR sync failed.' };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Cloud sync failed';
+      showToast('Saved locally; QR sync failed');
+      return { ok: false, error: errMsg };
+    }
   };
 
   const handleDeleteStudent = async (studentId: string) => {
@@ -2788,6 +2779,7 @@ export default function App() {
               onCreateClass={handleCreateClass}
               onRefreshClassStudents={handleRefreshClassStudents}
               onSaveResult={handleSaveMethod3Result}
+              onRetryCloudSync={handleRetryMethod3CloudSync}
             />
           </ErrorBoundary>
         ) : activeTab === 'saved' ? (
@@ -3215,6 +3207,7 @@ export default function App() {
                 schoolClass={printClass}
                 result={res}
                 pageBreak={printResultsList.length > 1}
+                skipAutoPublish
               />
             ))}
           </div>

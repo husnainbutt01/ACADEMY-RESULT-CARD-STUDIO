@@ -2036,6 +2036,7 @@ export async function upsertStudentsForScanBatch(
   classId: string,
   items: Array<{
     existingId?: string;
+    preassignedId?: string;
     student: Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'>;
   }>,
   principalId: string
@@ -2050,7 +2051,9 @@ export async function upsertStudentsForScanBatch(
     const isUpdate = Boolean(entry.existingId);
     const studentId = entry.existingId
       ? sanitizeId(entry.existingId)
-      : `stu_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`;
+      : entry.preassignedId
+        ? sanitizeId(entry.preassignedId)
+        : `stu_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`;
 
     const cleanRoll = sanitizeText(s.rollNo, 30) || String(idx + 1);
     const cleanName = sanitizeText(s.name, 80) || 'Student';

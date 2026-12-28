@@ -15,7 +15,8 @@ import type { SchoolConfig, SubjectConfig } from './types/school';
 const app = initializeApp(firebaseConfig);
 
 // --- Automatic Multi-Database Sharding Configuration ---
-export const PRIMARY_DATABASE_ID: string = firebaseConfig.firestoreDatabaseId || '(default)';
+export const PRIMARY_DATABASE_ID: string =
+  firebaseConfig.firestoreDatabaseId || 'ai-studio-f8a9a899-7dc0-45db-bf09-87e8462c2176';
 export const DATABASE_SHARDS: readonly string[] = Array.from(
   new Set([PRIMARY_DATABASE_ID, 'shard-2', 'shard-3'])
 );
@@ -67,9 +68,8 @@ export function normalizeDatabaseId(dbId?: string | null): string {
 }
 
 /**
- * Returns a persistent-cache-enabled Firestore instance for any named database.
- * Each database gets persistentLocalCache + persistentMultipleTabManager so
- * page reloads and multi-tab browsing read from local IndexedDB instead of burning reads.
+ * Returns a persistent-cache + long-polling Firestore instance for any named database.
+ * experimentalForceLongPolling avoids WebChannel 10s connection hangs in restricted browsers/iframes.
  */
 export function getDbById(databaseId?: string | null): Firestore {
   const targetId = isValidDatabaseId(databaseId) ? databaseId : PRIMARY_DATABASE_ID;
@@ -81,6 +81,7 @@ export function getDbById(databaseId?: string | null): Firestore {
     instance = initializeFirestore(
       app,
       {
+        experimentalForceLongPolling: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
@@ -88,7 +89,17 @@ export function getDbById(databaseId?: string | null): Firestore {
       targetId
     );
   } catch {
-    instance = getFirestore(app, targetId);
+    try {
+      instance = initializeFirestore(
+        app,
+        {
+          experimentalForceLongPolling: true,
+        },
+        targetId
+      );
+    } catch {
+      instance = getFirestore(app, targetId);
+    }
   }
   dbInstanceCache.set(targetId, instance);
   return instance;

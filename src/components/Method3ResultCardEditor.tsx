@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Save,
   Search,
+  ShieldCheck,
   Trash2,
   UserPlus,
   Users,
@@ -36,6 +37,7 @@ import {
   getStudentRoundEntry,
 } from '../utils/calculations';
 import { downloadSingleStudentPdf } from '../utils/pdfExport';
+import { isStudentResultQrSynced } from '../utils/resultVerification';
 import { sanitizeText } from '../utils/sanitize';
 
 export interface Method3SavePayload {
@@ -52,6 +54,8 @@ export interface Method3SavePayload {
 export interface Method3SaveResult {
   savedStudent: StudentRecord;
   updatedClass: SchoolClass;
+  qrSyncPending?: boolean;
+  qrSyncError?: string;
 }
 
 interface Method3ResultCardEditorProps {
@@ -65,6 +69,7 @@ interface Method3ResultCardEditorProps {
   ) => Promise<SchoolClass>;
   onRefreshClassStudents?: (classId: string) => Promise<StudentRecord[]>;
   onSaveResult: (payload: Method3SavePayload) => Promise<Method3SaveResult>;
+  onRetryCloudSync?: (classId: string, studentId: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 interface EditableSubjectRow {
@@ -219,6 +224,7 @@ export function Method3ResultCardEditor({
   onCreateClass,
   onRefreshClassStudents,
   onSaveResult,
+  onRetryCloudSync,
 }: Method3ResultCardEditorProps) {
   // Screen view: 'entry' (Add New + Choose Existing) or 'editor' (Live WYSIWYG Result Card)
   const [view, setView] = useState<'entry' | 'editor'>('entry');
@@ -254,6 +260,8 @@ export function Method3ResultCardEditor({
   const [saving, setSaving] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [editorError, setEditorError] = useState<string | null>(null);
+  const [qrSyncStatus, setQrSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
+  const [qrSyncError, setQrSyncError] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
 
   const activeClass = useMemo(
@@ -558,6 +566,19 @@ export function Method3ResultCardEditor({
     setRemarks(entry.remarks || stu.remarks || '');
     setSubjectRows(buildRowsFromStudent(stu, cls, firstRound));
     setEditorError(null);
+    const list = studentsByClass[cls.id] || [];
+    const computed = computeClassResults(cls, list, schoolConfig.passingPercentage, undefined, {
+      failStatusLabel: schoolConfig.failStatusLabel,
+      failGradeLabel: schoolConfig.failGradeLabel,
+      gradingScale: schoolConfig.gradingScale,
+    });
+    const matched = computed.find((r) => r.student.id === stu.id);
+    const isSynced =
+      matched && schoolConfig.showQrCode !== false
+        ? isStudentResultQrSynced(schoolConfig, cls, matched)
+        : false;
+    setQrSyncStatus(isSynced ? 'synced' : 'idle');
+    setQrSyncError(null);
     setDirty(false);
     setView('editor');
   };
@@ -623,6 +644,8 @@ export function Method3ResultCardEditor({
     setLateDays('');
     setRemarks('');
     setSubjectRows(buildBlankRowsForClass(targetCls));
+    setQrSyncStatus('idle');
+    setQrSyncError(null);
     setDirty(false);
     setShowNewForm(false);
     setView('editor');
@@ -663,8 +686,8 @@ export function Method3ResultCardEditor({
     setDirty(true);
   };
 
-  const executeSave = async (shouldPrintPdf: boolean) => {
-    if (!activeClass || isLockedForUser || saving || exportingPdf) return;
+  const executeSave = async (shouldPrintPdf: boolean): Promise<Method3SaveResult | null> => {
+    if (!activeClass || isLockedForUser || saving || exportingPdf) return null;
     setEditorError(null);
 
     const cleanName = sanitizeText(studentName, 80);
@@ -673,11 +696,11 @@ export function Method3ResultCardEditor({
 
     if (!cleanName) {
       setEditorError('Please Student Name darj karein.');
-      return;
+      return null;
     }
     if (!cleanRoll) {
       setEditorError('Please Roll Number darj karein.');
-      return;
+      return null;
     }
 
     const dupStudent = findDuplicateRollStudent(
@@ -689,13 +712,13 @@ export function Method3ResultCardEditor({
       setEditorError(
         `Roll #${cleanRoll} pehle se mojood hai (${dupStudent.name}). Please alag Roll Number darj karein.`
       );
-      return;
+      return null;
     }
 
     const validRows = subjectRows.filter((r) => r.name.trim().length > 0);
     if (validRows.length === 0) {
       setEditorError('Kam az kam ek subject ka naam darj karein.');
-      return;
+      return null;
     }
 
     const rounds = getClassRounds(activeClass);
@@ -775,7 +798,7 @@ export function Method3ResultCardEditor({
       } else {
         if (nextSubjects.length >= 15) {
           setEditorError('Class mein maximum 15 subjects ho sakte hain.');
-          return;
+          return null;
         }
         subId = makeSubjectSlugId(subName, usedIds);
         nextSubjects.push({
@@ -851,6 +874,8 @@ export function Method3ResultCardEditor({
       });
 
       setEditorStudentId(result.savedStudent.id);
+      setQrSyncStatus(result.qrSyncPending === false ? 'synced' : 'idle');
+      setQrSyncError(null);
       // Sync row canonicalIds so further edits map to saved IDs seamlessly
       setSubjectRows((prev) =>
         prev.map((row) => {
@@ -892,12 +917,55 @@ export function Method3ResultCardEditor({
           setExportingPdf(false);
         }
       }
+      return result;
     } catch (err) {
       setEditorError(err instanceof Error ? err.message : 'Result save karne mein error aaya.');
+      return null;
     } finally {
       setSaving(false);
     }
   };
+
+  const handleSaveAndSyncQrClick = async () => {
+    if (!onRetryCloudSync || !activeClass || isLockedForUser || saving || exportingPdf || qrSyncStatus === 'syncing') {
+      return;
+    }
+    setQrSyncStatus('syncing');
+    setQrSyncError(null);
+    try {
+      let targetClassId = activeClass.id;
+      let targetStudentId = editorStudentId;
+      if (!targetStudentId || dirty) {
+        const saved = await executeSave(false);
+        if (!saved) {
+          setQrSyncStatus('idle');
+          return;
+        }
+        targetClassId = saved.updatedClass.id;
+        targetStudentId = saved.savedStudent.id;
+      }
+      const res = await onRetryCloudSync(targetClassId, targetStudentId);
+      if (res.ok) {
+        setQrSyncStatus('synced');
+        setQrSyncError(null);
+      } else {
+        setQrSyncStatus('error');
+        setQrSyncError(res.error || 'QR sync failed. Check internet connection and retry.');
+      }
+    } catch (err) {
+      setQrSyncStatus('error');
+      setQrSyncError(
+        err instanceof Error ? err.message : 'QR sync failed. Check internet connection and retry.'
+      );
+    }
+  };
+
+  const effectiveQrStatus: 'idle' | 'syncing' | 'synced' | 'error' =
+    qrSyncStatus === 'syncing'
+      ? 'syncing'
+      : dirty && qrSyncStatus === 'synced'
+        ? 'idle'
+        : qrSyncStatus;
 
   // ==================== VIEW 1: ENTRY SCREEN ====================
   if (view === 'entry') {
@@ -1317,7 +1385,7 @@ export function Method3ResultCardEditor({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={saving || exportingPdf || isLockedForUser}
+            disabled={saving || exportingPdf || isLockedForUser || effectiveQrStatus === 'syncing'}
             onClick={() => void executeSave(false)}
             className="grad-method2 inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-bold text-white rounded-xl shadow-md hover:opacity-95 disabled:opacity-50"
           >
@@ -1328,6 +1396,44 @@ export function Method3ResultCardEditor({
             )}
             {saving && !exportingPdf ? 'Saving...' : 'Save Result'}
           </button>
+
+          {schoolConfig.showQrCode !== false && onRetryCloudSync && (
+            <button
+              type="button"
+              disabled={
+                saving ||
+                exportingPdf ||
+                isLockedForUser ||
+                effectiveQrStatus === 'syncing' ||
+                effectiveQrStatus === 'synced'
+              }
+              onClick={() => void handleSaveAndSyncQrClick()}
+              className={`inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-bold rounded-xl shadow-md transition-colors disabled:cursor-not-allowed ${
+                effectiveQrStatus === 'syncing'
+                  ? 'bg-slate-700 text-white opacity-75'
+                  : effectiveQrStatus === 'synced'
+                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 shadow-none'
+                    : effectiveQrStatus === 'error'
+                      ? 'bg-red-600 hover:bg-red-700 text-white cursor-pointer'
+                      : 'bg-[#3d5af1] hover:bg-[#324ad1] text-white cursor-pointer'
+              }`}
+            >
+              {effectiveQrStatus === 'syncing' ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : effectiveQrStatus === 'synced' ? (
+                <ShieldCheck className="w-4 h-4 text-emerald-600" />
+              ) : (
+                <RefreshCw className="w-4 h-4" />
+              )}
+              {effectiveQrStatus === 'syncing'
+                ? 'Syncing QR...'
+                : effectiveQrStatus === 'synced'
+                  ? 'QR Synced ✓'
+                  : effectiveQrStatus === 'error'
+                    ? 'Retry Sync'
+                    : 'Save & Sync QR'}
+            </button>
+          )}
 
           <button
             type="button"
@@ -1359,6 +1465,34 @@ export function Method3ResultCardEditor({
         >
           <AlertTriangle className="w-4 h-4 shrink-0" />
           {editorError}
+        </div>
+      )}
+
+      {effectiveQrStatus === 'error' && activeClass && (
+        <div
+          role="alert"
+          className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-900 text-xs flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <p className="font-bold">QR Sync Error — Result safely stored locally</p>
+              {qrSyncError && (
+                <p className="text-[11px] text-red-700 mt-0.5 break-all">{qrSyncError}</p>
+              )}
+            </div>
+          </div>
+          {onRetryCloudSync && (
+            <button
+              type="button"
+              disabled={saving || exportingPdf}
+              onClick={() => void handleSaveAndSyncQrClick()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold transition-colors disabled:opacity-55 shrink-0 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Retry Sync
+            </button>
+          )}
         </div>
       )}
 
@@ -1874,7 +2008,7 @@ export function Method3ResultCardEditor({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={saving || exportingPdf || isLockedForUser}
+            disabled={saving || exportingPdf || isLockedForUser || effectiveQrStatus === 'syncing'}
             onClick={() => void executeSave(false)}
             className="grad-method2 inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white rounded-xl shadow-md hover:opacity-95 disabled:opacity-50"
           >
@@ -1885,6 +2019,44 @@ export function Method3ResultCardEditor({
             )}
             {saving && !exportingPdf ? 'Saving...' : 'Save Result'}
           </button>
+
+          {schoolConfig.showQrCode !== false && onRetryCloudSync && (
+            <button
+              type="button"
+              disabled={
+                saving ||
+                exportingPdf ||
+                isLockedForUser ||
+                effectiveQrStatus === 'syncing' ||
+                effectiveQrStatus === 'synced'
+              }
+              onClick={() => void handleSaveAndSyncQrClick()}
+              className={`inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold rounded-xl shadow-md transition-colors disabled:cursor-not-allowed ${
+                effectiveQrStatus === 'syncing'
+                  ? 'bg-slate-700 text-white opacity-75'
+                  : effectiveQrStatus === 'synced'
+                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 shadow-none'
+                    : effectiveQrStatus === 'error'
+                      ? 'bg-red-600 hover:bg-red-700 text-white cursor-pointer'
+                      : 'bg-[#3d5af1] hover:bg-[#324ad1] text-white cursor-pointer'
+              }`}
+            >
+              {effectiveQrStatus === 'syncing' ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : effectiveQrStatus === 'synced' ? (
+                <ShieldCheck className="w-4 h-4 text-emerald-600" />
+              ) : (
+                <RefreshCw className="w-4 h-4" />
+              )}
+              {effectiveQrStatus === 'syncing'
+                ? 'Syncing QR...'
+                : effectiveQrStatus === 'synced'
+                  ? 'QR Synced ✓'
+                  : effectiveQrStatus === 'error'
+                    ? 'Retry Sync'
+                    : 'Save & Sync QR'}
+            </button>
+          )}
 
           <button
             type="button"

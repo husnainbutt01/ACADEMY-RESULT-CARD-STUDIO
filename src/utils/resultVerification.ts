@@ -137,6 +137,7 @@ export interface VerificationLookupResult {
 
 function cleanText(val: unknown, maxLen: number): string {
   return String(val ?? '')
+    .replace(/data:[a-zA-Z0-9/+.-]+;base64,[a-zA-Z0-9+/=]+/gi, '')
     .replace(/[<>]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
@@ -494,6 +495,26 @@ export function isCodeMarkedSyncedInSession(code: string): boolean {
   );
 }
 
+/**
+ * Checks synchronously (with zero network requests) whether the exact current result payload
+ * matches the last QR payload digest synced to Firestore in this browser.
+ * Any edit to marks/fields changes the digest and immediately returns `false`.
+ */
+export function isStudentResultQrSynced(
+  schoolConfig: SchoolConfig,
+  schoolClass: SchoolClass,
+  result: ComputedStudentResult
+): boolean {
+  hydrateDigestCache();
+  const payload = buildVerifiedResultPayload(schoolConfig, schoolClass, result);
+  const { canonicalId, legacyId, canonicalPayload } = buildDualPayloadsFromBase(payload);
+  const digest = computePayloadDigest(canonicalPayload);
+  return (
+    publishedDigestCache.get(canonicalId) === digest &&
+    publishedDigestCache.get(legacyId) === digest
+  );
+}
+
 function getErrorCode(err: unknown): string {
   return (err as { code?: string } | null)?.code || '';
 }
@@ -676,31 +697,33 @@ async function writePairToDatabase(
     databaseId: dbId,
     projectId: targetDb.app.options.projectId,
   });
-  await withTimeout(
+  const canonicalPromise = withTimeout(
     setDoc(doc(targetDb, 'verifiedResults', canonicalId), canonicalWriteObj),
     DB_WRITE_TIMEOUT_MS,
     `setDoc(${dbId}/verifiedResults/${canonicalId})`
   );
+
   if (legacyId && legacyId !== canonicalId) {
-    try {
-      console.log('[QR Sync Debug]', {
-        authUid: auth.currentUser?.uid,
-        docId: legacyId,
-        payloadPrincipalId: legacyWriteObj.principalId,
-        databaseId: dbId,
-        projectId: targetDb.app.options.projectId,
-      });
-      await withTimeout(
-        setDoc(doc(targetDb, 'verifiedResults', legacyId), legacyWriteObj),
-        DB_WRITE_TIMEOUT_MS,
-        `setDoc(${dbId}/verifiedResults/${legacyId})`
-      );
-    } catch (legacyErr) {
+    console.log('[QR Sync Debug]', {
+      authUid: auth.currentUser?.uid,
+      docId: legacyId,
+      payloadPrincipalId: legacyWriteObj.principalId,
+      databaseId: dbId,
+      projectId: targetDb.app.options.projectId,
+    });
+    const legacyPromise = withTimeout(
+      setDoc(doc(targetDb, 'verifiedResults', legacyId), legacyWriteObj),
+      DB_WRITE_TIMEOUT_MS,
+      `setDoc(${dbId}/verifiedResults/${legacyId})`
+    ).catch((legacyErr) => {
       console.warn(`[QR Verify] Legacy mirror setDoc failed on "${dbId}" (${legacyId}):`, {
         errorCode: getErrorCode(legacyErr),
         errorMessage: getErrorMessage(legacyErr),
       });
-    }
+    });
+    await Promise.all([canonicalPromise, legacyPromise]);
+  } else {
+    await canonicalPromise;
   }
 }
 
@@ -870,15 +893,15 @@ export async function publishVerifiedResultWithStatus(
   saveVerifiedResultCache([canonicalId, legacyId], canonicalPayload);
 
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    if (options?.queueIfOffline !== false) {
+    if (options?.queueIfOffline === true) {
       enqueuePendingOp('publishVerified', canonicalPayload);
     }
     return {
       code: canonicalId,
       legacyCode: legacyId,
       ok: false,
-      queuedOffline: true,
-      error: 'Offline — queued in offline sync queue and will auto-publish when online.',
+      queuedOffline: options?.queueIfOffline === true,
+      error: 'Offline — connect to internet and click Retry Sync to publish QR.',
     };
   }
 

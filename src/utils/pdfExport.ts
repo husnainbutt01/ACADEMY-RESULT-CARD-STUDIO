@@ -8,8 +8,6 @@ import {
   formatVerificationCodeDisplay,
   getVerificationCode,
   getVerificationUrl,
-  publishVerifiedResultWithStatus,
-  publishVerifiedResultsBatch,
   resolveVerificationPrincipalId,
 } from './resultVerification';
 
@@ -529,20 +527,12 @@ export async function downloadSingleStudentPdf(
     result.student.id
   );
   const verifyUrl = getVerificationUrl(code);
-  const [assets, qrDataUrl, publishOutcome] = await Promise.all([
+  const [assets, qrDataUrl] = await Promise.all([
     schoolConfig.showSchoolStamp !== false || schoolConfig.showPrincipalSignature !== false
       ? preloadCardAssets(schoolConfig)
       : Promise.resolve(undefined),
     showQr ? generateQrDataUrl(verifyUrl) : Promise.resolve(null),
-    showQr
-      ? publishVerifiedResultWithStatus(schoolConfig, schoolClass, result, {
-          queueIfOffline: true,
-        })
-      : Promise.resolve(null),
   ]);
-  if (publishOutcome && !publishOutcome.ok && !publishOutcome.queuedOffline) {
-    console.warn('[QR Verify] Single PDF export QR sync failed:', publishOutcome);
-  }
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   drawPersonalReportLandscapePage(
     doc,
@@ -572,7 +562,7 @@ export async function downloadClassBulkPdf(
 ): Promise<void> {
   if (results.length === 0) return;
   const showQr = schoolConfig.showQrCode !== false;
-  const [assets, qrList, bulkOutcome] = await Promise.all([
+  const [assets, qrList] = await Promise.all([
     schoolConfig.showSchoolStamp !== false || schoolConfig.showPrincipalSignature !== false
       ? preloadCardAssets(schoolConfig)
       : Promise.resolve(undefined),
@@ -593,15 +583,7 @@ export async function downloadClassBulkPdf(
           })
         )
       : Promise.resolve([]),
-    showQr
-      ? publishVerifiedResultsBatch(schoolConfig, schoolClass, results, {
-          queueIfOffline: true,
-        })
-      : Promise.resolve(null),
   ]);
-  if (bulkOutcome && bulkOutcome.failed > 0 && !bulkOutcome.queuedOffline) {
-    console.warn('[QR Verify] Bulk PDF export QR sync reported errors:', bulkOutcome);
-  }
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   results.forEach((res, idx) => {
     if (idx > 0) doc.addPage('a4', 'landscape');
