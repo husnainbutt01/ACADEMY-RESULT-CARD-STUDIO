@@ -5,6 +5,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -30,6 +31,9 @@ const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
 });
+
+type UrduVoiceId = 'ur-PK-UzmaNeural' | 'ur-PK-AsadNeural';
+const urduTtsCache = new Map<string, Array<{ audioBase64: string; mimeType: string }>>();
 
 interface IncomingSubject {
   id: string;
@@ -1068,6 +1072,178 @@ async function startServer() {
       });
     }
   });
+
+  function splitUrduIntoChunks(text: string, maxLen = 175): string[] {
+    if (text.length <= maxLen) return [text];
+    const out: string[] = [];
+    const sentences = text.split(/(?<=[۔!؟])\s+/).filter(Boolean);
+    let cur = '';
+    const flush = () => {
+      if (cur.trim()) {
+        out.push(cur.trim());
+        cur = '';
+      }
+    };
+    for (const s of sentences) {
+      if (s.length > maxLen) {
+        flush();
+        const words = s.split(/\s+/);
+        for (const w of words) {
+          const next = cur ? `${cur} ${w}` : w;
+          if (next.length <= maxLen) cur = next;
+          else {
+            flush();
+            cur = w.slice(0, maxLen);
+          }
+        }
+        flush();
+      } else {
+        const next = cur ? `${cur} ${s}` : s;
+        if (next.length <= maxLen) cur = next;
+        else {
+          flush();
+          cur = s;
+        }
+      }
+    }
+    flush();
+    return out.slice(0, 16);
+  }
+
+  async function synthesizeWithEdgeNeural(
+    fullText: string,
+    voice: UrduVoiceId
+  ): Promise<{ audioBase64: string; mimeType: string }> {
+    const tts = new MsEdgeTTS({
+      connectionTimeoutMs: 7000,
+      synthesisTimeoutMs: 15000,
+    });
+    try {
+      await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+      const { audioStream } = tts.toStream(fullText, { rate: '-6%' });
+      const bufs: Buffer[] = [];
+      for await (const chunk of audioStream) {
+        bufs.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      const merged = Buffer.concat(bufs);
+      if (merged.length < 128) {
+        throw new Error('Edge Neural TTS returned empty audio');
+      }
+      return {
+        audioBase64: merged.toString('base64'),
+        mimeType: 'audio/mpeg',
+      };
+    } finally {
+      try {
+        tts.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+  }
+
+  async function synthesizeChunkWithGoogleUrdu(
+    chunkText: string
+  ): Promise<{ audioBase64: string; mimeType: string }> {
+    const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=ur&q=${encodeURIComponent(
+      chunkText
+    )}`;
+    const resp = await fetch(ttsUrl, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+      },
+    });
+    if (!resp.ok) {
+      throw new Error(`Google Urdu TTS failed with status ${resp.status}`);
+    }
+    const arrBuf = await resp.arrayBuffer();
+    if (arrBuf.byteLength < 64) {
+      throw new Error('Google Urdu TTS returned empty audio');
+    }
+    return {
+      audioBase64: Buffer.from(arrBuf).toString('base64'),
+      mimeType: 'audio/mpeg',
+    };
+  }
+
+  const handleUrduTtsRequest = async (req: Request, res: Response) => {
+    try {
+      const clientIp = getClientIp(req);
+      const retryIpMin = checkRateLimit(`tts1m:${clientIp}`, 60_000, 30);
+      const retryIpHr = checkRateLimit(`tts1h:${clientIp}`, 3600_000, 200);
+      const retryAfter = Math.max(retryIpMin, retryIpHr);
+      if (retryAfter > 0) {
+        res.setHeader('Retry-After', String(retryAfter));
+        return res.status(429).json({
+          error: `Too many audio requests. Please wait ${retryAfter} seconds and try again.`,
+        });
+      }
+
+      if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+        return res.status(400).json({ error: 'Malformed request payload.' });
+      }
+
+      const body = req.body as { text?: unknown; chunks?: unknown; voice?: unknown };
+      const voice: UrduVoiceId =
+        body.voice === 'ur-PK-AsadNeural' ? 'ur-PK-AsadNeural' : 'ur-PK-UzmaNeural';
+
+      const chunkList = Array.isArray(body.chunks)
+        ? body.chunks.slice(0, 16).map((c) => sanitizeText(c, 220)).filter((c) => c.length >= 2)
+        : [];
+      const fullText = sanitizeText(body.text, 2200) || chunkList.join(' ');
+
+      if (!fullText || fullText.length < 2) {
+        return res.status(400).json({ error: 'Valid Urdu text is required.' });
+      }
+
+      const cacheKey = crypto.createHash('sha256').update(`${voice}::${fullText}`).digest('hex');
+      const cached = urduTtsCache.get(cacheKey);
+      if (cached) {
+        return res.json({
+          chunks: cached,
+          audioBase64: cached[0]?.audioBase64,
+          mimeType: cached[0]?.mimeType || 'audio/mpeg',
+          voice,
+        });
+      }
+
+      let audioChunks: Array<{ audioBase64: string; mimeType: string }> = [];
+      let engine = 'edge-neural';
+
+      try {
+        const edgeAudio = await synthesizeWithEdgeNeural(fullText, voice);
+        audioChunks = [edgeAudio];
+      } catch {
+        engine = 'google-ur';
+        const fallbackChunks = chunkList.length > 0 ? chunkList : splitUrduIntoChunks(fullText);
+        audioChunks = await Promise.all(
+          fallbackChunks.map((c) => synthesizeChunkWithGoogleUrdu(c))
+        );
+      }
+
+      if (urduTtsCache.size >= 150) {
+        const oldestKey = urduTtsCache.keys().next().value;
+        if (oldestKey) urduTtsCache.delete(oldestKey);
+      }
+      urduTtsCache.set(cacheKey, audioChunks);
+
+      return res.json({
+        chunks: audioChunks,
+        audioBase64: audioChunks[0]?.audioBase64,
+        mimeType: audioChunks[0]?.mimeType || 'audio/mpeg',
+        voice,
+        engine,
+      });
+    } catch {
+      return res.status(500).json({
+        error: 'Unable to generate Urdu speech right now.',
+      });
+    }
+  };
+
+  app.post('/api/tts', handleUrduTtsRequest);
+  app.post('/api/urdu-tts', handleUrduTtsRequest);
 
   // Catch JSON body-parser oversized / malformed payload errors cleanly
   app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
