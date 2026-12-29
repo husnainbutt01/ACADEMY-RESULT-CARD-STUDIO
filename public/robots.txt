@@ -3,6 +3,12 @@ Allow: /
 Allow: /sitemap.xml
 Allow: /llms.txt
 
+User-agent: Bingbot
+Allow: /
+
+User-agent: msnbot
+Allow: /
+
 User-agent: GPTBot
 Allow: /
 

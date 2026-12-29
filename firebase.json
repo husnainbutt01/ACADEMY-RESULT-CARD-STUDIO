@@ -33,6 +33,10 @@
           {
             "key": "Cache-Control",
             "value": "no-cache"
+          },
+          {
+            "key": "X-Robots-Tag",
+            "value": "index, follow"
           }
         ]
       },
@@ -42,6 +46,10 @@
           {
             "key": "Cache-Control",
             "value": "no-cache"
+          },
+          {
+            "key": "X-Robots-Tag",
+            "value": "index, follow"
           }
         ]
       },
