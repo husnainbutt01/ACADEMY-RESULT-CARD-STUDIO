@@ -502,4 +502,27 @@ async function testConnection() {
   }
 }
 
-testConnection();
+function scheduleConnectionProbe(): void {
+  if (typeof window === 'undefined') return;
+  const run = () => {
+    const ric = (window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    }).requestIdleCallback;
+    if (typeof ric === 'function') {
+      ric(() => {
+        void testConnection();
+      }, { timeout: 4000 });
+    } else {
+      globalThis.setTimeout(() => {
+        void testConnection();
+      }, 2000);
+    }
+  };
+  if (document.readyState === 'complete') {
+    run();
+  } else {
+    window.addEventListener('load', run, { once: true });
+  }
+}
+
+scheduleConnectionProbe();

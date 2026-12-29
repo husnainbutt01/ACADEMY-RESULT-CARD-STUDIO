@@ -440,6 +440,7 @@ export function SingleResultCardSheet({
                             alt={`QR Verification Code ${verifyDisplay}`}
                             width={60}
                             height={60}
+                            decoding="async"
                             className="result-card__img--2"
                           />
                         ) : (

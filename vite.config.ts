@@ -8,6 +8,17 @@ export default defineConfig(() => {
   return {
     plugins: [
       react(),
+      {
+        name: 'async-main-stylesheet',
+        apply: 'build',
+        transformIndexHtml(html: string): string {
+          return html.replace(
+            /<link\s+rel="stylesheet"\s+crossorigin\s+href="(\/assets\/[^"]+\.css)"\s*\/?>/g,
+            (_, href: string) =>
+              `<link rel="preload" as="style" crossorigin href="${href}" /><link rel="stylesheet" crossorigin href="${href}" media="print" onload="this.media='all'" /><noscript><link rel="stylesheet" crossorigin href="${href}" /></noscript>`
+          );
+        },
+      },
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
@@ -117,6 +128,33 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id: string): string | undefined {
+            if (id.includes('vite/preload-helper')) return 'vite-preload';
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('/node_modules/firebase/') || id.includes('/node_modules/@firebase/')) {
+              return 'vendor-firebase';
+            }
+            if (id.includes('/node_modules/recharts/') || id.includes('/node_modules/d3-')) {
+              return 'vendor-recharts';
+            }
+            if (id.includes('/node_modules/xlsx/')) return 'vendor-xlsx';
+            if (id.includes('/node_modules/html2canvas/')) return 'vendor-html2canvas';
+            if (id.includes('/node_modules/qrcode/')) return 'vendor-qrcode';
+            if (
+              id.includes('/node_modules/react-dom/') ||
+              id.includes('/node_modules/react/') ||
+              id.includes('/node_modules/scheduler/')
+            ) {
+              return 'vendor-react';
+            }
+            return undefined;
+          },
+        },
+      },
+    },
     optimizeDeps: {
       include: [
         'react',

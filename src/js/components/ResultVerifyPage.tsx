@@ -204,6 +204,8 @@ export function ResultVerifyPage({ code, onGoHome }: ResultVerifyPageProps) {
               alt="Result Studio"
               width={48}
               height={48}
+              fetchPriority="high"
+              decoding="sync"
               className="verify-page__img"
             />
             <Loader2 className="verify-page__icon--2" />

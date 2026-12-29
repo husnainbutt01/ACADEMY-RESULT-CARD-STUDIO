@@ -12,31 +12,17 @@ import {
   WifiOff,
   X,
 } from './components/Icons';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { AccountActivitiesPanel } from './components/AccountActivitiesPanel';
-import { AccountSettingsPanel } from './components/AccountSettingsPanel';
-import { AIRegisterScanner } from './components/AIRegisterScanner';
-import { AnalyticsLists } from './components/AnalyticsLists';
 import { AuthGate } from './components/AuthGate';
-import { CertificateModal } from './components/CertificateModal';
-import { ChartsHub, type ChartTabId } from './components/ChartsHub';
-import { ClassMarksheet } from './components/ClassMarksheet';
+import type { ChartTabId } from './components/ChartsHub';
 import { DashboardHome, type DashboardCardAction } from './components/DashboardHome';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { HiddenAdminPanel } from './components/HiddenAdminPanel';
-import {
-  Method3ResultCardEditor,
-  type Method3SavePayload,
-  type Method3SaveResult,
+import type {
+  Method3SavePayload,
+  Method3SaveResult,
 } from './components/Method3ResultCardEditor';
-import { PrincipalPanel } from './components/PrincipalPanel';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAStatus';
-import { QuickClassModal } from './components/QuickClassModal';
-import { ResultCardPreview, SingleResultCardSheet } from './components/ResultCardPreview';
-import { ResultVerifyPage } from './components/ResultVerifyPage';
-import { SavedResultsPanel } from './components/SavedResultsPanel';
-import { SelectClassPage } from './components/SelectClassPage';
 import {
   DEFAULT_SCHOOL_CONFIG,
   auth,
@@ -145,6 +131,66 @@ import {
 } from './utils/offlineStore';
 
 import { sanitizeLogoUrl } from './utils/sanitize';
+
+const AccountActivitiesPanel = lazy(() =>
+  import('./components/AccountActivitiesPanel').then((m) => ({ default: m.AccountActivitiesPanel }))
+);
+const AccountSettingsPanel = lazy(() =>
+  import('./components/AccountSettingsPanel').then((m) => ({ default: m.AccountSettingsPanel }))
+);
+const AIRegisterScanner = lazy(() =>
+  import('./components/AIRegisterScanner').then((m) => ({ default: m.AIRegisterScanner }))
+);
+const AnalyticsLists = lazy(() =>
+  import('./components/AnalyticsLists').then((m) => ({ default: m.AnalyticsLists }))
+);
+const CertificateModal = lazy(() =>
+  import('./components/CertificateModal').then((m) => ({ default: m.CertificateModal }))
+);
+const ChartsHub = lazy(() =>
+  import('./components/ChartsHub').then((m) => ({ default: m.ChartsHub }))
+);
+const ClassMarksheet = lazy(() =>
+  import('./components/ClassMarksheet').then((m) => ({ default: m.ClassMarksheet }))
+);
+const HiddenAdminPanel = lazy(() =>
+  import('./components/HiddenAdminPanel').then((m) => ({ default: m.HiddenAdminPanel }))
+);
+const Method3ResultCardEditor = lazy(() =>
+  import('./components/Method3ResultCardEditor').then((m) => ({ default: m.Method3ResultCardEditor }))
+);
+const PrincipalPanel = lazy(() =>
+  import('./components/PrincipalPanel').then((m) => ({ default: m.PrincipalPanel }))
+);
+const QuickClassModal = lazy(() =>
+  import('./components/QuickClassModal').then((m) => ({ default: m.QuickClassModal }))
+);
+const ResultCardPreview = lazy(() =>
+  import('./components/ResultCardPreview').then((m) => ({ default: m.ResultCardPreview }))
+);
+const SingleResultCardSheet = lazy(() =>
+  import('./components/ResultCardPreview').then((m) => ({ default: m.SingleResultCardSheet }))
+);
+const ResultVerifyPage = lazy(() =>
+  import('./components/ResultVerifyPage').then((m) => ({ default: m.ResultVerifyPage }))
+);
+const SavedResultsPanel = lazy(() =>
+  import('./components/SavedResultsPanel').then((m) => ({ default: m.SavedResultsPanel }))
+);
+const SelectClassPage = lazy(() =>
+  import('./components/SelectClassPage').then((m) => ({ default: m.SelectClassPage }))
+);
+
+function LazyViewFallback() {
+  return (
+    <div className="app-shell__box--15">
+      <div className="app-shell__box--16">
+        <div className="rs-spinner" aria-hidden="true" />
+        <p className="app-shell__text--3">Loading view...</p>
+      </div>
+    </div>
+  );
+}
 
 type WorkspaceTab =
   | 'dashboard'
@@ -2366,13 +2412,15 @@ export default function App() {
   const verifyCodeFromUrl = getVerifyCodeFromLocation();
   if (verifyCodeFromUrl !== null) {
     return (
-      <ResultVerifyPage
-        code={verifyCodeFromUrl}
-        onGoHome={() => {
-          window.history.replaceState({}, '', '/');
-          window.location.reload();
-        }}
-      />
+      <Suspense fallback={<LazyViewFallback />}>
+        <ResultVerifyPage
+          code={verifyCodeFromUrl}
+          onGoHome={() => {
+            window.history.replaceState({}, '', '/');
+            window.location.reload();
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -2447,7 +2495,8 @@ export default function App() {
               alt="Result Studio"
               width={36}
               height={36}
-              decoding="async"
+              fetchPriority="high"
+              decoding="sync"
               className="app-shell__img"
             />
             <span className="app-shell__label">
@@ -2876,6 +2925,8 @@ export default function App() {
                 alt="Result Studio"
                 width={48}
                 height={48}
+                loading="lazy"
+                decoding="async"
                 className="app-shell__img--2"
               />
               <div>
@@ -2899,7 +2950,9 @@ export default function App() {
             subUsersCount={subUsersCount}
             onNavigate={handleDashboardNavigate}
           />
-        ) : activeTab === 'select-class' ? (
+        ) : (
+          <Suspense fallback={<LazyViewFallback />}>
+            {activeTab === 'select-class' ? (
           <SelectClassPage
             classes={classes}
             studentsByClass={studentsByClass}
@@ -3290,6 +3343,8 @@ export default function App() {
             )}
           </>
         )}
+          </Suspense>
+        )}
       </main>
 
       {/* Offline Connectivity & Sync Status Banner */}
@@ -3311,14 +3366,16 @@ export default function App() {
       )}
 
       {showQuickClassModal && isPrincipal && (
-        <QuickClassModal
-          existingClasses={classes}
-          currentClass={activeClass}
-          onClose={() => setShowQuickClassModal(false)}
-          onCreateClass={async (cls) => {
-            await handleCreateClass(cls);
-          }}
-        />
+        <Suspense fallback={null}>
+          <QuickClassModal
+            existingClasses={classes}
+            currentClass={activeClass}
+            onClose={() => setShowQuickClassModal(false)}
+            onCreateClass={async (cls) => {
+              await handleCreateClass(cls);
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Interactive Print Sheet Overlay + Native Print Portal */}
@@ -3387,27 +3444,31 @@ export default function App() {
           </div>
 
           <div className="app-shell__box--27">
-            {printResultsList.map((res) => (
-              <SingleResultCardSheet
-                key={res.student.id}
-                schoolConfig={schoolConfig}
-                schoolClass={printClass}
-                result={res}
-                pageBreak={printResultsList.length > 1}
-                skipAutoPublish
-              />
-            ))}
+            <Suspense fallback={<LazyViewFallback />}>
+              {printResultsList.map((res) => (
+                <SingleResultCardSheet
+                  key={res.student.id}
+                  schoolConfig={schoolConfig}
+                  schoolClass={printClass}
+                  result={res}
+                  pageBreak={printResultsList.length > 1}
+                  skipAutoPublish
+                />
+              ))}
+            </Suspense>
           </div>
         </div>
       )}
 
       {certificateTarget && certificateClass && certificateResult && (
-        <CertificateModal
-          schoolConfig={schoolConfig}
-          schoolClass={certificateClass}
-          result={certificateResult}
-          onClose={() => setCertificateTarget(null)}
-        />
+        <Suspense fallback={<LazyViewFallback />}>
+          <CertificateModal
+            schoolConfig={schoolConfig}
+            schoolClass={certificateClass}
+            result={certificateResult}
+            onClose={() => setCertificateTarget(null)}
+          />
+        </Suspense>
       )}
     </div>
   );

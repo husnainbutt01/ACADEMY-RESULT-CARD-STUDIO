@@ -332,6 +332,8 @@ export function AuthGate({
               alt="Result Studio logo"
               width={40}
               height={40}
+              fetchPriority="high"
+              decoding="sync"
               className="auth-gate__img--2"
             />
             <h1 className="auth-gate__title--3">
