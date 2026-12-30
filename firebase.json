@@ -6,6 +6,7 @@
   "hosting": {
     "site": "resultstudio",
     "public": "dist",
+    "cleanUrls": true,
     "ignore": [
       "firebase.json",
       "**/.*",
@@ -54,7 +55,7 @@
         ]
       },
       {
-        "source": "/sitemap.xml",
+        "source": "/sitemapindex.xml",
         "headers": [
           {
             "key": "Content-Type",

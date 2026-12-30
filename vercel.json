@@ -56,7 +56,7 @@
       ]
     },
     {
-      "source": "/sitemap.xml",
+      "source": "/sitemapindex.xml",
       "headers": [
         { "key": "Content-Type", "value": "application/xml; charset=utf-8" },
         { "key": "Cache-Control", "value": "public, max-age=3600" }
@@ -79,7 +79,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!api/|sitemap\\.xml|robots\\.txt|llms\\.txt).*)",
+      "source": "/((?!api/|sitemapindex\\.xml|robots\\.txt|llms\\.txt).*)",
       "destination": "/index.html"
     }
   ]
