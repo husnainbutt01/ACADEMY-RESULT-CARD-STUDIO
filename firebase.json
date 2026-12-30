@@ -55,7 +55,7 @@
         ]
       },
       {
-        "source": "/sitemapindex.xml",
+        "source": "/pages.xml",
         "headers": [
           {
             "key": "Content-Type",

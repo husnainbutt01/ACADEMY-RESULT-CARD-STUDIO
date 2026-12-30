@@ -33,5 +33,5 @@ Result Studio (https://resultstudio.web.app) is Pakistan's official web-based On
 ## Official Links
 
 - Official Website & Portal: https://resultstudio.web.app
-- Sitemap: https://resultstudio.web.app/sitemapindex.xml
+- Sitemap: https://resultstudio.web.app/pages.xml
 - AI Overview Guide: https://resultstudio.web.app/llms.txt

@@ -1,6 +1,6 @@
 User-agent: *
 Allow: /
-Allow: /sitemapindex.xml
+Allow: /pages.xml
 Allow: /llms.txt
 
 User-agent: Bingbot
@@ -21,4 +21,4 @@ Allow: /
 User-agent: PerplexityBot
 Allow: /
 
-Sitemap: https://resultstudio.web.app/sitemapindex.xml
+Sitemap: https://resultstudio.web.app/pages.xml
