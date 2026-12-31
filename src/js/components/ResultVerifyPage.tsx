@@ -200,7 +200,7 @@ export function ResultVerifyPage({ code, onGoHome }: ResultVerifyPageProps) {
         {loading && (
           <div className="verify-page__box--4">
             <img
-              src="/assets/aistudio/resultstudio_2718dd6f.png"
+              src="/assets/media/resultstudio_2718dd6f.png"
               alt="Result Studio"
               width={48}
               height={48}

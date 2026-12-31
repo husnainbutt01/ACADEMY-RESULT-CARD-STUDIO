@@ -71,7 +71,7 @@ export default defineConfig(() => {
             'favicon-48x48.png',
             'favicon-96x96.png',
             'pwa-192x192.png',
-            'assets/aistudio/resultstudio_2718dd6f.png',
+            'assets/media/resultstudio_2718dd6f.png',
             'assets/index-*.css',
             'assets/index-*.js',
             'assets/rolldown-runtime-*.js',
@@ -152,9 +152,8 @@ export default defineConfig(() => {
           enabled: false,
         },
       }),
-      // Copies src/assets into dist/ so root-relative URLs like
-      // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
+      // Copies src/assets into dist/ so root-relative asset URLs still resolve
+      // in production builds.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -172,12 +171,16 @@ export default defineConfig(() => {
       },
     ],
     build: {
+      assetsDir: 'assets',
       target: 'es2020' as const,
       minify: true,
       cssMinify: 'lightningcss' as const,
       reportCompressedSize: false,
       rollupOptions: {
         output: {
+          entryFileNames: 'assets/[name]-[hash].js',
+          chunkFileNames: 'assets/[name]-[hash].js',
+          assetFileNames: 'assets/[name]-[hash][extname]',
           manualChunks(id: string): string | undefined {
             if (id.includes('vite/preload-helper')) return 'vite-preload';
             if (!id.includes('node_modules')) return undefined;
@@ -223,10 +226,7 @@ export default defineConfig(() => {
       },
     },
     server: {
-      // HMR is disabled in AI Studio via DISABLE_HMR env var.
-      // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
-      // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
   };

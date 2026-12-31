@@ -334,7 +334,7 @@ export function AuthGate({
 
           <a href="/home" className="rs-lauth__brand">
             <img
-              src="/assets/aistudio/resultstudio_2718dd6f.png"
+              src="/assets/media/resultstudio_2718dd6f.png"
               alt="Result Studio"
               width={38}
               height={38}

@@ -2521,7 +2521,7 @@ export default function App() {
             className="app-shell__btn"
           >
             <img
-              src="/assets/aistudio/resultstudio_2718dd6f.png"
+              src="/assets/media/resultstudio_2718dd6f.png"
               alt="Result Studio"
               width={36}
               height={36}
@@ -2859,7 +2859,7 @@ export default function App() {
           <div className="app-shell__box--15">
             <div className="app-shell__box--16">
               <img
-                src="/assets/aistudio/resultstudio_2718dd6f.png"
+                src="/assets/media/resultstudio_2718dd6f.png"
                 alt="Result Studio"
                 width={48}
                 height={48}

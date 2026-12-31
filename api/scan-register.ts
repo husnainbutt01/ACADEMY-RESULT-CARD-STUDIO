@@ -885,7 +885,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
     const ai = new GoogleGenAI({
       apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      httpOptions: { headers: { 'User-Agent': 'result-studio' } },
     });
 
     const primaryModel = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();

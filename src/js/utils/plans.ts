@@ -1,7 +1,7 @@
 import type { PlanId, StaffUser } from '../types/school';
 import { isWebsiteOwnerEmail } from '../firebase';
 
-export const PRICING_POSTER_IMAGE = '/assets/aistudio/download_662e807f.jpeg';
+export const PRICING_POSTER_IMAGE = '/assets/media/download_662e807f.jpeg';
 
 export interface PlanDefinition {
   id: PlanId;

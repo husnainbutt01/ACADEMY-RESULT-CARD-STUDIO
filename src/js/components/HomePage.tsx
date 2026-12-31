@@ -490,7 +490,7 @@ export function HomePage({
         <div className="rs-home__header-inner">
           <a href="/home" className="rs-home__brand">
             <img
-              src="/assets/aistudio/resultstudio_2718dd6f.png"
+              src="/assets/media/resultstudio_2718dd6f.png"
               alt="Result Studio"
               width={34}
               height={34}
