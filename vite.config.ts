@@ -38,8 +38,8 @@ export default defineConfig(() => {
           short_name: 'ResultCard',
           description:
             'Offline-ready school result card maker, class marksheet editor, multi-round tracker, and A4 PDF/print studio.',
-          theme_color: '#0e1424',
-          background_color: '#0e1424',
+          theme_color: '#08100f',
+          background_color: '#08100f',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -65,8 +65,23 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,svg,woff,woff2}'],
-          maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
+          globPatterns: [
+            'index.html',
+            'favicon.{ico,png}',
+            'favicon-48x48.png',
+            'favicon-96x96.png',
+            'pwa-192x192.png',
+            'assets/aistudio/resultstudio_2718dd6f.png',
+            'assets/index-*.css',
+            'assets/index-*.js',
+            'assets/rolldown-runtime-*.js',
+            'assets/vite-preload-*.js',
+            'assets/vendor-react-*.js',
+          ],
+          maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
           navigateFallbackDenylist: [
             /^\/api\//,
             /^\/sitemap\.xml/i,
@@ -75,6 +90,34 @@ export default defineConfig(() => {
             /^\/llms\.txt/i,
           ],
           runtimeCaching: [
+            {
+              urlPattern: /\/assets\/.*\.js$/i,
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'rs-js-chunks',
+                expiration: {
+                  maxEntries: 60,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/assets\/.*\.(?:webp|png|jpg|jpeg|svg|ico)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'rs-images',
+                expiration: {
+                  maxEntries: 60,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -106,8 +149,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like
@@ -130,6 +172,10 @@ export default defineConfig(() => {
       },
     ],
     build: {
+      target: 'es2020' as const,
+      minify: true,
+      cssMinify: 'lightningcss' as const,
+      reportCompressedSize: false,
       rollupOptions: {
         output: {
           manualChunks(id: string): string | undefined {

@@ -2681,8 +2681,9 @@ export default function App() {
           </div>
         </div>
 
-        <div
-          className={`rs-lg-hidden rs-flex rs-items-center rs-gap-4 rs-pt-2_5 rs-mt-2_5 rs-border-t rs-overflow-x-auto rs-text-xs rs-font-semibold ${
+        <nav
+          aria-label="Mobile navigation"
+          className={`rs-lg-hidden rs-mobile-nav rs-pt-2_5 rs-mt-2_5 rs-border-t rs-text-xs rs-font-semibold ${
             isDarkDashboard
               ? 'rs-border-white-10 rs-text-slate-400'
               : 'rs-border-slate-100 rs-text-slate-600'
@@ -2691,12 +2692,10 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('dashboard')}
-            className={`rs-pb-1 rs-border-b-2 rs-whitespace-nowrap rs-shrink-0 ${
+            className={`rs-mobile-nav__btn ${
               activeTab === 'dashboard'
-                ? isDarkDashboard
-                  ? 'rs-border-4f8cff rs-text-white'
-                  : 'rs-border-3d5af1 rs-text-3d5af1'
-                : 'rs-border-transparent'
+                ? 'rs-mobile-nav__btn--active'
+                : ''
             }`}
           >
             Dashboard
@@ -2704,24 +2703,24 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('select-class')}
-            className={`rs-pb-1 rs-border-b-2 rs-whitespace-nowrap rs-shrink-0 ${
+            className={`rs-mobile-nav__btn ${
               activeTab === 'select-class' || isResultWorkspace
-                ? 'rs-border-3d5af1 rs-text-3d5af1'
-                : 'rs-border-transparent'
+                ? 'rs-mobile-nav__btn--active'
+                : ''
             }`}
           >
-            Generate Result
+            Generate
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('saved')}
-            className={`rs-pb-1 rs-border-b-2 rs-whitespace-nowrap rs-shrink-0 ${
+            className={`rs-mobile-nav__btn ${
               activeTab === 'saved'
-                ? 'rs-border-3d5af1 rs-text-3d5af1'
-                : 'rs-border-transparent'
+                ? 'rs-mobile-nav__btn--active'
+                : ''
             }`}
           >
-            Saved Results
+            Saved
           </button>
           <button
             type="button"
@@ -2729,10 +2728,10 @@ export default function App() {
               setPrincipalInitialTab('teachers');
               setActiveTab('principal');
             }}
-            className={`rs-pb-1 rs-border-b-2 rs-whitespace-nowrap rs-shrink-0 ${
+            className={`rs-mobile-nav__btn ${
               activeTab === 'principal'
-                ? 'rs-border-3d5af1 rs-text-3d5af1'
-                : 'rs-border-transparent'
+                ? 'rs-mobile-nav__btn--active'
+                : ''
             }`}
           >
             Sub Users
@@ -2740,10 +2739,10 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('activities')}
-            className={`rs-pb-1 rs-border-b-2 rs-whitespace-nowrap rs-shrink-0 ${
+            className={`rs-mobile-nav__btn ${
               activeTab === 'activities'
-                ? 'rs-border-3d5af1 rs-text-3d5af1'
-                : 'rs-border-transparent'
+                ? 'rs-mobile-nav__btn--active'
+                : ''
             }`}
           >
             Activities
@@ -2751,15 +2750,15 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('settings')}
-            className={`rs-pb-1 rs-border-b-2 rs-whitespace-nowrap rs-shrink-0 ${
+            className={`rs-mobile-nav__btn ${
               activeTab === 'settings'
-                ? 'rs-border-3d5af1 rs-text-3d5af1'
-                : 'rs-border-transparent'
+                ? 'rs-mobile-nav__btn--active'
+                : ''
             }`}
           >
             Settings
           </button>
-        </div>
+        </nav>
       </header>
 
       {/* Live Admin Notices Banner (Global or Direct User) */}

@@ -394,56 +394,6 @@ export function DashboardHome({
           </span>
         </div>
       </button>
-
-      <section
-        aria-labelledby="about-result-studio-dashboard"
-        className="about-studio"
-      >
-        <div className="about-studio__inner">
-          <header className="about-studio__aside">
-            <span className="about-studio__eyebrow">About the tool</span>
-            <h2
-              id="about-result-studio-dashboard"
-              className="about-studio__title"
-            >
-              Result Studio
-            </h2>
-            <p className="about-studio__meta">
-              Built for schools &amp; academies
-            </p>
-          </header>
-
-          <div className="about-studio__body">
-            <p className="about-studio__copy">
-              We built Result Studio to save teachers from the headache of making manual result sheets every month. Instead of spending hours calculating percentages and positions by hand, you can simply enter marks or scan your handwritten register directly. Once the data is in, the system works out grades and class positions on its own, letting you print neat A4 report cards or save them as PDFs right away.
-            </p>
-
-            <ol className="about-studio__steps">
-              <li className="about-studio__step">
-                <span className="about-studio__step-num">01</span>
-                <div className="about-studio__step-content">
-                  <strong className="about-studio__step-title">Enter or scan</strong>
-                  <span className="about-studio__step-desc">Type marks or scan your paper register</span>
-                </div>
-              </li>
-              <li className="about-studio__step">
-                <span className="about-studio__step-num">02</span>
-                <div className="about-studio__step-content">
-                  <strong className="about-studio__step-title">Auto calculation</strong>
-                  <span className="about-studio__step-desc">Totals, grades, and positions handled</span>
-                </div>
-              </li>
-              <li className="about-studio__step">
-                <span className="about-studio__step-num">03</span>
-                <div className="about-studio__step-content">
-                  <strong className="about-studio__step-title">Print or export</strong>
-                  <span className="about-studio__step-desc">Clean A4 report cards and PDFs</span>
-                </div>
-              </li>
-            </ol>
-          </div>
-        </div>
-      </section>
     </div>
   );
 }
