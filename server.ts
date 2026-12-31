@@ -417,7 +417,7 @@ function matchSubjectName(rawName: string, classSubjects: IncomingSubject[]): st
 function securityHeadersMiddleware(_req: Request, res: Response, next: NextFunction) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
   res.setHeader(
     'Content-Security-Policy',
     "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.usercontent.goog;"
