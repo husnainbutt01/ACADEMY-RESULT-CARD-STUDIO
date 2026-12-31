@@ -156,6 +156,9 @@ const ClassMarksheet = lazy(() =>
 const HiddenAdminPanel = lazy(() =>
   import('./components/HiddenAdminPanel').then((m) => ({ default: m.HiddenAdminPanel }))
 );
+const HomePage = lazy(() =>
+  import('./components/HomePage').then((m) => ({ default: m.HomePage }))
+);
 const Method3ResultCardEditor = lazy(() =>
   import('./components/Method3ResultCardEditor').then((m) => ({ default: m.Method3ResultCardEditor }))
 );
@@ -314,6 +317,9 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [staffUser, setStaffUser] = useState<StaffUser | null>(null);
   const [offlineModeActive, setOfflineModeActive] = useState(false);
+  const [showPublicHome, setShowPublicHome] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? normalizePathname(window.location.pathname) === '/home' : false
+  );
 
   const [schoolConfig, setSchoolConfig] = useState<SchoolConfig>(() => ({
     ...DEFAULT_SCHOOL_CONFIG,
@@ -410,6 +416,11 @@ export default function App() {
   // Sync browser URL on back/forward navigation (popstate), hashchange, and auth changes
   useEffect(() => {
     const syncFromLocation = () => {
+      const currentPath = normalizePathname(window.location.pathname);
+      setShowPublicHome(currentPath === '/home');
+      if (currentPath === '/home') {
+        return;
+      }
       const nextTab = getTabFromLocation();
       if (nextTab === 'admin-hidden') {
         if (isWebsiteOwnerUser(auth.currentUser) && staffUser?.role === 'principal') {
@@ -441,7 +452,7 @@ export default function App() {
     const isAuthenticated = Boolean(staffUser) && staffUser?.role !== 'pending' && !blocked;
     const currentPath = normalizePathname(window.location.pathname);
 
-    if (currentPath === '/verify' || currentPath.startsWith('/verify/')) {
+    if (currentPath === '/verify' || currentPath.startsWith('/verify/') || currentPath === '/home') {
       return;
     }
 
@@ -2418,6 +2429,26 @@ export default function App() {
           onGoHome={() => {
             window.history.replaceState({}, '', '/');
             window.location.reload();
+          }}
+        />
+      </Suspense>
+    );
+  }
+
+  if (showPublicHome) {
+    const isAuthedForHome = Boolean(staffUser) && staffUser?.role !== 'pending' && !isAccountBlocked;
+    return (
+      <Suspense fallback={<LazyViewFallback />}>
+        <HomePage
+          isAuthenticated={isAuthedForHome}
+          onOpenLogin={() => {
+            window.history.pushState({ tab: 'login' }, '', '/login');
+            setShowPublicHome(false);
+          }}
+          onOpenDashboard={() => {
+            window.history.pushState({ tab: 'dashboard' }, '', '/dashboard');
+            setShowPublicHome(false);
+            setActiveTabState('dashboard');
           }}
         />
       </Suspense>

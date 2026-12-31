@@ -806,12 +806,15 @@ export function AuthGate({
         <p>
           © 2026{' '}
           <a
-            href="https://resultstudio.web.app/"
+            href="/home"
             className="auth-gate__link--5"
           >
             Result Studio
           </a>{' '}
-          — Official Online Academic Result Card &amp; Mark Sheet Generator for schools, academies, teachers, and students.
+          — Official Online Academic Result Card &amp; Mark Sheet Generator ·{' '}
+          <a href="/home" className="auth-gate__link--5">
+            Features, Plans &amp; Contact
+          </a>
         </p>
       </footer>
     </main>
