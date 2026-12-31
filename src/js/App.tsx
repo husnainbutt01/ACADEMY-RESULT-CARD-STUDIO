@@ -81,8 +81,7 @@ import type {
   TeacherInvite,
 } from './types/school';
 import { AdminNoticesBanner } from './components/AdminNoticesBanner';
-import { computeClassResults, getClassRounds, getStudentRoundEntry } from './utils/calculations';
-import type { VoiceMarksApplyPayload } from './components/VoiceMarksEntry';
+import { computeClassResults } from './utils/calculations';
 import {
   isStudentResultQrSynced,
   publishDirectVerifiedPayload,
@@ -183,9 +182,6 @@ const SavedResultsPanel = lazy(() =>
 const SelectClassPage = lazy(() =>
   import('./components/SelectClassPage').then((m) => ({ default: m.SelectClassPage }))
 );
-const VoiceMarksEntry = lazy(() =>
-  import('./components/VoiceMarksEntry').then((m) => ({ default: m.VoiceMarksEntry }))
-);
 
 function LazyViewFallback() {
   return (
@@ -204,7 +200,6 @@ type WorkspaceTab =
   | 'marksheet'
   | 'method2'
   | 'method3'
-  | 'method4'
   | 'saved'
   | 'charts'
   | 'cards'
@@ -220,7 +215,6 @@ const TAB_TO_PATH: Record<WorkspaceTab, string> = {
   marksheet: '/marksheet',
   method2: '/scanner',
   method3: '/editor',
-  method4: '/voice',
   saved: '/saved',
   charts: '/charts',
   cards: '/cards',
@@ -242,8 +236,6 @@ const PATH_TO_TAB: Record<string, WorkspaceTab> = {
   '/method2': 'method2',
   '/editor': 'method3',
   '/method3': 'method3',
-  '/voice': 'method4',
-  '/method4': 'method4',
   '/saved': 'saved',
   '/charts': 'charts',
   '/cards': 'cards',
@@ -2036,141 +2028,6 @@ export default function App() {
     );
   };
 
-  const handleApplyVoiceMarks = async (payload: VoiceMarksApplyPayload) => {
-    if (!payload.entries.length) return;
-    if (!assertCanMutateClass(payload.classId)) {
-      throw new Error('Unauthorized or class is locked.');
-    }
-    const targetCls = classes.find((c) => c.id === payload.classId);
-    if (!targetCls) {
-      throw new Error('Selected class was not found.');
-    }
-
-    const rounds = getClassRounds(targetCls);
-    const firstRoundId = rounds[0]?.id || 'round_1';
-    const activeRoundObj = rounds.find((r) => r.id === payload.roundId) || rounds[0];
-    const targetRoundId = activeRoundObj?.id || firstRoundId;
-    const isFirstRound = targetRoundId === firstRoundId;
-
-    // Optional: sync spoken max marks into the selected round's subjectMaxMarks map
-    const maxOverrides = payload.syncMaxMarksBySubject || {};
-    if (Object.keys(maxOverrides).length > 0) {
-      const nextRounds = rounds.map((r) =>
-        r.id === targetRoundId
-          ? {
-              ...r,
-              subjectMaxMarks: {
-                ...(r.subjectMaxMarks || {}),
-                ...maxOverrides,
-              },
-            }
-          : r
-      );
-      await handleUpdateClass(payload.classId, { rounds: nextRounds });
-    }
-
-    const currentStudents = studentsByClass[payload.classId] || [];
-    const byId = new Map(currentStudents.map((s) => [s.id, s]));
-    const modifiedIds = new Set<string>();
-
-    for (const entry of payload.entries) {
-      const prev = byId.get(entry.studentId);
-      if (!prev) continue;
-
-      const existingRound = getStudentRoundEntry(prev, targetRoundId, firstRoundId);
-      const nextRoundMarks = { ...existingRound.marks };
-      let nextAbsentSubjects = [...existingRound.absentSubjects];
-
-      if (entry.isAbsent) {
-        nextRoundMarks[entry.subjectId] = 0;
-        if (!nextAbsentSubjects.includes(entry.subjectId)) {
-          nextAbsentSubjects.push(entry.subjectId);
-        }
-      } else {
-        nextRoundMarks[entry.subjectId] = entry.obtainedMarks;
-        nextAbsentSubjects = nextAbsentSubjects.filter((sid) => sid !== entry.subjectId);
-      }
-
-      const nextRoundEntry = {
-        ...existingRound,
-        marks: nextRoundMarks,
-        absentSubjects: nextAbsentSubjects,
-        isOverallAbsent: entry.isAbsent ? existingRound.isOverallAbsent : false,
-      };
-
-      const nextRoundData = {
-        ...(prev.roundData || {}),
-        [targetRoundId]: nextRoundEntry,
-      };
-
-      const updated: StudentRecord = {
-        ...prev,
-        roundData: nextRoundData,
-        ...(isFirstRound
-          ? {
-              marks: { ...nextRoundMarks },
-              absentSubjects: nextAbsentSubjects,
-              isOverallAbsent: nextRoundEntry.isOverallAbsent,
-            }
-          : {}),
-      };
-
-      byId.set(prev.id, updated);
-      modifiedIds.add(prev.id);
-    }
-
-    const changedSubset = Array.from(modifiedIds)
-      .map((id) => byId.get(id))
-      .filter((s): s is StudentRecord => Boolean(s));
-
-    if (changedSubset.length === 0) return;
-
-    const changedIdList = changedSubset.map((s) => s.id);
-    markLocalUnsyncedStudents(changedIdList);
-
-    const nextClassList = Array.from(byId.values()).sort((a, b) =>
-      a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
-    );
-    cacheStudentsForClass(payload.classId, nextClassList);
-    setStudentsByClass((prev) => ({
-      ...prev,
-      [payload.classId]: nextClassList,
-    }));
-
-    let cloudPending = false;
-    if (canUseFirestore) {
-      try {
-        await saveStudentsBatch(payload.classId, changedSubset);
-        clearLocalUnsyncedStudents(changedIdList);
-        if (isOnline) {
-          markLastSyncedNow();
-        }
-      } catch (err) {
-        cloudPending = true;
-        console.warn('[VoiceMarks] Saved locally; cloud sync queued:', err);
-        enqueuePendingOp('saveStudents', { classId: payload.classId, students: changedSubset });
-        setPendingCount(loadPendingOps().length);
-      }
-    } else {
-      cloudPending = true;
-      enqueuePendingOp('saveStudents', { classId: payload.classId, students: changedSubset });
-      setPendingCount(loadPendingOps().length);
-    }
-
-    const roundLabel = activeRoundObj?.label || targetRoundId;
-    logAction(
-      'marks',
-      'Smart Voice Entry Saved',
-      `${payload.entries.length} marks applied to Class ${targetCls.name} (${roundLabel})`,
-      !isOnline || offlineModeActive || cloudPending
-    );
-    showToast(
-      cloudPending
-        ? `${payload.entries.length} voice marks saved locally (sync pending)`
-        : `${payload.entries.length} voice marks applied to Class ${targetCls.name} (${roundLabel})!`
-    );
-  };
-
   const handleSaveMethod3Result = async (
     payload: Method3SavePayload
   ): Promise<Method3SaveResult> => {
@@ -2530,8 +2387,6 @@ export default function App() {
       setActiveTab('method2');
     } else if (action === 'method3') {
       setActiveTab('method3');
-    } else if (action === 'method4') {
-      setActiveTab('method4');
     } else if (action === 'saved') {
       setActiveTab('saved');
     } else if (action === 'charts') {
@@ -3098,30 +2953,6 @@ export default function App() {
               onRefreshClassStudents={handleRefreshClassStudents}
               onSaveResult={handleSaveMethod3Result}
               onRetryCloudSync={handleRetryMethod3CloudSync}
-            />
-          </ErrorBoundary>
-        ) : activeTab === 'method4' ? (
-          <ErrorBoundary
-            variant="section"
-            sectionTitle="Smart Voice Entry"
-            resetKeys={[activeTab, activeClassId]}
-            onReset={() => setActiveTab('dashboard')}
-          >
-            <VoiceMarksEntry
-              classes={classes}
-              studentsByClass={studentsByClass}
-              activeClassId={activeClassId}
-              isPrincipal={isPrincipal}
-              onBackToDashboard={() => setActiveTab('dashboard')}
-              onApplyVoiceMarks={handleApplyVoiceMarks}
-              onOpenMarksheet={(cid) => {
-                setActiveClassId(cid);
-                setActiveTab('marksheet');
-              }}
-              onOpenSavedResults={(cid) => {
-                setActiveClassId(cid);
-                setActiveTab('saved');
-              }}
             />
           </ErrorBoundary>
         ) : activeTab === 'saved' ? (
