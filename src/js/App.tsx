@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   Download,
   Lock,
-  LogOut,
   Plus,
   Printer,
   Unlock,
@@ -2666,99 +2665,8 @@ export default function App() {
               <span>{isOnline && !offlineModeActive ? 'Online' : 'Offline'}</span>
             </span>
             <PWAInstallButton />
-            <button
-              type="button"
-              onClick={handleSignOutOrExit}
-              className={`rs-inline-flex rs-items-center rs-gap-1_5 rs-px-3_5 rs-py-2 rs-text-xs rs-font-semibold rs-rounded-lg rs-transition-colors rs-whitespace-nowrap rs-shrink-0 ${
-                isDarkDashboard
-                  ? 'rs-text-white rs-bg-white-10 rs-border rs-border-white-15 rs-h-bg-white-20'
-                  : 'rs-text-white rs-bg-slate-900 rs-h-bg-slate-800'
-              }`}
-            >
-              <LogOut className="app-shell__icon--2" />
-              {offlineModeActive ? 'Exit Offline' : 'Sign Out'}
-            </button>
           </div>
         </div>
-
-        <nav
-          aria-label="Mobile navigation"
-          className={`rs-lg-hidden rs-mobile-nav rs-pt-2_5 rs-mt-2_5 rs-border-t rs-text-xs rs-font-semibold ${
-            isDarkDashboard
-              ? 'rs-border-white-10 rs-text-slate-400'
-              : 'rs-border-slate-100 rs-text-slate-600'
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() => setActiveTab('dashboard')}
-            className={`rs-mobile-nav__btn ${
-              activeTab === 'dashboard'
-                ? 'rs-mobile-nav__btn--active'
-                : ''
-            }`}
-          >
-            Dashboard
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('select-class')}
-            className={`rs-mobile-nav__btn ${
-              activeTab === 'select-class' || isResultWorkspace
-                ? 'rs-mobile-nav__btn--active'
-                : ''
-            }`}
-          >
-            Generate
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('saved')}
-            className={`rs-mobile-nav__btn ${
-              activeTab === 'saved'
-                ? 'rs-mobile-nav__btn--active'
-                : ''
-            }`}
-          >
-            Saved
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setPrincipalInitialTab('teachers');
-              setActiveTab('principal');
-            }}
-            className={`rs-mobile-nav__btn ${
-              activeTab === 'principal'
-                ? 'rs-mobile-nav__btn--active'
-                : ''
-            }`}
-          >
-            Sub Users
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('activities')}
-            className={`rs-mobile-nav__btn ${
-              activeTab === 'activities'
-                ? 'rs-mobile-nav__btn--active'
-                : ''
-            }`}
-          >
-            Activities
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('settings')}
-            className={`rs-mobile-nav__btn ${
-              activeTab === 'settings'
-                ? 'rs-mobile-nav__btn--active'
-                : ''
-            }`}
-          >
-            Settings
-          </button>
-        </nav>
       </header>
 
       {/* Live Admin Notices Banner (Global or Direct User) */}
@@ -3169,6 +3077,8 @@ export default function App() {
             onBackToDashboard={() => setActiveTab('dashboard')}
             onBackupRestored={() => hydrateFromCache()}
             onOpenAdminPanel={isWebsiteOwner ? () => setActiveTab('admin-hidden') : undefined}
+            onSignOut={handleSignOutOrExit}
+            offlineModeActive={offlineModeActive}
             onBulkImportStudents={async (classId, studentsList) => {
               if (!assertPrincipalAccess('Excel/CSV import') || !staffUser) return [];
               const targetCls = classes.find((c) => c.id === classId);

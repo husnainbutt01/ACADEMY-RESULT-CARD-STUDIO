@@ -10,6 +10,7 @@ import {
   History,
   KeyRound,
   Lock,
+  LogOut,
   Palette,
   PenTool,
   Plus,
@@ -96,6 +97,8 @@ interface AccountSettingsPanelProps {
   onBackToDashboard?: () => void;
   onBackupRestored?: () => void;
   onOpenAdminPanel?: () => void;
+  onSignOut?: () => void;
+  offlineModeActive?: boolean;
   onBulkImportStudents?: (
     classId: string,
     students: Array<Omit<StudentRecord, 'id' | 'classId' | 'createdAt' | 'updatedAt'>>
@@ -114,6 +117,8 @@ export function AccountSettingsPanel({
   onBackToDashboard,
   onBackupRestored,
   onOpenAdminPanel,
+  onSignOut,
+  offlineModeActive = false,
   onBulkImportStudents,
 }: AccountSettingsPanelProps) {
   const isOnline = useOnlineStatus();
@@ -676,6 +681,31 @@ export function AccountSettingsPanel({
               >
                 <Lock className="settings-panel__icon--6" />
                 Open Console
+              </button>
+            </div>
+          )}
+          {onSignOut && (
+            <div className="settings-panel__box--12">
+              <div className="settings-panel__box--13">
+                <div className="settings-panel__box--14">
+                  <LogOut className="settings-panel__icon--5" />
+                </div>
+                <div>
+                  <p className="settings-panel__text--3">
+                    {offlineModeActive ? 'Exit Offline Session' : 'Sign Out (Logout)'}
+                  </p>
+                  <p className="settings-panel__text--4">
+                    Signed in as {staffUser.email}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="settings-panel__btn--3"
+              >
+                <LogOut className="settings-panel__icon--6" />
+                {offlineModeActive ? 'Exit Offline' : 'Sign Out'}
               </button>
             </div>
           )}

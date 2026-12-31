@@ -25,10 +25,12 @@ import {
   UserPlus,
   Users,
 } from './Icons';
+import { sendPasswordResetEmail } from 'firebase/auth';
 import { Timestamp } from 'firebase/firestore';
 import { useEffect, useMemo, useState } from 'react';
 import {
   BOOTSTRAPPED_PRINCIPAL_EMAIL,
+  auth,
   DATABASE_SHARDS,
   PRIMARY_DATABASE_ID,
   SHARD_SCHOOL_CAPACITY,
@@ -192,6 +194,7 @@ export function HiddenAdminPanel({
   );
   const [creating, setCreating] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [sendingResetUid, setSendingResetUid] = useState<string | null>(null);
 
   // Delete inline confirm
   const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
@@ -798,6 +801,23 @@ export function HiddenAdminPanel({
       window.setTimeout(() => setCopiedKey(null), 1800);
     } catch {
       // ignore clipboard errors
+    }
+  };
+
+  const handleSendPasswordReset = async (user: StaffUser) => {
+    const targetEmail = (user.email || '').trim();
+    if (!isWebsiteOwner || !targetEmail) return;
+    setPanelError(null);
+    setSendingResetUid(user.uid);
+    try {
+      await sendPasswordResetEmail(auth, targetEmail);
+      flashMsg(`Password reset link "${targetEmail}" par bhej diya gaya hai.`);
+    } catch (err) {
+      setPanelError(
+        err instanceof Error ? err.message : 'Password reset email send failed.'
+      );
+    } finally {
+      setSendingResetUid(null);
     }
   };
 
@@ -2084,6 +2104,29 @@ export function HiddenAdminPanel({
                             <Bell className="admin-panel__icon--5" />
                             Notice
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => copyCredentials(`email-${u.uid}`, u.email)}
+                            className="admin-panel__btn--29"
+                            title="Copy registered email"
+                          >
+                            {copiedKey === `email-${u.uid}` ? (
+                              <Check className="admin-panel__icon--5" />
+                            ) : (
+                              <Copy className="admin-panel__icon--5" />
+                            )}
+                            {copiedKey === `email-${u.uid}` ? 'Copied' : 'Copy Email'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={sendingResetUid === u.uid}
+                            onClick={() => handleSendPasswordReset(u)}
+                            className="admin-panel__btn--29"
+                            title="Send password reset link to registered email"
+                          >
+                            <KeyRound className="admin-panel__icon--5" />
+                            {sendingResetUid === u.uid ? 'Sending...' : 'Reset PW'}
+                          </button>
                         </div>
 
                         {/* Validity & Account Controls */}
@@ -2197,6 +2240,9 @@ export function HiddenAdminPanel({
         </p>
         <p>
           • <strong>Hidden Admin Lock:</strong> Admin Panel ka password salted PBKDF2-SHA256 hash ki shakal mein encrypted store hota hai aur sirf Website Owner ko access hai.
+        </p>
+        <p>
+          • <strong>User Passwords:</strong> Firebase Auth user passwords ko one-way encrypted hash mein rakhta hai, is liye koi bhi (admin samet) asli login password dekh nahi sakta. Har user ki registered email show aur copy hoti hai, aur <strong>Reset PW</strong> button se unki email par secure password reset link bheja ja sakta hai.
         </p>
       </div>
       )}

@@ -1,16 +1,18 @@
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
   CalendarClock,
+  ChevronRight,
   ClipboardCheck,
   ClipboardList,
   FilePenLine,
   FileText,
-  PieChart,
+  ScanLine,
   Settings,
   ShieldCheck,
-  TrendingUp,
   Users,
+  X,
 } from './Icons';
 import { isWebsiteOwnerEmail } from '../firebase';
 import {
@@ -45,6 +47,17 @@ export function DashboardHome({
   subUsersCount,
   onNavigate,
 }: DashboardHomeProps) {
+  const [showMethodsModal, setShowMethodsModal] = useState(false);
+
+  useEffect(() => {
+    if (!showMethodsModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowMethodsModal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showMethodsModal]);
+
   const isPrincipal = staffUser.role === 'principal';
   const isOwner = isWebsiteOwnerEmail(staffUser.email);
   const deactivated = isStaffAccountDeactivated(staffUser);
@@ -113,9 +126,9 @@ export function DashboardHome({
 
   return (
     <div className="dashboard__box">
-      {/* Crisp white canvas header with sharp black text */}
-      <div className="dashboard__box--2">
-        <div>
+      {/* Crisp dashboard header with compact Account Validity badge card */}
+      <div className="dashboard__top">
+        <div className="dashboard__top-brand">
           <h1 className="dashboard__title">
             Result Studio
           </h1>
@@ -124,132 +137,156 @@ export function DashboardHome({
             {isPrincipal ? 'Principal Control Panel' : 'Class Teacher Panel'}
           </p>
         </div>
-      </div>
 
-      {/* Vibrant Colorful Account Validity Date Banner on White Background */}
-      <div
-        className={`rs-relative rs-overflow-hidden rs-rounded-2xl rs-p-4 rs-sm-p-5 rs-mb-5 rs-text-white rs-transition-all rs-duration-200 ${validityTheme.classes}`}
-      >
-        <div
-          aria-hidden="true"
-          className="dashboard__box--3"
-        />
-        <div className="dashboard__box--4">
-          <div className="dashboard__box--5">
-            <div className="dashboard__box--6">
-              <StatusIcon className="dashboard__icon" strokeWidth={2.2} />
+        <div className={`dashboard__validity ${validityTheme.classes}`}>
+          <div className="dashboard__validity-row">
+            <div className="dashboard__validity-main">
+              <div className="dashboard__validity-icon">
+                <StatusIcon className="dashboard__validity-svg" strokeWidth={2.2} />
+              </div>
+              <div className="dashboard__validity-copy">
+                <p className="dashboard__validity-kicker">Account Validity</p>
+                <h2 className="dashboard__validity-title">{validityTheme.title}</h2>
+              </div>
             </div>
-            <div className="dashboard__box--7">
-              <p className="dashboard__text--2">
-                Account Validity Date
+
+            <div className="dashboard__validity-days">
+              <p className="dashboard__validity-num font-mono-num">
+                {isUnlimited ? '∞' : isExpired ? 0 : remainingDays}
               </p>
-              <h2 className="dashboard__heading">
-                {validityTheme.title}
-              </h2>
-              <p className="dashboard__text--3">{validityTheme.subtitle}</p>
+              <p className="dashboard__validity-unit">
+                {isUnlimited
+                  ? 'Lifetime'
+                  : isExpired
+                    ? 'Expired'
+                    : remainingDays === 1
+                      ? 'Day Left'
+                      : 'Days Left'}
+              </p>
             </div>
           </div>
 
-          <div className="dashboard__box--8">
-            <p className="dashboard__text--4 font-mono-num">
-              {isUnlimited ? '∞' : isExpired ? 0 : remainingDays}
-            </p>
-            <p className="dashboard__text--5">
-              {isUnlimited
-                ? 'Lifetime'
-                : isExpired
-                  ? 'Expired'
-                  : remainingDays === 1
-                    ? 'Day Left'
-                    : 'Days Left'}
-            </p>
+          {!isUnlimited && totalPlanDays && (
+            <div className="dashboard__validity-progress">
+              <div className="dashboard__validity-track">
+                <div
+                  className="dashboard__validity-bar"
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+              <span className="dashboard__validity-pct font-mono-num">{progressPct}%</span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <button
+        type="button"
+        onClick={() => setShowMethodsModal(true)}
+        className="dashboard__gen-card grad-method1"
+      >
+        <div className="dashboard__gen-main">
+          <div className="dashboard__gen-icon">
+            <FileText className="dashboard__icon" strokeWidth={2.2} />
+          </div>
+          <div className="dashboard__gen-copy">
+            <h2 className="dashboard__gen-title">Generate Result</h2>
+            <p className="dashboard__gen-sub">Choose Method 1, Method 2, or Method 3</p>
           </div>
         </div>
+        <span className="dashboard__gen-cta">
+          <span>Choose Method</span>
+          <ChevronRight className="dashboard__gen-chevron" />
+        </span>
+      </button>
 
-        {!isUnlimited && totalPlanDays && (
-          <div className="dashboard__box--9">
-            <div className="dashboard__box--10">
-              <span>Plan Duration: {totalPlanDays} Days</span>
-              <span className="font-mono-num">{progressPct}% remaining</span>
+      {showMethodsModal && (
+        <div
+          className="dashboard__methods-backdrop"
+          onClick={() => setShowMethodsModal(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dashboard-methods-title"
+        >
+          <div
+            className="dashboard__methods-modal"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="dashboard__methods-head">
+              <div>
+                <h2 id="dashboard-methods-title" className="dashboard__methods-title">
+                  Generate Result
+                </h2>
+                <p className="dashboard__methods-sub">Select a result generation method</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMethodsModal(false)}
+                aria-label="Close"
+                className="dashboard__methods-close"
+              >
+                <X className="dashboard__validity-svg" />
+              </button>
             </div>
-            <div className="dashboard__box--11">
-              <div
-                className="dashboard__box--12"
-                style={{ width: `${progressPct}%` }}
-              />
+
+            <div className="dashboard__methods-list">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMethodsModal(false);
+                  onNavigate('method1');
+                }}
+                className="dashboard__method-option grad-method1"
+              >
+                <div className="dashboard__method-icon">
+                  <FileText className="dashboard__icon" strokeWidth={2.2} />
+                </div>
+                <div className="dashboard__method-copy">
+                  <h3 className="dashboard__method-name">Method 1</h3>
+                  <p className="dashboard__method-desc">Standard Class Marksheet &amp; Result Cards</p>
+                </div>
+                <ChevronRight className="dashboard__gen-chevron" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMethodsModal(false);
+                  onNavigate('method2');
+                }}
+                className="dashboard__method-option grad-method2"
+              >
+                <div className="dashboard__method-icon">
+                  <ScanLine className="dashboard__icon" strokeWidth={2.2} />
+                </div>
+                <div className="dashboard__method-copy">
+                  <h3 className="dashboard__method-name">Method 2</h3>
+                  <p className="dashboard__method-desc">AI Register Scanner</p>
+                </div>
+                <ChevronRight className="dashboard__gen-chevron" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMethodsModal(false);
+                  onNavigate('method3');
+                }}
+                className="dashboard__method-option grad-method3"
+              >
+                <div className="dashboard__method-icon">
+                  <FilePenLine className="dashboard__icon" strokeWidth={2.2} />
+                </div>
+                <div className="dashboard__method-copy">
+                  <h3 className="dashboard__method-name">Method 3</h3>
+                  <p className="dashboard__method-desc">Generate / Edit Result Card</p>
+                </div>
+                <ChevronRight className="dashboard__gen-chevron" />
+              </button>
             </div>
           </div>
-        )}
-      </div>
-
-      <div className="dashboard__box--13">
-        {/* Card 1: Generate Result — Method 1 (Bright Blue-Indigo) */}
-        <button
-          type="button"
-          onClick={() => onNavigate('method1')}
-          className="dashboard__btn rs-group grad-method1"
-        >
-          <div
-            aria-hidden="true"
-            className="dashboard__box--14"
-          />
-          <div className="dashboard__box--15">
-            <FileText className="dashboard__icon" strokeWidth={2.2} />
-          </div>
-          <div className="dashboard__box--16">
-            <h2 className="dashboard__heading--2">
-              Generate Result
-            </h2>
-            <p className="dashboard__text--6">Method 1</p>
-          </div>
-        </button>
-
-        {/* Card 2: Generate Result — Method 2 (Vibrant Green) */}
-        <button
-          type="button"
-          onClick={() => onNavigate('method2')}
-          className="dashboard__btn--2 rs-group grad-method2"
-        >
-          <div
-            aria-hidden="true"
-            className="dashboard__box--17"
-          />
-          <div className="dashboard__box--15">
-            <FileText className="dashboard__icon" strokeWidth={2.2} />
-          </div>
-          <div className="dashboard__box--16">
-            <h2 className="dashboard__heading--2">
-              Generate Result
-            </h2>
-            <p className="dashboard__text--6">
-              Method 2 (AI Register Scanner)
-            </p>
-          </div>
-        </button>
-
-        {/* Card 3: Method 3 — Generate / Edit Result Card (Vibrant Pink-Violet-Indigo) */}
-        <button
-          type="button"
-          onClick={() => onNavigate('method3')}
-          className="dashboard__btn--3 rs-group grad-method3"
-        >
-          <div
-            aria-hidden="true"
-            className="dashboard__box--17"
-          />
-          <div className="dashboard__box--15">
-            <FilePenLine className="dashboard__icon" strokeWidth={2.2} />
-          </div>
-          <div className="dashboard__box--16">
-            <h2 className="dashboard__heading--2">
-              Method 3
-            </h2>
-            <p className="dashboard__text--6">
-              Generate / Edit Result Card
-            </p>
-          </div>
-        </button>
-      </div>
+        </div>
+      )}
 
       <div className="dashboard__box--18">
 
@@ -356,43 +393,25 @@ export function DashboardHome({
         </button>
       </div>
 
-      {/* Charts & Analytics Hub Card (Bar, Pie/Donut, Line Progress) */}
+      {/* Charts & Analytics Hub Card */}
       <button
         type="button"
         onClick={() => onNavigate('charts')}
-        className="dashboard__btn--8 rs-group"
+        className="dashboard__gen-card dashboard__gen-card--charts"
       >
-        <div
-          aria-hidden="true"
-          className="dashboard__box--24"
-        />
-        <div className="dashboard__box--25">
-          <div className="dashboard__box--26">
+        <div className="dashboard__gen-main">
+          <div className="dashboard__gen-icon">
             <BarChart3 className="dashboard__icon" strokeWidth={2.2} />
           </div>
-          <div>
-            <h2 className="dashboard__heading--4">
-              Charts &amp; Analytics
-            </h2>
-            <p className="dashboard__text--8">
-              Bar Chart, Pie Chart &amp; Line Trend — Class select karke live result graphs dekhein
-            </p>
+          <div className="dashboard__gen-copy">
+            <h2 className="dashboard__gen-title">Charts &amp; Analytics</h2>
+            <p className="dashboard__gen-sub">Bar, Pie &amp; Line live result graphs</p>
           </div>
         </div>
-        <div className="dashboard__box--27">
-          <span className="dashboard__label--2">
-            <BarChart3 className="dashboard__icon--2" aria-hidden="true" />
-            Bar
-          </span>
-          <span className="dashboard__label--2">
-            <PieChart className="dashboard__icon--2" aria-hidden="true" />
-            Pie
-          </span>
-          <span className="dashboard__label--2">
-            <TrendingUp className="dashboard__icon--2" aria-hidden="true" />
-            Line
-          </span>
-        </div>
+        <span className="dashboard__gen-cta">
+          <span>Open Charts</span>
+          <ChevronRight className="dashboard__gen-chevron" />
+        </span>
       </button>
     </div>
   );
