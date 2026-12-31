@@ -23,7 +23,7 @@ import {
   WifiOff,
   X,
 } from './Icons';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { DEFAULT_CREST_PATH, auth } from '../firebase';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { isStaffAccountDeactivated, isStaffAccountExpired } from '../services/schoolService';
@@ -92,6 +92,30 @@ export function AuthGate({
   const [refreshing, setRefreshing] = useState(false);
   const [sendingVerify, setSendingVerify] = useState(false);
   const [showPackageModal, setShowPackageModal] = useState(false);
+
+  useEffect(() => {
+    const path = window.location.pathname.replace(/\/+$/, '') || '/';
+    const isLoginRoute = path === '/login';
+    const pageUrl = isLoginRoute
+      ? 'https://resultstudio.web.app/login'
+      : 'https://resultstudio.web.app/';
+    const canonicalEl = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    const ogUrlEl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
+    const twitterUrlEl = document.querySelector<HTMLMetaElement>('meta[name="twitter:url"]');
+    const prevCanonical = canonicalEl?.getAttribute('href') ?? null;
+    const prevOgUrl = ogUrlEl?.getAttribute('content') ?? null;
+    const prevTwitterUrl = twitterUrlEl?.getAttribute('content') ?? null;
+
+    canonicalEl?.setAttribute('href', pageUrl);
+    ogUrlEl?.setAttribute('content', pageUrl);
+    twitterUrlEl?.setAttribute('content', pageUrl);
+
+    return () => {
+      if (canonicalEl && prevCanonical) canonicalEl.setAttribute('href', prevCanonical);
+      if (ogUrlEl && prevOgUrl) ogUrlEl.setAttribute('content', prevOgUrl);
+      if (twitterUrlEl && prevTwitterUrl) twitterUrlEl.setAttribute('content', prevTwitterUrl);
+    };
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

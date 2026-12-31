@@ -431,11 +431,26 @@ export function HomePage({
 
   useEffect(() => {
     const prevTitle = document.title;
+    const canonicalEl = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    const ogUrlEl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
+    const twitterUrlEl = document.querySelector<HTMLMetaElement>('meta[name="twitter:url"]');
+    const prevCanonical = canonicalEl?.getAttribute('href') ?? null;
+    const prevOgUrl = ogUrlEl?.getAttribute('content') ?? null;
+    const prevTwitterUrl = twitterUrlEl?.getAttribute('content') ?? null;
+    const pageUrl = 'https://resultstudio.web.app/home';
+
     document.title = 'Result Studio — Online Result Maker Studio & Result Card Portal';
+    canonicalEl?.setAttribute('href', pageUrl);
+    ogUrlEl?.setAttribute('content', pageUrl);
+    twitterUrlEl?.setAttribute('content', pageUrl);
+
     const onScroll = () => setScrolled(window.scrollY > 16);
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       document.title = prevTitle;
+      if (canonicalEl && prevCanonical) canonicalEl.setAttribute('href', prevCanonical);
+      if (ogUrlEl && prevOgUrl) ogUrlEl.setAttribute('content', prevOgUrl);
+      if (twitterUrlEl && prevTwitterUrl) twitterUrlEl.setAttribute('content', prevTwitterUrl);
       window.removeEventListener('scroll', onScroll);
     };
   }, []);
