@@ -152,6 +152,9 @@ const ChartsHub = lazy(() =>
 const ClassMarksheet = lazy(() =>
   import('./components/ClassMarksheet').then((m) => ({ default: m.ClassMarksheet }))
 );
+const DateSheetMaker = lazy(() =>
+  import('./components/DateSheetMaker').then((m) => ({ default: m.DateSheetMaker }))
+);
 const HiddenAdminPanel = lazy(() =>
   import('./components/HiddenAdminPanel').then((m) => ({ default: m.HiddenAdminPanel }))
 );
@@ -202,6 +205,7 @@ type WorkspaceTab =
   | 'method3'
   | 'saved'
   | 'charts'
+  | 'datesheet'
   | 'cards'
   | 'analytics'
   | 'principal'
@@ -217,6 +221,7 @@ const TAB_TO_PATH: Record<WorkspaceTab, string> = {
   method3: '/editor',
   saved: '/saved',
   charts: '/charts',
+  datesheet: '/datesheet',
   cards: '/cards',
   analytics: '/analytics',
   principal: '/sub-users',
@@ -238,6 +243,8 @@ const PATH_TO_TAB: Record<string, WorkspaceTab> = {
   '/method3': 'method3',
   '/saved': 'saved',
   '/charts': 'charts',
+  '/datesheet': 'datesheet',
+  '/date-sheet': 'datesheet',
   '/cards': 'cards',
   '/analytics': 'analytics',
   '/sub-users': 'principal',
@@ -2392,6 +2399,8 @@ export default function App() {
     } else if (action === 'charts') {
       setChartsLaunch({ chart: 'bar', classId: 'all' });
       setActiveTab('charts');
+    } else if (action === 'datesheet') {
+      setActiveTab('datesheet');
     } else if (action === 'subusers') {
       setPrincipalInitialTab('teachers');
       setActiveTab('principal');
@@ -3007,6 +3016,22 @@ export default function App() {
               initialChart={chartsLaunch.chart}
               initialClassId={chartsLaunch.classId}
               onBackToDashboard={() => setActiveTab('dashboard')}
+            />
+          </ErrorBoundary>
+        ) : activeTab === 'datesheet' ? (
+          <ErrorBoundary
+            variant="section"
+            sectionTitle="Date Sheet Maker"
+            resetKeys={[activeTab]}
+            onReset={() => setActiveTab('dashboard')}
+          >
+            <DateSheetMaker
+              schoolConfig={schoolConfig}
+              staffUser={staffUser}
+              classes={classes}
+              canUseFirestore={canUseFirestore}
+              onBackToDashboard={() => setActiveTab('dashboard')}
+              onNotify={showToast}
             />
           </ErrorBoundary>
         ) : activeTab === 'activities' ? (

@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   BarChart3,
   CalendarClock,
+  CalendarDays,
   ChevronRight,
   ClipboardCheck,
   ClipboardList,
@@ -28,6 +29,7 @@ export type DashboardCardAction =
   | 'method3'
   | 'saved'
   | 'charts'
+  | 'datesheet'
   | 'subusers'
   | 'activities'
   | 'settings';
@@ -410,6 +412,27 @@ export function DashboardHome({
         </div>
         <span className="dashboard__gen-cta">
           <span>Open Charts</span>
+          <ChevronRight className="dashboard__gen-chevron" />
+        </span>
+      </button>
+
+      {/* Date Sheet Maker Card */}
+      <button
+        type="button"
+        onClick={() => onNavigate('datesheet')}
+        className="dashboard__gen-card dashboard__gen-card--datesheet"
+      >
+        <div className="dashboard__gen-main">
+          <div className="dashboard__gen-icon">
+            <CalendarDays className="dashboard__icon" strokeWidth={2.2} />
+          </div>
+          <div className="dashboard__gen-copy">
+            <h2 className="dashboard__gen-title">Date Sheet Maker</h2>
+            <p className="dashboard__gen-sub">Auto-fill, print A4, PDF &amp; WhatsApp schedule</p>
+          </div>
+        </div>
+        <span className="dashboard__gen-cta">
+          <span>Open Maker</span>
           <ChevronRight className="dashboard__gen-chevron" />
         </span>
       </button>

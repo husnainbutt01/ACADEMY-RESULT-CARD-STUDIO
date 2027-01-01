@@ -762,6 +762,60 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["dateKey", "totalUsed", "models", "updatedAt"]
+    },
+    "DateSheet": {
+      "title": "DateSheet",
+      "description": "Saved school exam date sheet stored under schoolConfig/{principalId}/dateSheets/{sheetId}.",
+      "type": "object",
+      "properties": {
+        "principalId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "subtitle": { "type": "string", "maxLength": 120 },
+        "examSession": { "type": "string", "maxLength": 60 },
+        "schoolName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 180 },
+        "contact": { "type": "string", "maxLength": 80 },
+        "defaultTime": { "type": "string", "maxLength": 60 },
+        "reportingTime": { "type": "string", "maxLength": 60 },
+        "theme": { "type": "string", "enum": ["classic", "modern-blue", "formal-green"] },
+        "mode": { "type": "string", "enum": ["multi", "single"] },
+        "singleClassName": { "type": "string", "maxLength": 60 },
+        "showLogo": { "type": "boolean" },
+        "showStamp": { "type": "boolean" },
+        "principalLabel": { "type": "string", "maxLength": 60 },
+        "controllerLabel": { "type": "string", "maxLength": 60 },
+        "instructions": { "type": "string", "maxLength": 1200 },
+        "rows": {
+          "type": "array",
+          "maxItems": 60,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "maxLength": 64 },
+              "date": { "type": "string", "maxLength": 20 },
+              "day": { "type": "string", "maxLength": 20 },
+              "className": { "type": "string", "maxLength": 60 },
+              "subject": { "type": "string", "maxLength": 80 },
+              "time": { "type": "string", "maxLength": 60 },
+              "room": { "type": "string", "maxLength": 40 },
+              "notes": { "type": "string", "maxLength": 120 }
+            }
+          }
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "principalId",
+        "title",
+        "schoolName",
+        "theme",
+        "mode",
+        "showLogo",
+        "showStamp",
+        "rows",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -776,6 +830,10 @@
     "/schoolConfig/{configId}/dailySnapshots/{dateKey}": {
       "schema": { "$ref": "#/entities/DailySnapshot" },
       "description": "Automated daily compressed cloud backup snapshot per school."
+    },
+    "/schoolConfig/{configId}/dateSheets/{sheetId}": {
+      "schema": { "$ref": "#/entities/DateSheet" },
+      "description": "Saved exam date sheets isolated per school principalId."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/StaffUser" },

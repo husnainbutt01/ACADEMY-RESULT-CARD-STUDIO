@@ -306,3 +306,42 @@ export interface AdminNoticeRecord {
   createdAt?: Timestamp;
   expiresAt?: Timestamp;
 }
+
+export type DateSheetTheme = 'classic' | 'modern-blue' | 'formal-green';
+export type DateSheetMode = 'multi' | 'single';
+
+export interface DateSheetRow {
+  id: string;
+  date: string; // YYYY-MM-DD
+  day: string;
+  className: string;
+  subject: string;
+  time: string;
+  room: string;
+  notes: string;
+}
+
+export interface DateSheetRecord {
+  id: string;
+  principalId: string;
+  title: string;
+  subtitle: string;
+  examSession: string;
+  schoolName: string;
+  address: string;
+  contact: string;
+  defaultTime: string;
+  reportingTime: string;
+  theme: DateSheetTheme;
+  mode: DateSheetMode;
+  singleClassName: string;
+  showLogo: boolean;
+  showStamp: boolean;
+  principalLabel: string;
+  controllerLabel: string;
+  instructions: string;
+  rows: DateSheetRow[];
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+

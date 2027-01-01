@@ -57,6 +57,10 @@ import type {
   AdminWarningType,
   AuditLogEntry,
   DailySnapshotRecord,
+  DateSheetMode,
+  DateSheetRecord,
+  DateSheetRow,
+  DateSheetTheme,
   DeletedBackupEntityType,
   DeletedBackupRecord,
   PlanId,
@@ -4325,6 +4329,250 @@ export async function fetchCrossAcademyAuditLogs(
   logs.sort((a, b) => (timestampToMillis(b.createdAt) || 0) - (timestampToMillis(a.createdAt) || 0));
   return { logs, failedCount };
 }
+
+/* =========================================================
+   Date Sheet Maker — Cloud Persistence + Local Fallback
+   Path: /schoolConfig/{principalId}/dateSheets/{sheetId}
+   ========================================================= */
+
+const DATE_SHEETS_CACHE_PREFIX = 'rs_datesheets_v1_';
+
+function sanitizeDateSheetTheme(raw: unknown): DateSheetTheme {
+  if (raw === 'modern-blue' || raw === 'formal-green') return raw;
+  return 'classic';
+}
+
+function sanitizeDateSheetMode(raw: unknown): DateSheetMode {
+  return raw === 'single' ? 'single' : 'multi';
+}
+
+function sanitizeDateSheetRows(raw: unknown): DateSheetRow[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 60).map((item, idx) => {
+    const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    return {
+      id: sanitizeId(String(obj.id || `row_${idx + 1}`)) || `row_${idx + 1}`,
+      date: sanitizeText(obj.date, 20),
+      day: sanitizeText(obj.day, 20),
+      className: sanitizeText(obj.className, 60),
+      subject: sanitizeText(obj.subject, 80),
+      time: sanitizeText(obj.time, 60),
+      room: sanitizeText(obj.room, 40),
+      notes: sanitizeText(obj.notes, 120),
+    };
+  });
+}
+
+function mapDateSheetDoc(id: string, principalId: string, raw: Record<string, unknown>): DateSheetRecord {
+  return {
+    id: sanitizeId(id) || id,
+    principalId: sanitizeId(String(raw.principalId || principalId)) || principalId,
+    title: sanitizeText(raw.title, 120) || 'Exam Date Sheet',
+    subtitle: sanitizeText(raw.subtitle, 120),
+    examSession: sanitizeText(raw.examSession, 60),
+    schoolName: sanitizeText(raw.schoolName, 120) || 'School',
+    address: sanitizeText(raw.address, 180),
+    contact: sanitizeText(raw.contact, 80),
+    defaultTime: sanitizeText(raw.defaultTime, 60),
+    reportingTime: sanitizeText(raw.reportingTime, 60),
+    theme: sanitizeDateSheetTheme(raw.theme),
+    mode: sanitizeDateSheetMode(raw.mode),
+    singleClassName: sanitizeText(raw.singleClassName, 60),
+    showLogo: raw.showLogo !== false,
+    showStamp: raw.showStamp !== false,
+    principalLabel: sanitizeText(raw.principalLabel, 60) || 'Principal',
+    controllerLabel: sanitizeText(raw.controllerLabel, 60) || 'Controller of Examinations',
+    instructions: sanitizeText(raw.instructions, 1200),
+    rows: sanitizeDateSheetRows(raw.rows),
+    createdAt: raw.createdAt instanceof Timestamp ? raw.createdAt : undefined,
+    updatedAt: raw.updatedAt instanceof Timestamp ? raw.updatedAt : undefined,
+  };
+}
+
+export function loadCachedDateSheets(principalId: string): DateSheetRecord[] {
+  if (typeof window === 'undefined') return [];
+  const safePrincipalId = sanitizeId(principalId) || 'local';
+  try {
+    const raw = window.localStorage.getItem(`${DATE_SHEETS_CACHE_PREFIX}${safePrincipalId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .slice(0, 50)
+      .map((item) => {
+        const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+        const id = sanitizeId(String(obj.id || '')) || `ds_${Date.now()}`;
+        return mapDateSheetDoc(id, safePrincipalId, obj);
+      });
+  } catch {
+    return [];
+  }
+}
+
+export function cacheDateSheets(principalId: string, sheets: DateSheetRecord[]): void {
+  if (typeof window === 'undefined') return;
+  const safePrincipalId = sanitizeId(principalId) || 'local';
+  try {
+    const compact = sheets.slice(0, 50).map((s) => ({
+      id: s.id,
+      principalId: s.principalId,
+      title: s.title,
+      subtitle: s.subtitle,
+      examSession: s.examSession,
+      schoolName: s.schoolName,
+      address: s.address,
+      contact: s.contact,
+      defaultTime: s.defaultTime,
+      reportingTime: s.reportingTime,
+      theme: s.theme,
+      mode: s.mode,
+      singleClassName: s.singleClassName,
+      showLogo: s.showLogo,
+      showStamp: s.showStamp,
+      principalLabel: s.principalLabel,
+      controllerLabel: s.controllerLabel,
+      instructions: s.instructions,
+      rows: s.rows.slice(0, 60),
+    }));
+    window.localStorage.setItem(`${DATE_SHEETS_CACHE_PREFIX}${safePrincipalId}`, JSON.stringify(compact));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+export async function fetchDateSheets(
+  principalId: string,
+  databaseId?: string
+): Promise<DateSheetRecord[]> {
+  const safePrincipalId = resolveTenantPrincipalId(principalId);
+  if (!safePrincipalId) return [];
+  const path = `schoolConfig/${safePrincipalId}/dateSheets`;
+  try {
+    const snap = await runWithQuotaFailover(
+      {
+        principalId: safePrincipalId,
+        databaseId,
+        operation: `list ${path}`,
+      },
+      (targetDb) =>
+        getDocs(
+          query(collection(targetDb, 'schoolConfig', safePrincipalId, 'dateSheets'), limit(50))
+        )
+    );
+    const items = snap.docs.map((d) =>
+      mapDateSheetDoc(d.id, safePrincipalId, (d.data() || {}) as Record<string, unknown>)
+    );
+    items.sort((a, b) => (timestampToMillis(b.updatedAt) || 0) - (timestampToMillis(a.updatedAt) || 0));
+    cacheDateSheets(safePrincipalId, items);
+    return items;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+    return loadCachedDateSheets(safePrincipalId);
+  }
+}
+
+export async function saveDateSheet(
+  principalId: string,
+  sheet: DateSheetRecord,
+  options?: { isNew?: boolean; databaseId?: string }
+): Promise<DateSheetRecord> {
+  const safePrincipalId = resolveTenantPrincipalId(principalId);
+  if (!safePrincipalId) throw new Error('Missing school account ID.');
+  const safeId = sanitizeId(sheet.id) || `ds_${Date.now()}`;
+  const path = `schoolConfig/${safePrincipalId}/dateSheets/${safeId}`;
+
+  const cleanRows = sanitizeDateSheetRows(sheet.rows);
+  const payload: Record<string, unknown> = {
+    principalId: safePrincipalId,
+    title: sanitizeText(sheet.title, 120) || 'Exam Date Sheet',
+    subtitle: sanitizeText(sheet.subtitle, 120),
+    examSession: sanitizeText(sheet.examSession, 60),
+    schoolName: sanitizeText(sheet.schoolName, 120) || 'School',
+    address: sanitizeText(sheet.address, 180),
+    contact: sanitizeText(sheet.contact, 80),
+    defaultTime: sanitizeText(sheet.defaultTime, 60),
+    reportingTime: sanitizeText(sheet.reportingTime, 60),
+    theme: sanitizeDateSheetTheme(sheet.theme),
+    mode: sanitizeDateSheetMode(sheet.mode),
+    singleClassName: sanitizeText(sheet.singleClassName, 60),
+    showLogo: sheet.showLogo !== false,
+    showStamp: sheet.showStamp !== false,
+    principalLabel: sanitizeText(sheet.principalLabel, 60) || 'Principal',
+    controllerLabel: sanitizeText(sheet.controllerLabel, 60) || 'Controller of Examinations',
+    instructions: sanitizeText(sheet.instructions, 1200),
+    rows: cleanRows,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (options?.isNew) {
+    payload.createdAt = serverTimestamp();
+  }
+
+  try {
+    await runWithQuotaFailover(
+      {
+        principalId: safePrincipalId,
+        databaseId: options?.databaseId,
+        operation: `write ${path}`,
+      },
+      (targetDb) =>
+        setDoc(doc(targetDb, 'schoolConfig', safePrincipalId, 'dateSheets', safeId), payload, {
+          merge: !options?.isNew,
+        })
+    );
+  } catch (error) {
+    handleFirestoreError(error, options?.isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+    throw error;
+  }
+
+  return {
+    ...sheet,
+    id: safeId,
+    principalId: safePrincipalId,
+    title: String(payload.title),
+    subtitle: String(payload.subtitle),
+    examSession: String(payload.examSession),
+    schoolName: String(payload.schoolName),
+    address: String(payload.address),
+    contact: String(payload.contact),
+    defaultTime: String(payload.defaultTime),
+    reportingTime: String(payload.reportingTime),
+    theme: payload.theme as DateSheetTheme,
+    mode: payload.mode as DateSheetMode,
+    singleClassName: String(payload.singleClassName),
+    showLogo: Boolean(payload.showLogo),
+    showStamp: Boolean(payload.showStamp),
+    principalLabel: String(payload.principalLabel),
+    controllerLabel: String(payload.controllerLabel),
+    instructions: String(payload.instructions),
+    rows: cleanRows,
+  };
+}
+
+export async function deleteDateSheet(
+  principalId: string,
+  sheetId: string,
+  databaseId?: string
+): Promise<void> {
+  const safePrincipalId = resolveTenantPrincipalId(principalId);
+  const safeId = sanitizeId(sheetId);
+  if (!safePrincipalId || !safeId) return;
+  const path = `schoolConfig/${safePrincipalId}/dateSheets/${safeId}`;
+  try {
+    await runWithQuotaFailover(
+      {
+        principalId: safePrincipalId,
+        databaseId,
+        operation: `delete ${path}`,
+      },
+      (targetDb) => deleteDoc(doc(targetDb, 'schoolConfig', safePrincipalId, 'dateSheets', safeId))
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+    throw error;
+  }
+}
+
 
 
 

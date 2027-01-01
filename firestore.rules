@@ -486,6 +486,41 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidDateSheet(data, configId) {
+      return data.keys().hasAll([
+          'principalId', 'title', 'schoolName', 'theme', 'mode',
+          'showLogo', 'showStamp', 'rows', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'principalId', 'title', 'subtitle', 'examSession', 'schoolName',
+          'address', 'contact', 'defaultTime', 'reportingTime', 'theme',
+          'mode', 'singleClassName', 'showLogo', 'showStamp',
+          'principalLabel', 'controllerLabel', 'instructions', 'rows',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.principalId) &&
+        data.principalId == configId &&
+        isSafePlainText(data.title, 1, 120) &&
+        (!('subtitle' in data) || isSafePlainText(data.subtitle, 0, 120)) &&
+        (!('examSession' in data) || isSafePlainText(data.examSession, 0, 60)) &&
+        isSafePlainText(data.schoolName, 1, 120) &&
+        (!('address' in data) || isSafePlainText(data.address, 0, 180)) &&
+        (!('contact' in data) || isSafePlainText(data.contact, 0, 80)) &&
+        (!('defaultTime' in data) || isSafePlainText(data.defaultTime, 0, 60)) &&
+        (!('reportingTime' in data) || isSafePlainText(data.reportingTime, 0, 60)) &&
+        data.theme in ['classic', 'modern-blue', 'formal-green'] &&
+        data.mode in ['multi', 'single'] &&
+        (!('singleClassName' in data) || isSafePlainText(data.singleClassName, 0, 60)) &&
+        data.showLogo is bool &&
+        data.showStamp is bool &&
+        (!('principalLabel' in data) || isSafePlainText(data.principalLabel, 0, 60)) &&
+        (!('controllerLabel' in data) || isSafePlainText(data.controllerLabel, 0, 60)) &&
+        (!('instructions' in data) || isSafePlainText(data.instructions, 0, 1200)) &&
+        data.rows is list && data.rows.size() <= 60 &&
+        (!('createdAt' in data) || data.createdAt is timestamp) &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // 1. School Config (strictly keyed per Principal: schoolConfig/{principalId})
@@ -566,6 +601,40 @@ service cloud.firestore {
         allow delete: if isValidId(configId) && (
           isWebsiteOwner() ||
           (isPrincipal() && configId == request.auth.uid)
+        );
+      }
+
+      // 1c. Saved Exam Date Sheets (Principal, Owner & same-school Teachers)
+      match /dateSheets/{sheetId} {
+        allow get: if isValidId(configId) && isValidId(sheetId) && (
+          isWebsiteOwner() ||
+          (isPrincipal() && configId == request.auth.uid) ||
+          (isTeacher() && configId == getUserData().principalId)
+        );
+        allow list: if isValidId(configId) && (
+          isWebsiteOwner() ||
+          (isPrincipal() && configId == request.auth.uid) ||
+          (isTeacher() && configId == getUserData().principalId)
+        );
+        allow create: if isValidId(configId) && isValidId(sheetId) &&
+          isValidDateSheet(incoming(), configId) &&
+          incoming().updatedAt == request.time && (
+            isWebsiteOwner() ||
+            (isPrincipal() && configId == request.auth.uid) ||
+            (isTeacher() && configId == getUserData().principalId)
+          );
+        allow update: if isValidId(configId) && isValidId(sheetId) &&
+          isValidDateSheet(incoming(), configId) &&
+          incoming().principalId == existing().principalId &&
+          incoming().updatedAt == request.time && (
+            isWebsiteOwner() ||
+            (isPrincipal() && configId == request.auth.uid) ||
+            (isTeacher() && configId == getUserData().principalId)
+          );
+        allow delete: if isValidId(configId) && isValidId(sheetId) && (
+          isWebsiteOwner() ||
+          (isPrincipal() && configId == request.auth.uid) ||
+          (isTeacher() && configId == getUserData().principalId)
         );
       }
     }
