@@ -39,6 +39,14 @@ export interface SchoolConfig {
 
 export type PlanId = 'trial' | 'starter' | 'term_pro' | 'premium';
 
+export interface EnabledFeatures {
+  method1: boolean;
+  method2: boolean;
+  method3: boolean;
+  dateSheet: boolean;
+  charts: boolean;
+}
+
 export interface StaffUser {
   uid: string;
   principalId?: string;
@@ -54,6 +62,7 @@ export interface StaffUser {
   expiresAt?: Timestamp | null;
   planId?: PlanId;
   customDailyScanLimit?: number | null;
+  enabledFeatures?: EnabledFeatures;
   aiScanDate?: string;
   aiScansUsedToday?: number;
   lastLoginAt?: Timestamp;

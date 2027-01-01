@@ -129,6 +129,7 @@ import {
   saveSelectedStudentIdCache,
 } from './utils/offlineStore';
 
+import { getEffectiveEnabledFeatures } from './utils/plans';
 import { sanitizeLogoUrl } from './utils/sanitize';
 
 const AccountActivitiesPanel = lazy(() =>
@@ -193,6 +194,26 @@ function LazyViewFallback() {
         <div className="rs-spinner" aria-hidden="true" />
         <p className="app-shell__text--3">Loading view...</p>
       </div>
+    </div>
+  );
+}
+
+function FeatureLockedNotice({
+  featureName,
+  onBack,
+}: {
+  featureName: string;
+  onBack: () => void;
+}) {
+  return (
+    <div className="rs-feature-locked" role="alert">
+      <h2 className="rs-feature-locked__title">{featureName} Disabled</h2>
+      <p className="rs-feature-locked__text">
+        Ye feature aap ke school / academy account ke liye abhi enable nahi hai. Access lene ke liye Admin se rabta karein.
+      </p>
+      <button type="button" onClick={onBack} className="rs-feature-locked__btn">
+        Back to Dashboard
+      </button>
     </div>
   );
 }
@@ -2273,6 +2294,7 @@ export default function App() {
       ownerPrincipalId: staffUser.uid,
       assignedClassIds,
       validityDays: 0,
+      ...(staffUser.enabledFeatures ? { enabledFeatures: staffUser.enabledFeatures } : {}),
     });
 
     const nextUsers = [
@@ -2900,70 +2922,91 @@ export default function App() {
         ) : (
           <Suspense fallback={<LazyViewFallback />}>
             {activeTab === 'select-class' ? (
-          <SelectClassPage
-            classes={classes}
-            studentsByClass={studentsByClass}
-            isPrincipal={isPrincipal}
-            defaultPassingPercentage={schoolConfig.passingPercentage}
-            onSelectClass={(cid) => {
-              setActiveClassId(cid);
-              setActiveTab('marksheet');
-            }}
-            onOpenNewClassModal={() => setShowQuickClassModal(true)}
-            onQuickCreateClass={async (cls) => {
-              await handleCreateClass(cls);
-              setActiveTab('marksheet');
-            }}
-            onBackToDashboard={() => setActiveTab('dashboard')}
-          />
-        ) : activeTab === 'method2' ? (
-          <ErrorBoundary
-            variant="section"
-            sectionTitle="AI Register Scanner"
-            resetKeys={[activeTab, activeClassId]}
-            onReset={() => setActiveTab('dashboard')}
-          >
-            <AIRegisterScanner
-              schoolConfig={schoolConfig}
+          !getEffectiveEnabledFeatures(staffUser).method1 ? (
+            <FeatureLockedNotice
+              featureName="Method 1 (Marksheet)"
+              onBack={() => setActiveTab('dashboard')}
+            />
+          ) : (
+            <SelectClassPage
               classes={classes}
               studentsByClass={studentsByClass}
               isPrincipal={isPrincipal}
-              staffUser={staffUser}
-              onScanUsageUpdated={(aiScanDate, aiScansUsedToday) => {
-                setStaffUser((prev) =>
-                  prev ? { ...prev, aiScanDate, aiScansUsedToday } : prev
-                );
-              }}
-              onBackToDashboard={() => setActiveTab('dashboard')}
-              onCreateClass={handleCreateClass}
-              onUpdateClassMeta={(cid, updates) => handleUpdateClass(cid, updates)}
-              onSaveScannedBatch={handleSaveScannedBatch}
-              onRefreshClassStudents={handleRefreshClassStudents}
-              onRedirectToSaved={(cid) => {
+              defaultPassingPercentage={schoolConfig.passingPercentage}
+              onSelectClass={(cid) => {
                 setActiveClassId(cid);
-                setActiveTab('saved');
+                setActiveTab('marksheet');
               }}
-            />
-          </ErrorBoundary>
-        ) : activeTab === 'method3' ? (
-          <ErrorBoundary
-            variant="section"
-            sectionTitle="Result Card Editor"
-            resetKeys={[activeTab, activeClassId]}
-            onReset={() => setActiveTab('dashboard')}
-          >
-            <Method3ResultCardEditor
-              schoolConfig={schoolConfig}
-              classes={classes}
-              studentsByClass={studentsByClass}
-              isPrincipal={isPrincipal}
+              onOpenNewClassModal={() => setShowQuickClassModal(true)}
+              onQuickCreateClass={async (cls) => {
+                await handleCreateClass(cls);
+                setActiveTab('marksheet');
+              }}
               onBackToDashboard={() => setActiveTab('dashboard')}
-              onCreateClass={handleCreateClass}
-              onRefreshClassStudents={handleRefreshClassStudents}
-              onSaveResult={handleSaveMethod3Result}
-              onRetryCloudSync={handleRetryMethod3CloudSync}
             />
-          </ErrorBoundary>
+          )
+        ) : activeTab === 'method2' ? (
+          !getEffectiveEnabledFeatures(staffUser).method2 ? (
+            <FeatureLockedNotice
+              featureName="Method 2 (AI Register Scanner)"
+              onBack={() => setActiveTab('dashboard')}
+            />
+          ) : (
+            <ErrorBoundary
+              variant="section"
+              sectionTitle="AI Register Scanner"
+              resetKeys={[activeTab, activeClassId]}
+              onReset={() => setActiveTab('dashboard')}
+            >
+              <AIRegisterScanner
+                schoolConfig={schoolConfig}
+                classes={classes}
+                studentsByClass={studentsByClass}
+                isPrincipal={isPrincipal}
+                staffUser={staffUser}
+                onScanUsageUpdated={(aiScanDate, aiScansUsedToday) => {
+                  setStaffUser((prev) =>
+                    prev ? { ...prev, aiScanDate, aiScansUsedToday } : prev
+                  );
+                }}
+                onBackToDashboard={() => setActiveTab('dashboard')}
+                onCreateClass={handleCreateClass}
+                onUpdateClassMeta={(cid, updates) => handleUpdateClass(cid, updates)}
+                onSaveScannedBatch={handleSaveScannedBatch}
+                onRefreshClassStudents={handleRefreshClassStudents}
+                onRedirectToSaved={(cid) => {
+                  setActiveClassId(cid);
+                  setActiveTab('saved');
+                }}
+              />
+            </ErrorBoundary>
+          )
+        ) : activeTab === 'method3' ? (
+          !getEffectiveEnabledFeatures(staffUser).method3 ? (
+            <FeatureLockedNotice
+              featureName="Method 3 (Result Card Editor)"
+              onBack={() => setActiveTab('dashboard')}
+            />
+          ) : (
+            <ErrorBoundary
+              variant="section"
+              sectionTitle="Result Card Editor"
+              resetKeys={[activeTab, activeClassId]}
+              onReset={() => setActiveTab('dashboard')}
+            >
+              <Method3ResultCardEditor
+                schoolConfig={schoolConfig}
+                classes={classes}
+                studentsByClass={studentsByClass}
+                isPrincipal={isPrincipal}
+                onBackToDashboard={() => setActiveTab('dashboard')}
+                onCreateClass={handleCreateClass}
+                onRefreshClassStudents={handleRefreshClassStudents}
+                onSaveResult={handleSaveMethod3Result}
+                onRetryCloudSync={handleRetryMethod3CloudSync}
+              />
+            </ErrorBoundary>
+          )
         ) : activeTab === 'saved' ? (
           <ErrorBoundary
             variant="section"
@@ -3003,37 +3046,51 @@ export default function App() {
             />
           </ErrorBoundary>
         ) : activeTab === 'charts' ? (
-          <ErrorBoundary
-            variant="section"
-            sectionTitle="Charts & Analytics"
-            resetKeys={[activeTab, chartsLaunch.chart, chartsLaunch.classId]}
-            onReset={() => setActiveTab('dashboard')}
-          >
-            <ChartsHub
-              schoolConfig={schoolConfig}
-              classes={classes}
-              studentsByClass={studentsByClass}
-              initialChart={chartsLaunch.chart}
-              initialClassId={chartsLaunch.classId}
-              onBackToDashboard={() => setActiveTab('dashboard')}
+          !getEffectiveEnabledFeatures(staffUser).charts ? (
+            <FeatureLockedNotice
+              featureName="Charts & Analytics"
+              onBack={() => setActiveTab('dashboard')}
             />
-          </ErrorBoundary>
+          ) : (
+            <ErrorBoundary
+              variant="section"
+              sectionTitle="Charts & Analytics"
+              resetKeys={[activeTab, chartsLaunch.chart, chartsLaunch.classId]}
+              onReset={() => setActiveTab('dashboard')}
+            >
+              <ChartsHub
+                schoolConfig={schoolConfig}
+                classes={classes}
+                studentsByClass={studentsByClass}
+                initialChart={chartsLaunch.chart}
+                initialClassId={chartsLaunch.classId}
+                onBackToDashboard={() => setActiveTab('dashboard')}
+              />
+            </ErrorBoundary>
+          )
         ) : activeTab === 'datesheet' ? (
-          <ErrorBoundary
-            variant="section"
-            sectionTitle="Date Sheet Maker"
-            resetKeys={[activeTab]}
-            onReset={() => setActiveTab('dashboard')}
-          >
-            <DateSheetMaker
-              schoolConfig={schoolConfig}
-              staffUser={staffUser}
-              classes={classes}
-              canUseFirestore={canUseFirestore}
-              onBackToDashboard={() => setActiveTab('dashboard')}
-              onNotify={showToast}
+          !getEffectiveEnabledFeatures(staffUser).dateSheet ? (
+            <FeatureLockedNotice
+              featureName="Date Sheet Maker"
+              onBack={() => setActiveTab('dashboard')}
             />
-          </ErrorBoundary>
+          ) : (
+            <ErrorBoundary
+              variant="section"
+              sectionTitle="Date Sheet Maker"
+              resetKeys={[activeTab]}
+              onReset={() => setActiveTab('dashboard')}
+            >
+              <DateSheetMaker
+                schoolConfig={schoolConfig}
+                staffUser={staffUser}
+                classes={classes}
+                canUseFirestore={canUseFirestore}
+                onBackToDashboard={() => setActiveTab('dashboard')}
+                onNotify={showToast}
+              />
+            </ErrorBoundary>
+          )
         ) : activeTab === 'activities' ? (
           <AccountActivitiesPanel
             activities={activities}

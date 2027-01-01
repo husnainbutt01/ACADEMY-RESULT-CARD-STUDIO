@@ -215,6 +215,16 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidEnabledFeatures(features) {
+      return features is map &&
+        features.keys().hasOnly(['method1', 'method2', 'method3', 'dateSheet', 'charts']) &&
+        (!('method1' in features) || features.method1 is bool) &&
+        (!('method2' in features) || features.method2 is bool) &&
+        (!('method3' in features) || features.method3 is bool) &&
+        (!('dateSheet' in features) || features.dateSheet is bool) &&
+        (!('charts' in features) || features.charts is bool);
+    }
+
     function isValidStaffUser(data, userId) {
       return data.keys().hasAll([
           'uid', 'email', 'displayName', 'role', 'assignedClassIds', 'createdAt', 'updatedAt'
@@ -222,7 +232,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'uid', 'principalId', 'databaseId', 'email', 'displayName', 'academyName', 'role', 'inviteId',
           'assignedClassIds', 'accountActive', 'validityDays', 'expiresAt',
-          'planId', 'customDailyScanLimit', 'aiScanDate', 'aiScansUsedToday',
+          'planId', 'customDailyScanLimit', 'enabledFeatures', 'aiScanDate', 'aiScansUsedToday',
           'lastLoginAt', 'lastPasswordChangedAt', 'passwordChangeCount', 'createdAt', 'updatedAt'
         ]) &&
         data.uid == userId &&
@@ -241,6 +251,7 @@ service cloud.firestore {
         (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp) &&
         (!('planId' in data) || data.planId in ['trial', 'starter', 'term_pro', 'premium']) &&
         (!('customDailyScanLimit' in data) || data.customDailyScanLimit == null || (data.customDailyScanLimit is number && data.customDailyScanLimit >= 1 && data.customDailyScanLimit <= 5000)) &&
+        (!('enabledFeatures' in data) || isValidEnabledFeatures(data.enabledFeatures)) &&
         (!('aiScanDate' in data) || (data.aiScanDate is string && data.aiScanDate.matches('^\\d{4}-\\d{2}-\\d{2}$'))) &&
         (!('aiScansUsedToday' in data) || (data.aiScansUsedToday is number && data.aiScansUsedToday >= 0 && data.aiScansUsedToday <= 5000)) &&
         (!('lastLoginAt' in data) || data.lastLoginAt is timestamp) &&
@@ -673,15 +684,22 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time && (
           isWebsiteOwner() ||
-          (isPrincipal() && incoming().role == 'teacher' && incoming().principalId == request.auth.uid) ||
+          (isPrincipal() &&
+            incoming().role == 'teacher' &&
+            incoming().principalId == request.auth.uid && (
+              !('enabledFeatures' in incoming()) ||
+              ('enabledFeatures' in getUserData() && incoming().enabledFeatures == getUserData().enabledFeatures)
+            )) ||
           (request.auth.uid == userId &&
             hasTokenEmail() &&
             incoming().email == request.auth.token.email && (
               (isWebsiteOwner() && incoming().role == 'principal' && incoming().principalId == userId) ||
-              ('inviteId' in incoming() && incoming().role == 'teacher' &&
+              (!('enabledFeatures' in incoming()) &&
+                'inviteId' in incoming() && incoming().role == 'teacher' &&
                 'principalId' in incoming() &&
                 isValidInviteForCurrentUser(incoming().inviteId, incoming().assignedClassIds, incoming())) ||
-              (incoming().role == 'pending' && incoming().assignedClassIds.size() == 0 &&
+              (!('enabledFeatures' in incoming()) &&
+                incoming().role == 'pending' && incoming().assignedClassIds.size() == 0 &&
                 incoming().principalId == userId)
             )
           )
@@ -697,7 +715,8 @@ service cloud.firestore {
             existing().principalId == request.auth.uid &&
             existing().role != 'principal' &&
             incoming().role == 'teacher' &&
-            incoming().principalId == request.auth.uid) ||
+            incoming().principalId == request.auth.uid &&
+            incoming().get('enabledFeatures', null) == existing().get('enabledFeatures', null)) ||
           (request.auth.uid == userId &&
             isAccountActive(existing()) && (
               (existing().role == 'principal' &&

@@ -73,6 +73,7 @@ import type {
   AdminNoticeSeverity,
   AdminNoticeTargetType,
   AdminWarningRecord,
+  EnabledFeatures,
   PlanId,
   SchoolClass,
   SchoolConfig,
@@ -81,13 +82,17 @@ import type {
   UserRole,
 } from '../types/school';
 import {
+  ACCOUNT_FEATURE_OPTIONS,
+  DEFAULT_ENABLED_FEATURES,
   PLAN_DEFINITIONS,
   PLAN_LIST,
   getEffectiveDailyScanLimit,
+  getEffectiveEnabledFeatures,
   getEffectivePlan,
   getEffectivePlanId,
   getScansUsedToday,
   hasCustomScanOverride,
+  summarizeEnabledFeatures,
 } from '../utils/plans';
 import {
   generateStrongPassword,
@@ -189,10 +194,13 @@ export function HiddenAdminPanel({
   const [newDays, setNewDays] = useState<number>(30);
   const [newPlanId, setNewPlanId] = useState<PlanId>('starter');
   const [newCustomScanLimit, setNewCustomScanLimit] = useState<string>('');
+  const [newFeatures, setNewFeatures] = useState<EnabledFeatures>({ ...DEFAULT_ENABLED_FEATURES });
   const [selectedClassIds, setSelectedClassIds] = useState<string[]>(() =>
     classes[0] ? [classes[0].id] : []
   );
   const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [createSuccess, setCreateSuccess] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [sendingResetUid, setSendingResetUid] = useState<string | null>(null);
 
@@ -203,10 +211,12 @@ export function HiddenAdminPanel({
   const [editingDaysUid, setEditingDaysUid] = useState<string | null>(null);
   const [editingDaysValue, setEditingDaysValue] = useState<string>('5');
 
-  // Plan Upgrade & Custom Daily Scan Limit Editor modal state
+  // Plan Upgrade, Custom Daily Scan Limit & Feature Access Editor modal state
   const [editingPlanUser, setEditingPlanUser] = useState<StaffUser | null>(null);
   const [editPlanId, setEditPlanId] = useState<PlanId>('starter');
   const [editCustomLimit, setEditCustomLimit] = useState<string>('');
+  const [editFeatures, setEditFeatures] = useState<EnabledFeatures>({ ...DEFAULT_ENABLED_FEATURES });
+  const [editSyncFeaturesToTeachers, setEditSyncFeaturesToTeachers] = useState<boolean>(true);
   const [editSyncDaysWithPlan, setEditSyncDaysWithPlan] = useState<boolean>(false);
   const [savingPlanEdit, setSavingPlanEdit] = useState<boolean>(false);
 
@@ -493,15 +503,46 @@ export function HiddenAdminPanel({
     }
   };
 
+  // Ensure first class is selected automatically if classes load after mount
+  useEffect(() => {
+    if (classes.length > 0 && selectedClassIds.length === 0) {
+      setSelectedClassIds([classes[0].id]);
+    }
+  }, [classes, selectedClassIds.length]);
+
   const handleCreateAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     setPanelError(null);
-    if (!newEmail.trim() || newPassword.length < 6) {
-      setPanelError('Valid email aur kam az kam 6-character password darj karein.');
+    setCreateError(null);
+    setCreateSuccess(null);
+    const trimmedEmail = newEmail.trim();
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      const msg = 'Valid email address darj karein (e.g. academy@school.com).';
+      setPanelError(msg);
+      setCreateError(msg);
       return;
     }
-    if (newRole === 'teacher' && newOwnerPrincipalId === currentUser.uid && selectedClassIds.length === 0) {
-      setPanelError('Teacher ke liye kam az kam 1 class select karein.');
+    if (newPassword.length < 6) {
+      const msg = 'Password kam az kam 6 characters ka hona chahiye.';
+      setPanelError(msg);
+      setCreateError(msg);
+      return;
+    }
+    if (newRole === 'principal' && !newAcademyName.trim()) {
+      const msg = 'Principal account ke liye Academy / School Name darj karein.';
+      setPanelError(msg);
+      setCreateError(msg);
+      return;
+    }
+    if (
+      newRole === 'teacher' &&
+      newOwnerPrincipalId === currentUser.uid &&
+      classes.length > 0 &&
+      selectedClassIds.length === 0
+    ) {
+      const msg = 'Teacher ke liye kam az kam 1 class select karein.';
+      setPanelError(msg);
+      setCreateError(msg);
       return;
     }
 
@@ -509,13 +550,17 @@ export function HiddenAdminPanel({
     try {
       const parsedCustomLimit =
         newCustomScanLimit.trim() !== '' ? Math.max(1, Math.min(1000, Math.floor(Number(newCustomScanLimit)))) : null;
+      const selectedPrincipal = principalUsers.find((p) => p.uid === newOwnerPrincipalId);
+      const resolvedAcademy =
+        newAcademyName.trim() ||
+        (newRole === 'principal'
+          ? `${newName.trim() || 'New'} Academy`
+          : selectedPrincipal?.academyName || schoolConfig.schoolName);
       const created = await provisionStaffAccountWithExpiry({
-        email: newEmail.trim(),
+        email: trimmedEmail,
         password: newPassword,
-        displayName: newName.trim() || newEmail.split('@')[0],
-        academyName:
-          newAcademyName.trim() ||
-          (newRole === 'principal' ? `${newName.trim() || 'New'} Academy` : schoolConfig.schoolName),
+        displayName: newName.trim() || trimmedEmail.split('@')[0],
+        academyName: resolvedAcademy,
         role: newRole,
         ownerPrincipalId: newRole === 'principal' ? undefined : newOwnerPrincipalId,
         assignedClassIds:
@@ -527,6 +572,7 @@ export function HiddenAdminPanel({
         validityDays: newDays,
         planId: newPlanId,
         customDailyScanLimit: Number.isFinite(parsedCustomLimit) ? parsedCustomLimit : null,
+        enabledFeatures: newFeatures,
         existingUsersForSharding: users,
       });
       const updated = [...users, created].sort((a, b) => a.email.localeCompare(b.email));
@@ -536,25 +582,36 @@ export function HiddenAdminPanel({
         normalizeDatabaseId(created.databaseId) === PRIMARY_DATABASE_ID
           ? 'Primary DB'
           : created.databaseId;
-      flashMsg(
-        `${created.academyName || created.email} (${PLAN_DEFINITIONS[newPlanId].name} · ${newDays === 0 ? 'Unlimited' : `${newDays} days`}) account "${dbLabel}" par ban gaya!`
-      );
+      const successText = `${created.academyName || created.email} (${PLAN_DEFINITIONS[newPlanId].name} · ${newDays === 0 ? 'Unlimited' : `${newDays} days`} · ${summarizeEnabledFeatures(created)}) account "${dbLabel}" par ban gaya!`;
+      flashMsg(successText);
+      setCreateSuccess(successText);
       setNewName('');
       setNewAcademyName('');
       setNewEmail('');
       setNewCustomScanLimit('');
+      setNewFeatures({ ...DEFAULT_ENABLED_FEATURES });
       setNewPassword(generateStrongPassword(10));
     } catch (err) {
+      const code = (err as { code?: string } | null)?.code || '';
       const raw = err instanceof Error ? err.message : String(err);
-      if (raw.includes('auth/email-already-in-use')) {
-        setPanelError('Ye email pehle se registered hai.');
-      } else if (raw.includes('auth/operation-not-allowed')) {
-        setPanelError(
-          'Firebase Console mein Email/Password Sign-In enable karein (Authentication -> Sign-in method -> Email/Password).'
-        );
-      } else {
-        setPanelError(raw);
+      let friendly = raw;
+      if (code === 'auth/email-already-in-use' || raw.includes('auth/email-already-in-use')) {
+        friendly = 'Ye email pehle se registered hai. Koi doosra email use karein.';
+      } else if (code === 'auth/invalid-email' || raw.includes('auth/invalid-email')) {
+        friendly = 'Email format sahih nahi hai.';
+      } else if (code === 'auth/weak-password' || raw.includes('auth/weak-password')) {
+        friendly = 'Password kamzor hai — kam az kam 6 strong characters rakhein.';
+      } else if (code === 'auth/operation-not-allowed' || raw.includes('auth/operation-not-allowed')) {
+        friendly =
+          'Firebase Console mein Email/Password Sign-In enable karein (Authentication -> Sign-in method -> Email/Password).';
+      } else if (code === 'auth/network-request-failed' || raw.includes('network-request-failed')) {
+        friendly = 'Internet / network connection check karein aur dubara try karein.';
+      } else if (raw.includes('Missing or insufficient permissions') || raw.includes('permission-denied')) {
+        friendly =
+          'Firestore permission denied: Verify karein ke aap verified Owner email (hbontop01@gmail.com) se signed in hain.';
       }
+      setPanelError(friendly);
+      setCreateError(friendly);
     } finally {
       setCreating(false);
     }
@@ -681,6 +738,8 @@ export function HiddenAdminPanel({
     setEditingPlanUser(u);
     setEditPlanId(getEffectivePlanId(u));
     setEditCustomLimit(hasCustomScanOverride(u) ? String(u.customDailyScanLimit) : '');
+    setEditFeatures(getEffectiveEnabledFeatures(u));
+    setEditSyncFeaturesToTeachers(u.role === 'principal');
     setEditSyncDaysWithPlan(false);
   };
 
@@ -704,27 +763,32 @@ export function HiddenAdminPanel({
       const payload: {
         planId: PlanId;
         customDailyScanLimit: number | null;
+        enabledFeatures: EnabledFeatures;
+        syncFeaturesToTeachers: boolean;
         validityDays?: number;
         expiresAt?: Timestamp | null;
       } = {
         planId: editPlanId,
         customDailyScanLimit: parsedCustom,
+        enabledFeatures: editFeatures,
+        syncFeaturesToTeachers: editingPlanUser.role === 'principal' && editSyncFeaturesToTeachers,
       };
       if (editSyncDaysWithPlan) {
         payload.validityDays = planDef.durationDays;
         payload.expiresAt = computeExpiresAtFromDays(planDef.durationDays);
       }
-      await updateStaffPlanAndLimits(editingPlanUser.uid, payload);
+      const syncedTeachers = await updateStaffPlanAndLimits(editingPlanUser.uid, payload);
       await loadUsers();
       const effectiveLimit = parsedCustom ?? planDef.dailyScanLimit;
+      const teacherNote = syncedTeachers > 0 ? ` · ${syncedTeachers} teacher(s) synced` : '';
       flashMsg(
-        `${editingPlanUser.email} updated: ${planDef.name} plan · ${effectiveLimit} AI scans/day${
+        `${editingPlanUser.email} updated: ${planDef.name} · ${effectiveLimit} AI scans/day${
           parsedCustom !== null ? ' (Custom Limit)' : ''
-        }${editSyncDaysWithPlan ? ` · Validity set to ${planDef.durationDays} days` : ''}.`
+        } · Features saved${teacherNote}${editSyncDaysWithPlan ? ` · Validity set to ${planDef.durationDays} days` : ''}.`
       );
       setEditingPlanUser(null);
     } catch (err) {
-      setPanelError(err instanceof Error ? err.message : 'Plan & limit update failed.');
+      setPanelError(err instanceof Error ? err.message : 'Plan & features update failed.');
     } finally {
       setSavingPlanEdit(false);
     }
@@ -1479,6 +1543,7 @@ export function HiddenAdminPanel({
       {showCreateUserForm && (
       <form
         onSubmit={handleCreateAccount}
+        noValidate
         className="admin-panel__form--3"
       >
         <div className="admin-panel__box--25">
@@ -1498,11 +1563,11 @@ export function HiddenAdminPanel({
         <div className="admin-panel__box--39">
           <div>
             <label className="admin-panel__field-label">
-              Academy / School Name *
+              Academy / School Name {newRole === 'principal' ? '*' : '(optional)'}
             </label>
             <input
               type="text"
-              required
+              required={newRole === 'principal'}
               maxLength={120}
               value={newAcademyName}
               onChange={(e) => setNewAcademyName(e.target.value)}
@@ -1691,7 +1756,14 @@ export function HiddenAdminPanel({
                 </label>
                 <select
                   value={newOwnerPrincipalId}
-                  onChange={(e) => setNewOwnerPrincipalId(e.target.value)}
+                  onChange={(e) => {
+                    const pid = e.target.value;
+                    setNewOwnerPrincipalId(pid);
+                    const parentPrincipal = principalUsers.find((p) => p.uid === pid);
+                    if (parentPrincipal) {
+                      setNewFeatures(getEffectiveEnabledFeatures(parentPrincipal));
+                    }
+                  }}
                   className="admin-panel__select"
                 >
                   <option value={currentUser.uid}>
@@ -1747,6 +1819,93 @@ export function HiddenAdminPanel({
             </div>
           )}
         </div>
+
+        {/* Feature Access Selection (Result Methods 1-3, Date Sheet Maker, Charts) */}
+        <div className="rs-feat-panel">
+          <div className="rs-feat-panel__head">
+            <div>
+              <h3 className="rs-feat-panel__title">Dashboard Features &amp; Result Methods</h3>
+              <p className="rs-feat-panel__sub">
+                Select karein ke is account ko dashboard par kon kon se methods aur options show hon
+              </p>
+            </div>
+            <div className="rs-feat-panel__presets">
+              <button
+                type="button"
+                onClick={() => setNewFeatures({ ...DEFAULT_ENABLED_FEATURES })}
+                className="rs-feat-preset-btn"
+              >
+                All ON
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setNewFeatures({
+                    method1: true,
+                    method2: true,
+                    method3: true,
+                    dateSheet: false,
+                    charts: false,
+                  })
+                }
+                className="rs-feat-preset-btn"
+              >
+                Only Methods 1–3
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setNewFeatures({
+                    method1: true,
+                    method2: false,
+                    method3: false,
+                    dateSheet: true,
+                    charts: false,
+                  })
+                }
+                className="rs-feat-preset-btn"
+              >
+                M1 + Date Sheet
+              </button>
+            </div>
+          </div>
+          <div className="rs-feat-grid">
+            {ACCOUNT_FEATURE_OPTIONS.map((opt) => {
+              const checked = newFeatures[opt.key];
+              return (
+                <label
+                  key={opt.key}
+                  className={`rs-feat-chip ${checked ? 'is-enabled' : ''}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() =>
+                      setNewFeatures((prev) => ({ ...prev, [opt.key]: !prev[opt.key] }))
+                    }
+                  />
+                  <div className="rs-feat-chip__copy">
+                    <span className="rs-feat-chip__name">{opt.label}</span>
+                    <span className="rs-feat-chip__desc">{opt.description}</span>
+                  </div>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+
+        {createError && (
+          <div className="admin-panel__box--15" role="alert">
+            <AlertTriangle className="admin-panel__icon--6" />
+            <span>{createError}</span>
+          </div>
+        )}
+        {createSuccess && (
+          <div className="admin-panel__box--16" role="status">
+            <Check className="admin-panel__icon--6" />
+            <span>{createSuccess}</span>
+          </div>
+        )}
 
         <button
           type="submit"
@@ -1931,6 +2090,11 @@ export function HiddenAdminPanel({
                           />
                         </div>
                       )}
+                      {!isRoot && (
+                        <p className="rs-feat-summary-pill" title="Enabled dashboard features">
+                          {summarizeEnabledFeatures(u)}
+                        </p>
+                      )}
                     </div>
 
                     {/* Records / DB Tenant */}
@@ -2076,10 +2240,10 @@ export function HiddenAdminPanel({
                             type="button"
                             onClick={() => openPlanEditor(u)}
                             className="admin-panel__btn--28"
-                            title="Plan upgrade karein ya plan badle baghair AI scan limit barhayein"
+                            title="Plan, AI scan limit aur features (Methods 1-3, Date Sheet, Charts) manage karein"
                           >
                             <SlidersHorizontal className="admin-panel__icon--5" />
-                            Plan / Limit
+                            Plan / Features
                           </button>
                           <button
                             type="button"
@@ -2402,6 +2566,96 @@ export function HiddenAdminPanel({
                 </p>
               </div>
 
+              {/* 3. Feature Access Control */}
+              <div className="rs-feat-panel rs-feat-panel--modal">
+                <div className="rs-feat-panel__head">
+                  <div>
+                    <label className="rs-feat-panel__title">
+                      3. Enabled Dashboard Features (Result Methods, Date Sheet &amp; Charts)
+                    </label>
+                    <p className="rs-feat-panel__sub">
+                      Jo feature ON hoga sirf wahi is account ke dashboard par show hoga.
+                    </p>
+                  </div>
+                  <div className="rs-feat-panel__presets">
+                    <button
+                      type="button"
+                      onClick={() => setEditFeatures({ ...DEFAULT_ENABLED_FEATURES })}
+                      className="rs-feat-preset-btn"
+                    >
+                      All ON
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditFeatures({
+                          method1: true,
+                          method2: false,
+                          method3: false,
+                          dateSheet: false,
+                          charts: false,
+                        })
+                      }
+                      className="rs-feat-preset-btn"
+                    >
+                      Only M1
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditFeatures({
+                          method1: true,
+                          method2: true,
+                          method3: true,
+                          dateSheet: false,
+                          charts: false,
+                        })
+                      }
+                      className="rs-feat-preset-btn"
+                    >
+                      Methods 1–3
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rs-feat-grid">
+                  {ACCOUNT_FEATURE_OPTIONS.map((opt) => {
+                    const checked = editFeatures[opt.key];
+                    return (
+                      <label
+                        key={opt.key}
+                        className={`rs-feat-chip ${checked ? 'is-enabled' : ''}`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setEditFeatures((prev) => ({ ...prev, [opt.key]: !prev[opt.key] }))
+                          }
+                        />
+                        <div className="rs-feat-chip__copy">
+                          <span className="rs-feat-chip__name">{opt.label}</span>
+                          <span className="rs-feat-chip__desc">{opt.description}</span>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+
+                {editingPlanUser.role === 'principal' && (
+                  <label className="rs-feat-sync-check">
+                    <input
+                      type="checkbox"
+                      checked={editSyncFeaturesToTeachers}
+                      onChange={(e) => setEditSyncFeaturesToTeachers(e.target.checked)}
+                    />
+                    <span>
+                      Is school / academy ke tamam teachers par bhi yahi feature access apply karein
+                    </span>
+                  </label>
+                )}
+              </div>
+
               <div className="admin-panel__box--77">
                 <button
                   type="button"
@@ -2415,7 +2669,7 @@ export function HiddenAdminPanel({
                   disabled={savingPlanEdit}
                   className="admin-panel__btn--43"
                 >
-                  {savingPlanEdit ? 'Saving...' : 'Save Plan & Limit'}
+                  {savingPlanEdit ? 'Saving...' : 'Save Plan & Features'}
                 </button>
               </div>
             </div>

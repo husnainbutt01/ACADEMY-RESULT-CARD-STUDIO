@@ -22,6 +22,7 @@ import {
   timestampToMillis,
 } from '../services/schoolService';
 import type { SchoolConfig, StaffUser } from '../types/school';
+import { getEffectiveEnabledFeatures } from '../utils/plans';
 
 export type DashboardCardAction =
   | 'method1'
@@ -62,6 +63,24 @@ export function DashboardHome({
 
   const isPrincipal = staffUser.role === 'principal';
   const isOwner = isWebsiteOwnerEmail(staffUser.email);
+  const features = getEffectiveEnabledFeatures(staffUser);
+  const enabledMethodItems: Array<{
+    key: 'method1' | 'method2' | 'method3';
+    label: string;
+  }> = [
+    ...(features.method1 ? [{ key: 'method1' as const, label: 'Method 1' }] : []),
+    ...(features.method2 ? [{ key: 'method2' as const, label: 'Method 2' }] : []),
+    ...(features.method3 ? [{ key: 'method3' as const, label: 'Method 3' }] : []),
+  ];
+  const hasAnyMethod = enabledMethodItems.length > 0;
+  const methodsSubtitle =
+    enabledMethodItems.length === 3
+      ? 'Choose Method 1, Method 2, or Method 3'
+      : enabledMethodItems.length === 2
+        ? `Choose ${enabledMethodItems[0].label} or ${enabledMethodItems[1].label}`
+        : enabledMethodItems.length === 1
+          ? `Open ${enabledMethodItems[0].label}`
+          : '';
   const deactivated = isStaffAccountDeactivated(staffUser);
   const expMs = timestampToMillis(staffUser.expiresAt);
   const remainingDays = isOwner ? null : getRemainingDays(staffUser.expiresAt);
@@ -182,27 +201,35 @@ export function DashboardHome({
         </div>
       </div>
 
-      <button
-        type="button"
-        onClick={() => setShowMethodsModal(true)}
-        className="dashboard__gen-card grad-method1"
-      >
-        <div className="dashboard__gen-main">
-          <div className="dashboard__gen-icon">
-            <FileText className="dashboard__icon" strokeWidth={2.2} />
+      {hasAnyMethod && (
+        <button
+          type="button"
+          onClick={() => {
+            if (enabledMethodItems.length === 1) {
+              onNavigate(enabledMethodItems[0].key);
+            } else {
+              setShowMethodsModal(true);
+            }
+          }}
+          className="dashboard__gen-card grad-method1"
+        >
+          <div className="dashboard__gen-main">
+            <div className="dashboard__gen-icon">
+              <FileText className="dashboard__icon" strokeWidth={2.2} />
+            </div>
+            <div className="dashboard__gen-copy">
+              <h2 className="dashboard__gen-title">Generate Result</h2>
+              <p className="dashboard__gen-sub">{methodsSubtitle}</p>
+            </div>
           </div>
-          <div className="dashboard__gen-copy">
-            <h2 className="dashboard__gen-title">Generate Result</h2>
-            <p className="dashboard__gen-sub">Choose Method 1, Method 2, or Method 3</p>
-          </div>
-        </div>
-        <span className="dashboard__gen-cta">
-          <span>Choose Method</span>
-          <ChevronRight className="dashboard__gen-chevron" />
-        </span>
-      </button>
+          <span className="dashboard__gen-cta">
+            <span>{enabledMethodItems.length === 1 ? 'Open' : 'Choose Method'}</span>
+            <ChevronRight className="dashboard__gen-chevron" />
+          </span>
+        </button>
+      )}
 
-      {showMethodsModal && (
+      {showMethodsModal && enabledMethodItems.length > 1 && (
         <div
           className="dashboard__methods-backdrop"
           onClick={() => setShowMethodsModal(false)}
@@ -232,59 +259,65 @@ export function DashboardHome({
             </div>
 
             <div className="dashboard__methods-list">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowMethodsModal(false);
-                  onNavigate('method1');
-                }}
-                className="dashboard__method-option grad-method1"
-              >
-                <div className="dashboard__method-icon">
-                  <FileText className="dashboard__icon" strokeWidth={2.2} />
-                </div>
-                <div className="dashboard__method-copy">
-                  <h3 className="dashboard__method-name">Method 1</h3>
-                  <p className="dashboard__method-desc">Standard Class Marksheet &amp; Result Cards</p>
-                </div>
-                <ChevronRight className="dashboard__gen-chevron" />
-              </button>
+              {features.method1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMethodsModal(false);
+                    onNavigate('method1');
+                  }}
+                  className="dashboard__method-option grad-method1"
+                >
+                  <div className="dashboard__method-icon">
+                    <FileText className="dashboard__icon" strokeWidth={2.2} />
+                  </div>
+                  <div className="dashboard__method-copy">
+                    <h3 className="dashboard__method-name">Method 1</h3>
+                    <p className="dashboard__method-desc">Standard Class Marksheet &amp; Result Cards</p>
+                  </div>
+                  <ChevronRight className="dashboard__gen-chevron" />
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setShowMethodsModal(false);
-                  onNavigate('method2');
-                }}
-                className="dashboard__method-option grad-method2"
-              >
-                <div className="dashboard__method-icon">
-                  <ScanLine className="dashboard__icon" strokeWidth={2.2} />
-                </div>
-                <div className="dashboard__method-copy">
-                  <h3 className="dashboard__method-name">Method 2</h3>
-                  <p className="dashboard__method-desc">AI Register Scanner</p>
-                </div>
-                <ChevronRight className="dashboard__gen-chevron" />
-              </button>
+              {features.method2 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMethodsModal(false);
+                    onNavigate('method2');
+                  }}
+                  className="dashboard__method-option grad-method2"
+                >
+                  <div className="dashboard__method-icon">
+                    <ScanLine className="dashboard__icon" strokeWidth={2.2} />
+                  </div>
+                  <div className="dashboard__method-copy">
+                    <h3 className="dashboard__method-name">Method 2</h3>
+                    <p className="dashboard__method-desc">AI Register Scanner</p>
+                  </div>
+                  <ChevronRight className="dashboard__gen-chevron" />
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setShowMethodsModal(false);
-                  onNavigate('method3');
-                }}
-                className="dashboard__method-option grad-method3"
-              >
-                <div className="dashboard__method-icon">
-                  <FilePenLine className="dashboard__icon" strokeWidth={2.2} />
-                </div>
-                <div className="dashboard__method-copy">
-                  <h3 className="dashboard__method-name">Method 3</h3>
-                  <p className="dashboard__method-desc">Generate / Edit Result Card</p>
-                </div>
-                <ChevronRight className="dashboard__gen-chevron" />
-              </button>
+              {features.method3 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMethodsModal(false);
+                    onNavigate('method3');
+                  }}
+                  className="dashboard__method-option grad-method3"
+                >
+                  <div className="dashboard__method-icon">
+                    <FilePenLine className="dashboard__icon" strokeWidth={2.2} />
+                  </div>
+                  <div className="dashboard__method-copy">
+                    <h3 className="dashboard__method-name">Method 3</h3>
+                    <p className="dashboard__method-desc">Generate / Edit Result Card</p>
+                  </div>
+                  <ChevronRight className="dashboard__gen-chevron" />
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -396,46 +429,50 @@ export function DashboardHome({
       </div>
 
       {/* Charts & Analytics Hub Card */}
-      <button
-        type="button"
-        onClick={() => onNavigate('charts')}
-        className="dashboard__gen-card dashboard__gen-card--charts"
-      >
-        <div className="dashboard__gen-main">
-          <div className="dashboard__gen-icon">
-            <BarChart3 className="dashboard__icon" strokeWidth={2.2} />
+      {features.charts && (
+        <button
+          type="button"
+          onClick={() => onNavigate('charts')}
+          className="dashboard__gen-card dashboard__gen-card--charts"
+        >
+          <div className="dashboard__gen-main">
+            <div className="dashboard__gen-icon">
+              <BarChart3 className="dashboard__icon" strokeWidth={2.2} />
+            </div>
+            <div className="dashboard__gen-copy">
+              <h2 className="dashboard__gen-title">Charts &amp; Analytics</h2>
+              <p className="dashboard__gen-sub">Bar, Pie &amp; Line live result graphs</p>
+            </div>
           </div>
-          <div className="dashboard__gen-copy">
-            <h2 className="dashboard__gen-title">Charts &amp; Analytics</h2>
-            <p className="dashboard__gen-sub">Bar, Pie &amp; Line live result graphs</p>
-          </div>
-        </div>
-        <span className="dashboard__gen-cta">
-          <span>Open Charts</span>
-          <ChevronRight className="dashboard__gen-chevron" />
-        </span>
-      </button>
+          <span className="dashboard__gen-cta">
+            <span>Open Charts</span>
+            <ChevronRight className="dashboard__gen-chevron" />
+          </span>
+        </button>
+      )}
 
       {/* Date Sheet Maker Card */}
-      <button
-        type="button"
-        onClick={() => onNavigate('datesheet')}
-        className="dashboard__gen-card dashboard__gen-card--datesheet"
-      >
-        <div className="dashboard__gen-main">
-          <div className="dashboard__gen-icon">
-            <CalendarDays className="dashboard__icon" strokeWidth={2.2} />
+      {features.dateSheet && (
+        <button
+          type="button"
+          onClick={() => onNavigate('datesheet')}
+          className="dashboard__gen-card dashboard__gen-card--datesheet"
+        >
+          <div className="dashboard__gen-main">
+            <div className="dashboard__gen-icon">
+              <CalendarDays className="dashboard__icon" strokeWidth={2.2} />
+            </div>
+            <div className="dashboard__gen-copy">
+              <h2 className="dashboard__gen-title">Date Sheet Maker</h2>
+              <p className="dashboard__gen-sub">Auto-fill, print A4, PDF &amp; WhatsApp schedule</p>
+            </div>
           </div>
-          <div className="dashboard__gen-copy">
-            <h2 className="dashboard__gen-title">Date Sheet Maker</h2>
-            <p className="dashboard__gen-sub">Auto-fill, print A4, PDF &amp; WhatsApp schedule</p>
-          </div>
-        </div>
-        <span className="dashboard__gen-cta">
-          <span>Open Maker</span>
-          <ChevronRight className="dashboard__gen-chevron" />
-        </span>
-      </button>
+          <span className="dashboard__gen-cta">
+            <span>Open Maker</span>
+            <ChevronRight className="dashboard__gen-chevron" />
+          </span>
+        </button>
+      )}
     </div>
   );
 }

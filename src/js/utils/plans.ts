@@ -1,4 +1,4 @@
-import type { PlanId, StaffUser } from '../types/school';
+import type { EnabledFeatures, PlanId, StaffUser } from '../types/school';
 import { isWebsiteOwnerEmail } from '../firebase';
 
 export const PRICING_POSTER_IMAGE = '/assets/media/download_662e807f.jpeg';
@@ -216,3 +216,95 @@ export function hasCustomScanOverride(user: StaffUser | null | undefined): boole
       user.customDailyScanLimit >= 1
   );
 }
+
+export const DEFAULT_ENABLED_FEATURES: EnabledFeatures = {
+  method1: true,
+  method2: true,
+  method3: true,
+  dateSheet: true,
+  charts: true,
+};
+
+export interface AccountFeatureOption {
+  key: keyof EnabledFeatures;
+  shortLabel: string;
+  label: string;
+  description: string;
+}
+
+export const ACCOUNT_FEATURE_OPTIONS: AccountFeatureOption[] = [
+  {
+    key: 'method1',
+    shortLabel: 'M1',
+    label: 'Method 1 (Marksheet)',
+    description: 'Manual class marksheet & result cards',
+  },
+  {
+    key: 'method2',
+    shortLabel: 'M2',
+    label: 'Method 2 (AI Scanner)',
+    description: 'Scan handwritten register with AI',
+  },
+  {
+    key: 'method3',
+    shortLabel: 'M3',
+    label: 'Method 3 (Card Editor)',
+    description: 'Direct single result card generator & editor',
+  },
+  {
+    key: 'dateSheet',
+    shortLabel: 'Date Sheet',
+    label: 'Date Sheet Maker',
+    description: 'Auto-fill, print A4, PDF & WhatsApp date sheets',
+  },
+  {
+    key: 'charts',
+    shortLabel: 'Charts',
+    label: 'Charts & Analytics',
+    description: 'Bar, Pie & Line live result graphs',
+  },
+];
+
+export function sanitizeEnabledFeatures(raw: unknown): EnabledFeatures {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_ENABLED_FEATURES };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    method1: obj.method1 !== false,
+    method2: obj.method2 !== false,
+    method3: obj.method3 !== false,
+    dateSheet: obj.dateSheet !== false,
+    charts: obj.charts !== false,
+  };
+}
+
+export function getEffectiveEnabledFeatures(user: StaffUser | null | undefined): EnabledFeatures {
+  if (!user) return { ...DEFAULT_ENABLED_FEATURES };
+  if (isWebsiteOwnerEmail(user.email)) return { ...DEFAULT_ENABLED_FEATURES };
+  return sanitizeEnabledFeatures(user.enabledFeatures);
+}
+
+export function countEnabledFeatures(features: EnabledFeatures): number {
+  return (
+    (features.method1 ? 1 : 0) +
+    (features.method2 ? 1 : 0) +
+    (features.method3 ? 1 : 0) +
+    (features.dateSheet ? 1 : 0) +
+    (features.charts ? 1 : 0)
+  );
+}
+
+export function summarizeEnabledFeatures(user: StaffUser | null | undefined): string {
+  const f = getEffectiveEnabledFeatures(user);
+  const parts: string[] = [];
+  if (f.method1) parts.push('M1');
+  if (f.method2) parts.push('M2');
+  if (f.method3) parts.push('M3');
+  if (f.dateSheet) parts.push('Date Sheet');
+  if (f.charts) parts.push('Charts');
+  if (parts.length === 5) return 'All Features (M1–M3, Date Sheet, Charts)';
+  if (parts.length === 0) return 'No Features Enabled';
+  return parts.join(', ');
+}
+

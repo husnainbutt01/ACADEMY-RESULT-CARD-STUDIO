@@ -63,6 +63,7 @@ import type {
   DateSheetTheme,
   DeletedBackupEntityType,
   DeletedBackupRecord,
+  EnabledFeatures,
   PlanId,
   SchoolClass,
   SchoolConfig,
@@ -73,7 +74,7 @@ import type {
   TeacherInvite,
   UserRole,
 } from '../types/school';
-import { getTodayScanDateKey } from '../utils/plans';
+import { getTodayScanDateKey, sanitizeEnabledFeatures } from '../utils/plans';
 import {
   compressSnapshotJson,
   decompressSnapshotJson,
@@ -291,6 +292,7 @@ async function mirrorUserProfileToShard(
     expiresAt?: Timestamp | null;
     planId?: PlanId;
     customDailyScanLimit?: number | null;
+    enabledFeatures?: EnabledFeatures;
   },
   targetDatabaseId: string
 ): Promise<void> {
@@ -327,6 +329,9 @@ async function mirrorUserProfileToShard(
     userData.customDailyScanLimit >= 1
   ) {
     payload.customDailyScanLimit = Math.min(1000, Math.floor(userData.customDailyScanLimit));
+  }
+  if (userData.enabledFeatures) {
+    payload.enabledFeatures = sanitizeEnabledFeatures(userData.enabledFeatures);
   }
   await setDoc(doc(targetDb, 'users', safeUid), payload);
 }
@@ -2420,6 +2425,7 @@ export async function provisionStaffAccountWithExpiry(params: {
   validityDays: number;
   planId?: PlanId;
   customDailyScanLimit?: number | null;
+  enabledFeatures?: EnabledFeatures;
   existingUsersForSharding?: StaffUser[];
 }): Promise<StaffUser> {
   const cleanEmail = sanitizeEmail(params.email, 120);
@@ -2434,6 +2440,8 @@ export async function provisionStaffAccountWithExpiry(params: {
     params.customDailyScanLimit >= 1
       ? Math.min(1000, Math.floor(params.customDailyScanLimit))
       : null;
+  const resolvedFeatures =
+    params.enabledFeatures !== undefined ? sanitizeEnabledFeatures(params.enabledFeatures) : undefined;
 
   // Determine optimal target databaseId automatically (30 schools/shard or quota failover)
   let assignedDatabaseId = PRIMARY_DATABASE_ID;
@@ -2452,49 +2460,54 @@ export async function provisionStaffAccountWithExpiry(params: {
 
   const creatorAuth = getSecondaryCreatorAuth();
   let newUid = '';
+  let createdAuthUser: User | null = null;
   try {
     const cred = await createUserWithEmailAndPassword(creatorAuth, cleanEmail, params.password);
+    createdAuthUser = cred.user;
     newUid = cred.user.uid;
     try {
       await updateProfile(cred.user, { displayName: cleanName });
     } catch {
       // Optional display name update
     }
-  } finally {
-    try {
-      await firebaseSignOut(creatorAuth);
-    } catch {
-      // Ignore cleanup signout error
+
+    const resolvedPrincipalId =
+      params.role === 'principal' ? newUid : sanitizeId(params.ownerPrincipalId || newUid);
+    const resolvedClassIds =
+      params.role === 'principal' ? [] : sanitizeIdArray(params.assignedClassIds, 20, 64);
+
+    const userRef = doc(primaryDb, 'users', newUid);
+    const payload: Record<string, unknown> = {
+      uid: newUid,
+      principalId: resolvedPrincipalId,
+      databaseId: assignedDatabaseId,
+      email: cleanEmail,
+      displayName: cleanName,
+      role: params.role,
+      assignedClassIds: resolvedClassIds,
+      accountActive: true,
+      validityDays,
+      expiresAt,
+      planId: resolvedPlanId,
+      ...(resolvedFeatures ? { enabledFeatures: resolvedFeatures } : {}),
+      ...(resolvedCustomLimit !== null ? { customDailyScanLimit: resolvedCustomLimit } : {}),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (cleanAcademy) {
+      payload.academyName = cleanAcademy;
     }
-  }
 
-  const resolvedPrincipalId =
-    params.role === 'principal' ? newUid : sanitizeId(params.ownerPrincipalId || newUid);
+    try {
+      await setDoc(userRef, payload);
+    } catch (firestoreErr) {
+      // Roll back the newly created Auth user so retrying the same email doesn't hit auth/email-already-in-use
+      if (createdAuthUser) {
+        await createdAuthUser.delete().catch(() => undefined);
+      }
+      handleFirestoreError(firestoreErr, OperationType.CREATE, `users/${newUid}`);
+    }
 
-  const userRef = doc(primaryDb, 'users', newUid);
-  const payload: Record<string, unknown> = {
-    uid: newUid,
-    principalId: resolvedPrincipalId,
-    databaseId: assignedDatabaseId,
-    email: cleanEmail,
-    displayName: cleanName,
-    role: params.role,
-    assignedClassIds:
-      params.role === 'principal' ? [] : sanitizeIdArray(params.assignedClassIds, 20, 64),
-    accountActive: true,
-    validityDays,
-    expiresAt,
-    planId: resolvedPlanId,
-    ...(resolvedCustomLimit !== null ? { customDailyScanLimit: resolvedCustomLimit } : {}),
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-  if (cleanAcademy) {
-    payload.academyName = cleanAcademy;
-  }
-
-  try {
-    await setDoc(userRef, payload);
     // Mirror user profile to target shard so identical security rules allow RBAC access there
     if (assignedDatabaseId !== PRIMARY_DATABASE_ID) {
       await mirrorUserProfileToShard(
@@ -2506,12 +2519,12 @@ export async function provisionStaffAccountWithExpiry(params: {
           displayName: cleanName,
           academyName: cleanAcademy || undefined,
           role: params.role,
-          assignedClassIds:
-            params.role === 'principal' ? [] : sanitizeIdArray(params.assignedClassIds, 20, 64),
+          assignedClassIds: resolvedClassIds,
           accountActive: true,
           validityDays,
           expiresAt,
           planId: resolvedPlanId,
+          ...(resolvedFeatures ? { enabledFeatures: resolvedFeatures } : {}),
           ...(resolvedCustomLimit !== null ? { customDailyScanLimit: resolvedCustomLimit } : {}),
         },
         assignedDatabaseId
@@ -2519,10 +2532,32 @@ export async function provisionStaffAccountWithExpiry(params: {
         // Gracefully note if shard isn't provisioned in Firebase Console yet; login still works on primary
       });
     }
-    const snap = await getDoc(userRef);
-    return snap.data() as StaffUser;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `users/${newUid}`);
+
+    const nowTs = Timestamp.now();
+    return {
+      uid: newUid,
+      principalId: resolvedPrincipalId,
+      databaseId: assignedDatabaseId,
+      email: cleanEmail,
+      displayName: cleanName,
+      ...(cleanAcademy ? { academyName: cleanAcademy } : {}),
+      role: params.role,
+      assignedClassIds: resolvedClassIds,
+      accountActive: true,
+      validityDays,
+      expiresAt,
+      planId: resolvedPlanId,
+      ...(resolvedFeatures ? { enabledFeatures: resolvedFeatures } : {}),
+      ...(resolvedCustomLimit !== null ? { customDailyScanLimit: resolvedCustomLimit } : {}),
+      createdAt: nowTs,
+      updatedAt: nowTs,
+    };
+  } finally {
+    try {
+      await firebaseSignOut(creatorAuth);
+    } catch {
+      // Ignore cleanup signout error
+    }
   }
 }
 
@@ -2580,10 +2615,12 @@ export async function updateStaffPlanAndLimits(
   updates: {
     planId?: PlanId;
     customDailyScanLimit?: number | null;
+    enabledFeatures?: EnabledFeatures;
+    syncFeaturesToTeachers?: boolean;
     validityDays?: number;
     expiresAt?: Timestamp | null;
   }
-): Promise<void> {
+): Promise<number> {
   const safeUid = sanitizeId(uid);
   const ref = doc(primaryDb, 'users', safeUid);
   const sanitized: Record<string, unknown> = {
@@ -2608,16 +2645,47 @@ export async function updateStaffPlanAndLimits(
       sanitized.customDailyScanLimit = Math.min(1000, Math.floor(updates.customDailyScanLimit));
     }
   }
+  const cleanFeatures = updates.enabledFeatures
+    ? sanitizeEnabledFeatures(updates.enabledFeatures)
+    : undefined;
+  if (cleanFeatures) {
+    sanitized.enabledFeatures = cleanFeatures;
+  }
   if (updates.validityDays !== undefined) {
     sanitized.validityDays = sanitizeInt(updates.validityDays, 0, 3650, 0);
   }
   if (updates.expiresAt !== undefined) {
     sanitized.expiresAt = updates.expiresAt;
   }
+  let syncedTeacherCount = 0;
   try {
     await updateDoc(ref, sanitized);
+    if (cleanFeatures && updates.syncFeaturesToTeachers) {
+      const teachersSnap = await getDocs(
+        query(collection(primaryDb, 'users'), where('principalId', '==', safeUid), limit(50))
+      );
+      const ops: BatchOp[] = [];
+      teachersSnap.docs.forEach((d) => {
+        if (d.id === safeUid) return;
+        const data = d.data() as Record<string, unknown>;
+        if (data.role !== 'principal') {
+          ops.push((batch) =>
+            batch.update(d.ref, {
+              enabledFeatures: cleanFeatures,
+              updatedAt: serverTimestamp(),
+            })
+          );
+        }
+      });
+      if (ops.length > 0) {
+        await commitOpsInBatches(primaryDb, ops);
+        syncedTeacherCount = ops.length;
+      }
+    }
+    return syncedTeacherCount;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `users/${safeUid}`);
+    return 0;
   }
 }
 
